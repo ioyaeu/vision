@@ -246,9 +246,9 @@ describe("travaux", () => {
   });
 
   test("méthode non prévue", async () => {
-    const res = await call(`${url}/jobs/1`, { method: "DELETE" });
+    const res = await call(`${url}/jobs/1`, { method: "PUT" });
     assert.equal(res.status, 405);
-    assert.equal(res.headers.allow, "GET");
+    assert.equal(res.headers.allow, "GET, DELETE");
   });
 
   test("relecture enregistrée avec l'auteur local", async () => {

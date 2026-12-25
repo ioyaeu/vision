@@ -29,3 +29,13 @@ test("autre erreur 400 : pas de repli", async () => {
     assert.equal(server.calls.length, 1);
   } finally { await server.close(); }
 });
+
+test("schéma non imposé à la demande : un seul appel, sans schéma, réponse validée ensuite", async () => {
+  const server = await fakeServer((_call, res) => json(res, 200, answer));
+  try {
+    const result = await gemini().extract(request(server.url, { schema: ARRAY_SCHEMA, enforceSchema: false }));
+    assert.deepEqual(result.data, PEOPLE);
+    assert.equal(server.calls.length, 1);
+    assert.deepEqual(server.calls[0].body.generationConfig, { responseMimeType: "application/json" });
+  } finally { await server.close(); }
+});

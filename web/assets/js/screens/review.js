@@ -1,5 +1,7 @@
 // Relecture d'une page : image à gauche, formulaire tiré du profil à droite.
+import { confirmDeletion } from "../confirm-delete.js";
 import { badge, clear, h, isEditable } from "../dom.js";
+import { pageCounts } from "../lib/deletion.js";
 import { samePreparation } from "../lib/crop.js";
 import { FormState } from "../lib/form-state.js";
 import { formatDateTime, formatDuration } from "../lib/format.js";
@@ -33,6 +35,8 @@ export function mount(root, ctx, route) {
   let saved = false;
   let timer = null;
   let save = null;
+  /** Page supprimée : plus rien à enregistrer, l'écran se quitte sans question. */
+  let deleted = false;
   /** Champs dont le texte JSON est illisible : l'enregistrement attend leur correction. */
   const unreadable = new Set();
 
@@ -42,10 +46,14 @@ export function mount(root, ctx, route) {
   const subtitle = h("p", { class: "review__meta" });
   const previous = h("button", { type: "button", class: "btn", disabled: true, text: t("review.previous"), title: t("review.previous.hint"), onclick: () => go(-1) });
   const next = h("button", { type: "button", class: "btn", disabled: true, text: t("review.next"), title: t("review.next.hint"), onclick: () => go(1) });
+  const removeButton = h("button", {
+    type: "button", class: "btn btn--danger review__delete", text: t("review.delete"), title: t("review.delete.hint"), disabled: true,
+    onclick: () => removePage(),
+  });
   const bar = h("header", { class: "review__bar" },
     h("a", { class: "btn btn--quiet", href: "#/travaux", text: t("review.back") }),
     h("div", { class: "review__heading" }, title, subtitle),
-    h("div", { class: "review__pager" }, previous, next));
+    h("div", { class: "review__pager" }, previous, next), removeButton);
   const viewerSlot = h("div", { class: "review__viewer" });
   const pane = h("section", { class: "review__form", "aria-label": t("review.form") },
     h("p", { class: "review__loading", text: t("common.loading") }));
@@ -54,6 +62,35 @@ export function mount(root, ctx, route) {
   function go(delta) {
     const target = neighbor(siblings, id, delta);
     if (target !== null) ctx.navigate(`#/travaux/${target}`);
+  }
+
+  async function removePage() {
+    if (!job || removeButton.disabled) return;
+    removeButton.disabled = true;
+    try {
+      // Comptes relus à l'instant : une extraction ou une relecture a pu arriver depuis l'affichage.
+      const fresh = await api.job(id);
+      if (destroyed) return;
+      const answer = await confirmDeletion({ t, kind: "page", names: [fresh.pageName], counts: pageCounts(fresh) });
+      if (destroyed || !answer.confirmed) return;
+      const result = await api.deleteJob(id, answer.deleteReviews);
+      deleted = true;
+      clearTimeout(timer);
+      clearTimeout(preparationTimer);
+      preparationTimer = null;
+      const summary = ["documents", "pages", "extractions", "reviews"]
+        .filter((key) => key !== "documents" || result.deleted.documents > 0)
+        .map((key) => t(`delete.count.${key}`, { count: result.deleted[key] })).join(", ");
+      ctx.toast(t("delete.done", { summary }), "success");
+      ctx.navigate("#/travaux");
+    } catch (error) {
+      if (!destroyed) ctx.toast(errorMessage(t, error), "error");
+    } finally {
+      if (!destroyed && !deleted) {
+        removeButton.disabled = false;
+        removeButton.focus();
+      }
+    }
   }
 
   function onKey(event) {
@@ -162,6 +199,7 @@ export function mount(root, ctx, route) {
       if (destroyed) return;
       const changed = !job || job.state !== loaded.state;
       job = loaded;
+      removeButton.disabled = false;
       if (first) {
         // Pages du même document, pour changer de page ; sans elles, l'écran reste utilisable.
         api.jobs({ document: job.documentId, limit: 1000 }).then((result) => {
@@ -550,7 +588,7 @@ export function mount(root, ctx, route) {
   load();
 
   return {
-    canLeave: () => saved || !state || !state.isDirty(),
+    canLeave: () => deleted || saved || !state || !state.isDirty(),
     destroy() {
       destroyed = true;
       clearTimeout(timer);

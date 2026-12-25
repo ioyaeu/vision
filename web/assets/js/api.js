@@ -66,7 +66,9 @@ async function blob(path, params) {
 const get = (path, params, signal) => request("GET", path, { params, signal });
 const post = (path, body = {}, signal) => request("POST", path, { body, signal });
 const put = (path, body) => request("PUT", path, { body });
-const remove = (path) => request("DELETE", path);
+const remove = (path, params) => request("DELETE", path, { params });
+// Le service refuse de supprimer des relectures sans cette confirmation explicite.
+const withReviews = (confirmed) => (confirmed ? { reviews: "delete" } : undefined);
 const segment = (value) => encodeURIComponent(String(value));
 
 export const api = {
@@ -84,6 +86,12 @@ export const api = {
   documents: (params) => get("documents", params),
   createDocument: (body) => post("documents", body),
   addPages: (id, pages) => post(`documents/${id}/pages`, { pages }),
+  /** Document et `counts` : ce que sa suppression emporterait. */
+  document: (id) => get(`documents/${id}`),
+  // Suppressions définitives ; `deleteReviews` vrai : les relectures partent aussi.
+  deleteDocument: (id, deleteReviews = false) => remove(`documents/${id}`, withReviews(deleteReviews)),
+  deleteDocuments: (ids, deleteReviews = false) => request("POST", "documents/delete", { params: withReviews(deleteReviews), body: { ids } }),
+  deleteJob: (id, deleteReviews = false) => remove(`jobs/${id}`, withReviews(deleteReviews)),
   lookup: (sha256) => post("pages/lookup", { sha256 }).then((result) => result.known ?? []),
   // Réglages : la clé n'est qu'envoyée, le service ne la rend jamais.
   settingsProviders: () => get("settings/providers").then((result) => result.providers ?? []),

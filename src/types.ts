@@ -16,6 +16,8 @@ export interface Profile {
     context?: { previous?: boolean; tailChars?: number };
     /** Champ de texte du schéma dont la fin est rappelée à la page suivante. */
     textField?: string;
+    /** Fournisseurs auxquels le schéma n'est pas imposé (la consigne le décrit, la réponse est validée ensuite). */
+    freeOutput?: string[];
   };
   /** Libellés des champs par langue (profiles/<id>/labels.json, facultatif). */
   labels?: ProfileLabels;
@@ -41,6 +43,8 @@ export interface ExtractRequest {
   timeoutMs: number;
   /** Clé d'un fournisseur distant, résolue par l'appelant (réglages, sinon variable VISION_…). Jamais journalisée. */
   apiKey?: string;
+  /** Faux : le schéma n'est pas imposé au modèle (il reste décrit par la consigne) ; la réponse est validée ensuite. */
+  enforceSchema?: boolean;
   maxAttempts?: number;
   signal?: AbortSignal;
   onStatus?: (message: string) => void;
@@ -155,6 +159,22 @@ export interface DocumentSummary {
   progress: { done: number; total: number };
   reviewed: number; // pages ayant au moins une relecture
 }
+/** Ce qu'une suppression emporte (ou a emporté). */
+export interface Deleted { documents: number; pages: number; extractions: number; reviews: number }
+/** Document avec les comptes de ce que sa suppression emporterait. */
+export type DocumentDetail = DocumentSummary & { counts: { pages: number; extractions: number; reviews: number } };
+export interface DeleteOptions {
+  /** Garde-fou contre la perte de travail : refuse si au moins une relecture serait supprimée. */
+  unlessReviewed?: boolean;
+}
+/** Tout ou rien : un refus ne supprime rien. `documents` détaille par document. */
+export type DeleteResult =
+  | { ok: true; deleted: Deleted }
+  | { ok: false; reason: "missing"; missing: number[] }
+  | { ok: false; reason: "has_reviews"; reviews: number; documents: { id: number; reviews: number }[] };
+export type DeleteManyResult =
+  | { ok: true; deleted: Deleted; documents: { id: number; deleted: Deleted }[] }
+  | Exclude<DeleteResult, { ok: true }>;
 /** Page connue par l'empreinte de son image : son travail le plus récent. */
 export interface KnownPage {
   sha256: string;
@@ -200,6 +220,17 @@ export interface Store {
   cancel(id: number): boolean;   // false si le job n'est ni pending ni running ; interrompt l'appel en cours
   retry(id: number): boolean;    // false si le job n'est pas en erreur ou annulé
   addReview(jobId: number, data: unknown, author: string): Validation;
+  /** Document et comptes de ce que sa suppression emporterait ; null si inconnu. */
+  getDocument(id: number): DocumentDetail | null;
+  /**
+   * Suppression définitive d'un document : pages, travaux, erreurs, propositions, relectures, puis les
+   * images que plus aucune page ne référence. Un travail en cours est d'abord interrompu.
+   */
+  deleteDocument(id: number, options?: DeleteOptions): DeleteResult;
+  /** Plusieurs documents en une transaction : tout ou rien. */
+  deleteDocuments(ids: number[], options?: DeleteOptions): DeleteManyResult;
+  /** Une seule page (par son travail) ; les suivantes sont resserrées, un document vidé est supprimé. */
+  deletePage(jobId: number, options?: DeleteOptions): DeleteResult;
   close(): void;
 }
 // --- Réglages : clés chiffrées et montages (tables de la base) ---

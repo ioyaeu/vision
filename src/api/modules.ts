@@ -8,6 +8,8 @@ export type ServiceStore = Store & {
   /** Réglages : chiffrés des clés d'API et montages nommés. */
   secrets?: SecretStore;
   presets?: PresetStore;
+  /** Ramasse les fichiers d'image que plus aucune page ne référence. */
+  sweepFiles?(): { removed: number; failed: number };
 };
 
 export interface Modules {

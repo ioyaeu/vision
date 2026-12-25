@@ -3,7 +3,7 @@ import { request } from "node:http";
 import type { IncomingHttpHeaders } from "node:http";
 import { connect } from "node:net";
 import type {
-  DocumentSummary, Job, JobFilter, JobState, JobSummary, KnownPage, NewDocument, NewPage, PagePreparation, Profile, Provider,
+  DeleteManyResult, DeleteResult, DocumentDetail, DocumentSummary, Job, JobFilter, JobState, JobSummary, KnownPage, NewDocument, NewPage, PagePreparation, Profile, Provider,
   QueueStatus, Store, Validation,
 } from "../src/types.ts";
 
@@ -139,6 +139,19 @@ export class FakeStore implements Store {
     }
     job.reviews.push({ data, author, createdAt: "2026-01-01T00:00:00.000Z" });
     return { ok: true, data };
+  }
+  /** Doublure simple : la suppression est essayée sur une vraie base (voir api-deletion.test.ts). */
+  getDocument(): DocumentDetail | null {
+    return null;
+  }
+  deleteDocument(id: number): DeleteResult {
+    return { ok: false, reason: "missing", missing: [id] };
+  }
+  deleteDocuments(ids: number[]): DeleteManyResult {
+    return { ok: false, reason: "missing", missing: ids };
+  }
+  deletePage(jobId: number): DeleteResult {
+    return { ok: false, reason: "missing", missing: [jobId] };
   }
   close(): void {
     this.closed = true;

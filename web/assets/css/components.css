@@ -393,3 +393,96 @@
   gap: var(--space-3);
   color: var(--text-secondary);
 }
+
+/* Action destructive : rouge plein, pour la suppression définitive. */
+.btn--destructive,
+.card .btn--destructive {
+  background: #C4271D;
+  border-color: #C4271D;
+  color: #FFFFFF;
+}
+
+.btn--destructive:hover:not(:disabled),
+.card .btn--destructive:hover:not(:disabled) {
+  background: #A61F16;
+  border-color: #A61F16;
+}
+
+/* Boîte de confirmation d'une suppression */
+.confirm {
+  width: min(520px, calc(100vw - 2 * var(--space-4)));
+  max-height: calc(100vh - 2 * var(--space-4));
+  margin: auto;
+  padding: var(--space-6);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+  overflow-y: auto;
+}
+
+.confirm[open] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.confirm::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.confirm__title {
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.confirm__names {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.confirm__rest {
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.confirm__text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--text-form);
+}
+
+.confirm__counts {
+  list-style: disc;
+  padding-left: var(--space-6);
+  font-variant-numeric: tabular-nums;
+}
+
+.confirm__reviews {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.confirm__reviews .check input {
+  accent-color: #C4271D;
+}
+
+.confirm__actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.confirm .btn:hover {
+  background: var(--elevated);
+}
+
+.confirm .btn--destructive:hover:not(:disabled) {
+  background: #A61F16;
+}

@@ -36,6 +36,8 @@ const MANIFEST_SCHEMA: JsonSchema = {
         },
         // Champ de texte du schéma dont la fin est rappelée à la page suivante.
         textField: { type: "string", minLength: 1 },
+        // Fournisseurs auxquels le schéma n'est pas imposé : il reste décrit par la consigne, la réponse est validée ensuite.
+        freeOutput: { type: "array", items: { type: "string", minLength: 1 }, uniqueItems: true },
       },
       additionalProperties: false,
     },

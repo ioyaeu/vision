@@ -1,5 +1,7 @@
 // File des travaux : avancement, filtre, recherche, liste groupée par document.
+import { confirmDeletion } from "../confirm-delete.js";
 import { badge, clear, h } from "../dom.js";
+import { documentCounts, pruneSelection, selectionState, sumCounts, toggleAll } from "../lib/deletion.js";
 import { formatDuration, formatNumber } from "../lib/format.js";
 import { displayState, estimateRemainingMs, groupByDocument, queriesFor, shouldRefresh } from "../lib/jobs.js";
 import { errorMessage } from "../lib/messages.js";
@@ -7,6 +9,10 @@ import { errorMessage } from "../lib/messages.js";
 const PAGE = 100;
 const REFRESH_MS = 5000;
 const FILTERS = ["all", "review", "active", "error"];
+/** Comptes demandés avant de confirmer : autant de requêtes à la fois, au plus. */
+const COUNTS_AT_ONCE = 20;
+/** Plafond du service pour une suppression groupée. */
+const MAX_DELETE = 500;
 const BADGE = { pending: "neutral", running: "accent", review: "warning", reviewed: "success", error: "danger", cancelled: "neutral" };
 
 export function mount(root, ctx, route) {
@@ -24,6 +30,10 @@ export function mount(root, ctx, route) {
   let destroyed = false;
   let generation = 0;
   let lastSnapshot = "";
+  /** Documents cochés (identifiants) et documents affichés, dans l'ordre de la liste. */
+  let selected = new Set();
+  let shownDocuments = [];
+  let deleting = false;
 
   ctx.setTitle(t("queue.title"));
 
@@ -55,6 +65,24 @@ export function mount(root, ctx, route) {
   const toolbar = h("div", { class: "queue__toolbar" }, segmented,
     h("div", { class: "queue__search" }, h("label", { for: "queue-search", class: "visually-hidden", text: t("queue.search") }), searchInput));
 
+  // --- Sélection de documents, pour les supprimer ---
+  const selectAll = h("input", {
+    type: "checkbox", id: "queue-select-all", dataset: { key: "select-all" },
+    onchange: () => {
+      selected = toggleAll(shownDocuments, selected);
+      for (const box of list.querySelectorAll("input[data-document]")) box.checked = selected.has(Number(box.dataset.document));
+      renderSelection();
+    },
+  });
+  const selectedCount = h("p", { class: "queue__selected", "aria-live": "polite" });
+  const deleteSelection = h("button", {
+    type: "button", class: "btn btn--destructive", text: t("queue.delete.selection"), disabled: true, dataset: { key: "delete-selection" },
+    onclick: () => removeDocuments(shownDocuments.filter((id) => selected.has(id)), "delete-selection"),
+  });
+  const selection = h("div", { class: "queue__selection", role: "group", "aria-label": t("queue.selection"), hidden: true },
+    h("div", { class: "check" }, selectAll, h("label", { for: "queue-select-all", text: t("queue.select.all") })),
+    selectedCount, deleteSelection);
+
   const status = h("p", { class: "queue__count", "aria-live": "polite" });
   const alert = h("p", { class: "notice notice--error", role: "alert", hidden: true });
   const list = h("div", { class: "queue__list" });
@@ -67,7 +95,7 @@ export function mount(root, ctx, route) {
   });
   const heading = h("h1", { class: "page-title", tabindex: "-1", text: t("queue.title") });
 
-  root.append(h("div", { class: "page queue" }, heading, progress, toolbar, alert, status, list, h("div", { class: "queue__more" }, more)));
+  root.append(h("div", { class: "page queue" }, heading, progress, toolbar, alert, selection, status, list, h("div", { class: "queue__more" }, more)));
 
   function syncHash() {
     const query = new URLSearchParams();
@@ -166,10 +194,80 @@ export function mount(root, ctx, route) {
         h("p", { text: t(empty ? "queue.empty" : "queue.emptyFiltered") }),
         empty ? h("a", { class: "btn btn--primary", href: "#/soumettre", text: t("queue.empty.action") }) : null));
     }
-    for (const group of groupByDocument(jobs)) list.append(renderGroup(group));
+    const groups = groupByDocument(jobs);
+    shownDocuments = groups.map((group) => group.documentId);
+    selected = pruneSelection(selected, shownDocuments);
+    for (const group of groups) list.append(renderGroup(group));
+    renderSelection();
     status.textContent = jobs.length === 0 ? "" : t("queue.count", { shown: formatNumber(jobs.length, locale), total: formatNumber(Math.max(total, jobs.length), locale) });
     more.hidden = jobs.length >= total;
     if (focused) list.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
+  }
+
+  function renderSelection() {
+    const state = selectionState(shownDocuments, selected);
+    selection.hidden = shownDocuments.length === 0;
+    selectAll.checked = state === "all";
+    selectAll.indeterminate = state === "some";
+    selectedCount.textContent = selected.size === 0 ? "" : t("queue.selected", { count: selected.size });
+    deleteSelection.disabled = deleting || selected.size === 0 || selected.size > MAX_DELETE;
+  }
+
+  /** Comptes de ce que la suppression emporterait, lus du service : la liste affichée peut être partielle. */
+  async function readDocuments(ids) {
+    const found = [];
+    for (let start = 0; start < ids.length; start += COUNTS_AT_ONCE) {
+      found.push(...await Promise.all(ids.slice(start, start + COUNTS_AT_ONCE).map((id) => api.document(id))));
+    }
+    return found;
+  }
+
+  const describe = (counts) => ["documents", "pages", "extractions", "reviews"]
+    .filter((key) => key !== "documents" || counts.documents > 0)
+    .map((key) => t(`delete.count.${key}`, { count: counts[key] })).join(", ");
+
+  /** `key` : l'élément d'où part la demande, qui reprend le focus si elle est abandonnée. */
+  async function removeDocuments(ids, key) {
+    if (deleting || ids.length === 0) return;
+    deleting = true;
+    renderSelection();
+    const back = () => {
+      const opener = root.querySelector(`[data-key="${CSS.escape(key)}"]`);
+      (opener && !opener.disabled ? opener : heading).focus();
+    };
+    let done = null;
+    try {
+      const documents = await readDocuments(ids);
+      if (destroyed) return;
+      const counts = sumCounts(documents.map(documentCounts));
+      const names = documents.map((document) => document.name || t("queue.document", { id: document.id }));
+      const answer = await confirmDeletion({ t, kind: "documents", names, counts });
+      if (destroyed || !answer.confirmed) return;
+      const result = ids.length === 1
+        ? await api.deleteDocument(ids[0], answer.deleteReviews)
+        : await api.deleteDocuments(ids, answer.deleteReviews);
+      done = result.deleted;
+    } catch (error) {
+      // Supprimé entre-temps, ou relecture arrivée depuis l'annonce : rien n'est parti, la liste est relue.
+      if (!destroyed) ctx.toast(error.code === "not_found" ? t("delete.gone") : errorMessage(t, error), "error");
+      done = false;
+    } finally {
+      deleting = false;
+      if (!destroyed) {
+        renderSelection();
+        if (done === null) back();
+      }
+    }
+    if (destroyed) return;
+    if (done) {
+      for (const id of ids) selected.delete(id);
+      ctx.toast(t("delete.done", { summary: describe(done) }), "success");
+    }
+    lastSnapshot = "";
+    await load();
+    if (destroyed) return;
+    if (done) heading.focus();
+    else back();
   }
 
   function renderProgress() {
@@ -211,10 +309,26 @@ export function mount(root, ctx, route) {
   function renderGroup(group) {
     const title = group.name !== "" ? group.name : t("queue.document", { id: group.documentId });
     const done = group.jobs.filter((job) => job.state === "done").length;
+    const id = group.documentId;
+    const box = h("input", {
+      type: "checkbox", class: "group__select", checked: selected.has(id), "aria-label": t("queue.select.document", { name: title }),
+      dataset: { key: `select-${id}`, document: String(id) },
+      onchange: () => {
+        if (box.checked) selected.add(id);
+        else selected.delete(id);
+        renderSelection();
+      },
+    });
     const header = h("header", { class: "group__header" },
+      box,
       h("h2", { class: "group__title", text: title, dir: "auto" }),
       group.reference !== "" ? h("span", { class: "group__reference", text: group.reference, dir: "auto" }) : null,
-      h("span", { class: "group__count", text: t("queue.group.count", { done, count: group.jobs.length }) }));
+      h("span", { class: "group__count", text: t("queue.group.count", { done, count: group.jobs.length }) }),
+      h("button", {
+        type: "button", class: "btn btn--small btn--danger group__delete", text: t("queue.delete"),
+        "aria-label": t("queue.delete.label", { name: title }), dataset: { key: `delete-${id}` },
+        onclick: () => removeDocuments([id], `delete-${id}`),
+      }));
 
     const head = h("thead", {}, h("tr", {},
       ["queue.col.page", "queue.col.profile", "queue.col.model", "queue.col.state", "queue.col.duration"].map((key) =>
