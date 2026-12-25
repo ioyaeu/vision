@@ -1,0 +1,597 @@
+// Soumission d'un dossier d'images : reconnaissance par empreinte, vignettes à la demande, envoi par lots.
+import { append, badge, clear, h } from "../dom.js";
+import { planBatches, splitBatch } from "../lib/batches.js";
+import { folderName, selectImages } from "../lib/files.js";
+import { formatBytes, formatDateTime } from "../lib/format.js";
+import { sha256Hex, toBase64 } from "../lib/hash.js";
+import { displayState } from "../lib/jobs.js";
+import { errorMessage } from "../lib/messages.js";
+
+const LOOKUP_CHUNK = 1000;
+const NAME_MAX = 200;
+const STATUS_BADGE = { ready: "neutral", known: "success", queued: "accent", sent: "success", failed: "danger" };
+
+/** Lit toutes les entrées d'un dossier déposé (l'API les rend par paquets). */
+function readEntries(directory) {
+  const reader = directory.createReader();
+  return new Promise((resolve, reject) => {
+    const all = [];
+    const step = () => reader.readEntries((entries) => {
+      if (entries.length === 0) resolve(all);
+      else {
+        all.push(...entries);
+        step();
+      }
+    }, reject);
+    step();
+  });
+}
+const entryFile = (entry) => new Promise((resolve, reject) => entry.file(resolve, reject));
+
+/** Fichiers d'un dépôt : ceux déposés, et le premier niveau des dossiers déposés. */
+async function droppedFiles(dataTransfer) {
+  const entries = [...dataTransfer.items].map((item) => item.webkitGetAsEntry?.()).filter(Boolean);
+  if (entries.length === 0) return [...dataTransfer.files].map((file) => wrap(file));
+  const found = [];
+  for (const entry of entries) {
+    if (entry.isFile) found.push(wrap(await entryFile(entry)));
+    else if (entry.isDirectory) {
+      for (const child of await readEntries(entry)) {
+        if (child.isFile) found.push(wrap(await entryFile(child), `${entry.name}/${child.name}`));
+      }
+    }
+  }
+  return found;
+}
+const wrap = (file, relativePath = file.webkitRelativePath) => ({ file, name: file.name, type: file.type, size: file.size, relativePath });
+
+export function mount(root, ctx) {
+  const { t, api } = ctx;
+  const locale = ctx.locale;
+  let destroyed = false;
+  let token = 0;
+  let profiles = [];
+  let providers = [];
+  let pages = [];
+  let phase = "idle"; // idle | hashing | ready | sending | interrupted | done
+  let documentId = null;
+  let existing = null; // document reconnu : { id, name, count }
+  let target = "new"; // new | existing
+  let knownDocuments = new Set();
+  let creationUncertain = false;
+  let stopRequested = false;
+  let lastError = "";
+  let lookupFailed = false;
+  let hashed = 0;
+  let nameTouched = false;
+  let modelTouched = false;
+  let wasLocal = null;
+
+  ctx.setTitle(t("submit.title"));
+
+  // --- Réglages ---
+  const profileSelect = h("select", { id: "submit-profile", class: "select", onchange: () => applyProfile() });
+  const providerSelect = h("select", { id: "submit-provider", class: "select", onchange: () => applyProvider(true) });
+  const providerHint = h("p", { class: "field__help", id: "submit-provider-hint" });
+  providerSelect.setAttribute("aria-describedby", providerHint.id);
+  const modelInput = h("input", {
+    id: "submit-model", class: "input", type: "text", autocomplete: "off", spellcheck: "false", autocapitalize: "off",
+    "aria-describedby": "submit-model-hint",
+    oninput: () => {
+      modelTouched = true;
+    },
+  });
+  const nameInput = h("input", {
+    id: "submit-name", class: "input", type: "text", maxlength: String(NAME_MAX), autocomplete: "off", dir: "auto",
+    oninput: () => {
+      nameTouched = true;
+    },
+  });
+  const referenceInput = h("input", { id: "submit-reference", class: "input", type: "text", maxlength: String(NAME_MAX), autocomplete: "off", dir: "auto", "aria-describedby": "submit-reference-hint" });
+  const warning = h("div", { class: "notice notice--warning", role: "status", hidden: true });
+  const settingsNote = h("p", { class: "notice notice--info", hidden: true, text: t("submit.existing.settings") });
+
+  const field = (id, label, control, ...extra) =>
+    h("div", { class: "field" }, h("div", { class: "field__head" }, h("label", { for: id, class: "field__label", text: label })), control, extra);
+  const settings = h("section", { class: "card settings", "aria-labelledby": "submit-settings-title" },
+    h("h2", { id: "submit-settings-title", class: "card__title", text: t("submit.settings") }),
+    h("div", { class: "settings__grid" },
+      field("submit-profile", t("submit.profile"), profileSelect),
+      field("submit-provider", t("submit.provider"), providerSelect, providerHint),
+      field("submit-model", t("submit.model"), modelInput, h("p", { class: "field__help", id: "submit-model-hint", text: t("submit.model.hint") })),
+      field("submit-name", t("submit.name"), nameInput),
+      field("submit-reference", t("submit.reference"), referenceInput, h("p", { class: "field__help", id: "submit-reference-hint", text: t("submit.reference.hint") }))),
+    warning, settingsNote);
+
+  // --- Choix des images ---
+  const folderInput = h("input", { type: "file", id: "submit-folder", class: "file-input", webkitdirectory: true, multiple: true, onchange: (event) => picked(event.target) });
+  const filesInput = h("input", { type: "file", id: "submit-files", class: "file-input", accept: "image/png,image/jpeg,image/webp", multiple: true, onchange: (event) => picked(event.target) });
+  const dropzone = h("div", { class: "dropzone" },
+    h("p", { class: "dropzone__text", text: t("submit.drop") }),
+    h("div", { class: "dropzone__actions" },
+      folderInput, h("label", { for: "submit-folder", class: "btn btn--primary", text: t("submit.chooseFolder") }),
+      filesInput, h("label", { for: "submit-files", class: "btn", text: t("submit.chooseFiles") })),
+    h("p", { class: "field__help", text: t("submit.formats") }));
+  for (const type of ["dragenter", "dragover"]) {
+    dropzone.addEventListener(type, (event) => {
+      event.preventDefault();
+      if (!busy()) dropzone.classList.add("is-over");
+    });
+  }
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("is-over"));
+  dropzone.addEventListener("drop", async (event) => {
+    event.preventDefault();
+    dropzone.classList.remove("is-over");
+    if (busy()) return;
+    try {
+      choose(await droppedFiles(event.dataTransfer));
+    } catch {
+      ctx.toast(t("submit.unreadable"), "error");
+    }
+  });
+
+  const summary = h("p", { class: "submit__summary", "aria-live": "polite" });
+  const hashProgress = h("progress", { class: "progress-bar", hidden: true, "aria-label": t("submit.hashing.label") });
+  const recognition = h("div", { class: "submit__recognition" });
+  const grid = h("ul", { class: "tiles", "aria-label": t("submit.pages") });
+  const images = h("section", { class: "card", "aria-labelledby": "submit-images-title" },
+    h("h2", { id: "submit-images-title", class: "card__title", text: t("submit.images") }),
+    dropzone, summary, hashProgress, recognition, grid);
+
+  // --- Envoi ---
+  const sendButton = h("button", { type: "button", class: "btn btn--primary", disabled: true, onclick: () => send() });
+  const stopButton = h("button", { type: "button", class: "btn", hidden: true, text: t("submit.stop"), onclick: () => {
+    stopRequested = true;
+    stopButton.disabled = true;
+  } });
+  const sendProgress = h("progress", { class: "progress-bar", hidden: true, "aria-label": t("submit.sending.label") });
+  const sendStatus = h("p", { class: "sendbar__status", "aria-live": "polite" });
+  const sendAlert = h("div", { class: "notice notice--error", role: "alert", hidden: true });
+  const result = h("div", { class: "notice notice--success", hidden: true, tabindex: "-1" });
+  const sendbar = h("section", { class: "card sendbar", "aria-label": t("submit.send.label") },
+    sendAlert, result, sendProgress, h("div", { class: "sendbar__row" }, sendStatus, stopButton, sendButton));
+
+  const heading = h("h1", { class: "page-title", tabindex: "-1", text: t("submit.title") });
+  const loadError = h("p", { class: "notice notice--error", role: "alert", hidden: true });
+  root.append(h("div", { class: "page submit" }, heading, loadError, settings, images, sendbar));
+
+  const busy = () => phase === "hashing" || phase === "sending";
+
+  // Vignettes créées à l'approche de la zone visible, libérées en s'en éloignant.
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      const page = pages[Number(entry.target.dataset.index)];
+      if (!page) continue;
+      if (entry.isIntersecting && !page.url) {
+        page.url = URL.createObjectURL(page.file);
+        page.refs.image.src = page.url;
+        page.refs.image.hidden = false;
+      } else if (!entry.isIntersecting && page.url) {
+        releaseThumb(page);
+      }
+    }
+  }, { rootMargin: "600px 0px" });
+
+  function releaseThumb(page) {
+    if (!page.url) return;
+    page.refs.image.hidden = true;
+    page.refs.image.removeAttribute("src");
+    URL.revokeObjectURL(page.url);
+    page.url = null;
+  }
+
+  // --- Profil, fournisseur, modèle ---
+  const currentProvider = () => providers.find((provider) => provider.id === providerSelect.value);
+
+  function applyProfile() {
+    const profile = profiles.find((item) => item.id === profileSelect.value);
+    const wantedProvider = profile?.settings?.provider;
+    if (wantedProvider && providers.some((provider) => provider.id === wantedProvider)) providerSelect.value = wantedProvider;
+    modelTouched = false;
+    applyProvider(true);
+    const wantedModel = profile?.settings?.model;
+    if (wantedModel && currentProvider()?.id === (wantedProvider ?? currentProvider()?.id)) modelInput.value = wantedModel;
+  }
+
+  function applyProvider(byUser) {
+    const provider = currentProvider();
+    if (!provider) return;
+    if (!modelTouched || modelInput.value.trim() === "") {
+      modelInput.value = provider.defaultModel ?? "";
+      modelTouched = false;
+    }
+    providerHint.textContent = t(provider.local ? "submit.provider.local" : "submit.provider.remote");
+    // L'avertissement n'apparaît qu'au passage d'un fournisseur local à un fournisseur distant.
+    if (byUser && wasLocal === true && !provider.local) {
+      clear(warning).append(
+        h("p", { text: t("submit.remoteWarning", { provider: provider.id }) }),
+        h("button", { type: "button", class: "btn btn--small", text: t("common.understood"), onclick: () => {
+          warning.hidden = true;
+          providerSelect.focus();
+        } }));
+      warning.hidden = false;
+    } else if (provider.local) {
+      warning.hidden = true;
+    }
+    wasLocal = provider.local;
+  }
+
+  async function loadSettings() {
+    try {
+      [profiles, providers] = await Promise.all([ctx.profiles(), ctx.providers()]);
+    } catch (error) {
+      if (destroyed) return;
+      loadError.textContent = errorMessage(t, error);
+      loadError.hidden = false;
+      return;
+    }
+    if (destroyed) return;
+    for (const profile of profiles) profileSelect.append(h("option", { value: profile.id, text: `${profile.id} (${profile.version})` }));
+    for (const provider of providers) {
+      providerSelect.append(h("option", {
+        value: provider.id, selected: provider.default === true,
+        text: `${provider.id} — ${t(provider.local ? "submit.provider.localTag" : "submit.provider.remoteTag")}`,
+      }));
+    }
+    applyProfile();
+    wasLocal = currentProvider()?.local ?? null;
+    warning.hidden = true;
+    refresh();
+  }
+
+  // --- Sélection ---
+  function picked(input) {
+    const files = [...input.files].map((file) => wrap(file));
+    input.value = "";
+    if (!busy()) choose(files);
+  }
+
+  function choose(files) {
+    const kept = selectImages(files);
+    reset();
+    if (kept.length === 0) {
+      summary.textContent = t("submit.none");
+      refresh();
+      return;
+    }
+    const folder = folderName(files);
+    if (!nameTouched || nameInput.value.trim() === "") {
+      nameInput.value = folder.slice(0, NAME_MAX);
+      nameTouched = false;
+    }
+    pages = kept.map((item, index) => ({
+      index, file: item.file, name: item.name, size: item.size, sha: null, known: null, reprocess: false,
+      status: "ready", jobId: null, error: "", url: null, refs: null,
+    }));
+    for (const page of pages) {
+      page.refs = tile(page);
+      grid.append(page.refs.element);
+      observer.observe(page.refs.element);
+    }
+    hash();
+  }
+
+  function reset() {
+    token += 1;
+    observer.disconnect();
+    for (const page of pages) releaseThumb(page);
+    pages = [];
+    clear(grid);
+    clear(recognition);
+    documentId = null;
+    existing = null;
+    target = "new";
+    knownDocuments = new Set();
+    creationUncertain = false;
+    lookupFailed = false;
+    hashed = 0;
+    lastError = "";
+    phase = "idle";
+    result.hidden = true;
+    sendAlert.hidden = true;
+  }
+
+  function tile(page) {
+    const image = h("img", { class: "tile__image", alt: "", hidden: true, decoding: "async", draggable: "false" });
+    const status = h("div", { class: "tile__status" });
+    const detail = h("div", { class: "tile__detail" });
+    const element = h("li", { class: "tile", dataset: { index: String(page.index) } },
+      h("div", { class: "tile__thumb" }, image),
+      h("div", { class: "tile__body" },
+        h("p", { class: "tile__name", text: page.name, title: page.name, dir: "auto" }),
+        h("p", { class: "tile__size", text: formatBytes(page.size, locale) }),
+        status, detail));
+    return { element, image, status, detail };
+  }
+
+  /** Une page part à l'envoi si elle est nouvelle, ou connue et marquée « retraiter ». */
+  function included(page) {
+    if (page.status === "sent" || page.status === "failed") return false;
+    if (!page.known) return true;
+    if (target === "existing") return page.known.documentId !== existing.id && page.reprocess;
+    return page.reprocess;
+  }
+
+  function renderTile(page) {
+    const { status, detail } = page.refs;
+    clear(status);
+    clear(detail);
+    let kind = page.status;
+    if (kind === "ready" && page.known && !included(page)) kind = "known";
+    else if (kind === "ready" && phase === "sending" && included(page)) kind = "queued";
+    status.append(badge(STATUS_BADGE[kind] ?? "neutral", t(`submit.page.${kind}`)));
+    if (page.status === "failed") detail.append(h("p", { class: "tile__error", text: page.error }));
+    if (page.status === "sent" && page.jobId) {
+      detail.append(h("a", { class: "link", href: `#/travaux/${page.jobId}`, target: "_blank", rel: "noopener", text: t("submit.page.open") }));
+    }
+    if (page.known && page.status === "ready") {
+      const known = page.known;
+      const state = displayState({ state: known.state, reviews: known.reviews });
+      detail.append(h("p", { class: "tile__known", dir: "auto" },
+        [t(`state.${state}`), formatDateTime(known.createdAt, locale), known.profileId, known.usedModel, known.documentName].filter(Boolean).join(" · ")));
+      detail.append(h("a", {
+        class: "link", href: `#/travaux/${known.jobId}`, target: "_blank", rel: "noopener", text: t("submit.page.openExisting"),
+        "aria-label": t("submit.page.openExisting.label", { page: page.name }),
+      }));
+      const sameDocument = target === "existing" && known.documentId === existing.id;
+      if (!sameDocument) {
+        const id = `reprocess-${page.index}`;
+        detail.append(h("div", { class: "check" },
+          h("input", { type: "checkbox", id, checked: page.reprocess, disabled: busy(), onchange: (event) => {
+            page.reprocess = event.target.checked;
+            refresh(false);
+            renderTile(page);
+          } }),
+          h("label", { for: id, text: t("submit.page.reprocess") })));
+      }
+    }
+  }
+
+  // --- Empreintes et reconnaissance ---
+  async function hash() {
+    const mine = ++token;
+    phase = "hashing";
+    hashProgress.max = pages.length;
+    hashProgress.value = 0;
+    hashProgress.hidden = false;
+    refresh();
+    try {
+      for (const page of pages) {
+        page.sha = await sha256Hex(await page.file.arrayBuffer());
+        if (destroyed || mine !== token) return;
+        hashed += 1;
+        hashProgress.value = hashed;
+        summary.textContent = t("submit.hashing", { done: hashed, total: pages.length });
+      }
+    } catch {
+      if (destroyed || mine !== token) return;
+      ctx.toast(t("submit.unreadable"), "error");
+    }
+    try {
+      const hashes = [...new Set(pages.map((page) => page.sha).filter(Boolean))];
+      const known = new Map();
+      for (let offset = 0; offset < hashes.length; offset += LOOKUP_CHUNK) {
+        for (const entry of await api.lookup(hashes.slice(offset, offset + LOOKUP_CHUNK))) known.set(entry.sha256, entry);
+        if (destroyed || mine !== token) return;
+      }
+      for (const page of pages) page.known = known.get(page.sha) ?? null;
+    } catch {
+      if (destroyed || mine !== token) return;
+      lookupFailed = true;
+    }
+    // Document qui contient déjà le plus de pages de ce dossier.
+    const counts = new Map();
+    for (const page of pages) {
+      if (!page.known) continue;
+      knownDocuments.add(page.known.documentId);
+      const entry = counts.get(page.known.documentId) ?? { id: page.known.documentId, name: page.known.documentName ?? "", count: 0 };
+      entry.count += 1;
+      counts.set(entry.id, entry);
+    }
+    existing = [...counts.values()].sort((a, b) => b.count - a.count || b.id - a.id)[0] ?? null;
+    target = existing ? "existing" : "new";
+    hashProgress.hidden = true;
+    phase = "ready";
+    refresh();
+  }
+
+  function renderRecognition() {
+    clear(recognition);
+    if (lookupFailed) recognition.append(h("p", { class: "notice notice--warning", text: t("submit.lookupFailed") }));
+    const knownCount = pages.filter((page) => page.known).length;
+    if (!existing || knownCount === 0) return;
+    const name = existing.name || t("queue.document", { id: existing.id });
+    const missing = pages.filter((page) => !page.known).length;
+    const choice = (value, label) => {
+      const id = `target-${value}`;
+      return h("div", { class: "check" },
+        h("input", { type: "radio", name: "target", id, value, checked: target === value, disabled: busy() || phase === "done" || documentId !== null, onchange: () => {
+          target = value;
+          refresh();
+        } }),
+        h("label", { for: id, text: label }));
+    };
+    const all = h("input", {
+      type: "checkbox", id: "reprocess-all", disabled: busy(),
+      checked: pages.every((page) => !page.known || page.reprocess),
+      onchange: (event) => {
+        for (const page of pages) if (page.known) page.reprocess = event.target.checked;
+        refresh();
+      },
+    });
+    recognition.append(h("div", { class: "notice notice--info" },
+      h("p", { class: "notice__title", dir: "auto", text: t("submit.existing", { name, known: knownCount, total: pages.length }) }),
+      h("fieldset", { class: "choices" }, h("legend", { class: "visually-hidden", text: t("submit.target") }),
+        choice("existing", t("submit.target.existing", { count: missing })),
+        choice("new", t("submit.target.new"))),
+      target === "new" ? h("div", { class: "check" }, all, h("label", { for: "reprocess-all", text: t("submit.reprocessAll") })) : null,
+      h("a", { class: "link", href: `#/travaux?q=${encodeURIComponent(name)}`, target: "_blank", rel: "noopener", text: t("submit.existing.open") })));
+  }
+
+  function refresh(tiles = true) {
+    const pending = pages.filter(included);
+    const sent = pages.filter((page) => page.status === "sent").length;
+    const size = pages.reduce((sum, page) => sum + page.size, 0);
+    if (phase !== "hashing" && pages.length > 0) {
+      summary.textContent = t("submit.summary", { count: pages.length, size: formatBytes(size, locale) });
+    } else if (pages.length === 0 && phase === "idle" && summary.textContent !== t("submit.none")) {
+      summary.textContent = "";
+    }
+    if (tiles) {
+      renderRecognition();
+      for (const page of pages) renderTile(page);
+    }
+    const locked = busy() || documentId !== null;
+    for (const control of [profileSelect, providerSelect, modelInput]) control.disabled = locked || target === "existing";
+    for (const control of [nameInput, referenceInput]) control.disabled = locked || target === "existing";
+    settingsNote.hidden = target !== "existing";
+    folderInput.disabled = filesInput.disabled = busy();
+    dropzone.classList.toggle("is-disabled", busy());
+
+    sendButton.textContent = phase === "interrupted" ? t("submit.resume", { count: pending.length }) : t("submit.send", { count: pending.length });
+    sendButton.disabled = busy() || pending.length === 0 || profiles.length === 0 || !["ready", "interrupted", "done"].includes(phase);
+    stopButton.hidden = phase !== "sending";
+    sendProgress.hidden = !(phase === "sending" || phase === "interrupted");
+    sendAlert.hidden = phase !== "interrupted" || lastError === "";
+    if (!sendAlert.hidden) sendAlert.textContent = lastError;
+    if (phase === "sending" || phase === "interrupted") {
+      sendProgress.max = sent + pending.length;
+      sendProgress.value = sent;
+      sendStatus.textContent = t(phase === "sending" ? "submit.sending" : "submit.interrupted", { done: sent, total: sent + pending.length });
+    } else if (phase === "ready" && pending.length === 0 && pages.length > 0) {
+      sendStatus.textContent = t("submit.nothingToSend");
+    } else {
+      sendStatus.textContent = "";
+    }
+  }
+
+  // --- Envoi par lots ---
+  async function encode(page) {
+    return { name: page.name, data: toBase64(new Uint8Array(await page.file.arrayBuffer())) };
+  }
+
+  /** Après une coupure pendant la création : retrouve le document si le service l'avait bien créé. */
+  async function recoverDocument(batch) {
+    try {
+      const known = await api.lookup(batch.map((page) => page.sha).filter(Boolean));
+      const fresh = known.filter((entry) => !knownDocuments.has(entry.documentId));
+      if (fresh.length === 0) return;
+      documentId = Math.max(...fresh.map((entry) => entry.documentId));
+      for (const page of batch) {
+        const entry = fresh.find((item) => item.sha256 === page.sha && item.documentId === documentId);
+        if (entry) {
+          page.status = "sent";
+          page.jobId = entry.jobId;
+        }
+      }
+    } catch {
+      // Reconnaissance indisponible : l'envoi reprend en créant le document.
+    }
+  }
+
+  async function send() {
+    if (busy()) return;
+    const mine = token;
+    if (target === "existing" && documentId === null) documentId = existing.id;
+    phase = "sending";
+    stopRequested = false;
+    stopButton.disabled = false;
+    lastError = "";
+    result.hidden = true;
+    refresh();
+
+    if (creationUncertain && documentId === null) {
+      await recoverDocument(pages.filter(included).slice(0, 50));
+      creationUncertain = false;
+      if (destroyed || mine !== token) return;
+    }
+    const queue = planBatches(pages.filter(included));
+    const profile = profileSelect.value;
+    const provider = providerSelect.value;
+    const model = modelInput.value.trim();
+    // Le service refuse les caractères de contrôle dans le nom et la référence.
+    const name = nameInput.value.replace(/\p{Cc}/gu, " ").trim();
+    const reference = referenceInput.value.replace(/\p{Cc}/gu, " ").trim();
+
+    while (queue.length > 0) {
+      if (stopRequested) {
+        phase = "interrupted";
+        lastError = t("submit.stopped");
+        refresh();
+        return;
+      }
+      const batch = queue[0];
+      const creating = documentId === null;
+      try {
+        const payload = [];
+        for (const page of batch) payload.push(await encode(page));
+        let answer;
+        if (creating) {
+          answer = await api.createDocument({
+            profile, provider, pages: payload,
+            ...(model !== "" && { model }), ...(name !== "" && { name }), ...(reference !== "" && { reference }),
+          });
+          documentId = answer.documentId;
+        } else {
+          answer = await api.addPages(documentId, payload);
+        }
+        if (destroyed || mine !== token) return;
+        batch.forEach((page, index) => {
+          page.status = "sent";
+          page.jobId = answer.jobIds?.[index] ?? null;
+        });
+        queue.shift();
+      } catch (error) {
+        if (destroyed || mine !== token) return;
+        // Requête ou image trop grosse, format refusé : on isole la page en cause et on continue.
+        if (error.status === 413 || error.status === 415) {
+          if (batch.length > 1) queue.splice(0, 1, ...splitBatch(batch));
+          else {
+            batch[0].status = "failed";
+            batch[0].error = errorMessage(t, error);
+            queue.shift();
+          }
+          continue;
+        }
+        if (creating && error.code === "network") creationUncertain = true;
+        phase = "interrupted";
+        lastError = errorMessage(t, error);
+        refresh();
+        sendButton.focus();
+        return;
+      }
+      refresh();
+    }
+    finish();
+  }
+
+  function finish() {
+    phase = "done";
+    const sent = pages.filter((page) => page.status === "sent");
+    const failed = pages.filter((page) => page.status === "failed").length;
+    refresh();
+    if (sent.length === 0 && failed === 0) return;
+    const name = nameInput.value.trim() || existing?.name || "";
+    append(clear(result), [
+      h("p", { class: "notice__title", text: t("submit.done", { count: sent.length }) }),
+      failed > 0 ? h("p", { text: t("submit.done.failed", { count: failed }) }) : null,
+      h("div", { class: "notice__actions" },
+        h("a", { class: "btn btn--primary", href: name ? `#/travaux?q=${encodeURIComponent(name)}` : "#/travaux", text: t("submit.done.queue") }),
+        sent[0]?.jobId ? h("a", { class: "btn", href: `#/travaux/${sent[0].jobId}`, text: t("submit.done.first") }) : null)]);
+    result.hidden = false;
+    result.focus();
+  }
+
+  loadSettings();
+  refresh();
+
+  return {
+    canLeave: () => phase !== "sending",
+    destroy() {
+      destroyed = true;
+      token += 1;
+      observer.disconnect();
+      for (const page of pages) releaseThumb(page);
+    },
+  };
+}

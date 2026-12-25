@@ -1,0 +1,173 @@
+/* File des travaux */
+.progress {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.progress__text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.progress__current {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.progress__detail {
+  color: var(--text-secondary);
+  font-size: var(--text-form);
+}
+
+.queue__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.queue__search {
+  flex: 1 1 240px;
+  max-width: 360px;
+}
+
+.queue__count {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  min-height: 18px;
+}
+
+.queue__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.queue__more {
+  display: flex;
+  justify-content: center;
+}
+
+.group {
+  padding: 0;
+  overflow: hidden;
+}
+
+.group__header {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--divider);
+}
+
+.group__title {
+  font-size: var(--text-body);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.group__reference,
+.group__count {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+
+.group__count {
+  margin-left: auto;
+}
+
+.group__scroll {
+  overflow-x: auto;
+}
+
+.jobs {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--text-form);
+}
+
+/* Largeurs fixes : les colonnes s'alignent d'un document à l'autre. */
+.jobs th:nth-child(1) {
+  width: 28%;
+}
+
+.jobs th:nth-child(2) {
+  width: 16%;
+}
+
+.jobs th:nth-child(3) {
+  width: 24%;
+}
+
+.jobs th:nth-child(4) {
+  width: 13%;
+}
+
+.jobs th:nth-child(5) {
+  width: 9%;
+}
+
+.jobs th:nth-child(6) {
+  width: 10%;
+}
+
+.jobs th,
+.jobs td {
+  padding: 6px var(--space-4);
+  text-align: left;
+  vertical-align: middle;
+  font-weight: 400;
+}
+
+.jobs thead th {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.jobs__row {
+  border-top: 1px solid var(--divider);
+  height: 44px;
+}
+
+.jobs__row:hover {
+  background: var(--hover);
+}
+
+.jobs__page .link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-dense);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.jobs__model {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.jobs td.jobs__actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.jobs__error td {
+  padding-top: 0;
+  padding-bottom: var(--space-3);
+  color: var(--danger-text);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}

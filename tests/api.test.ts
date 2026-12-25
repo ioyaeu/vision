@@ -216,7 +216,8 @@ describe("travaux", () => {
     const all = await call(`${url}/jobs`);
     assert.deepEqual(all.body.jobs.map((j: any) => j.id), [1, 2]);
     assert.equal(all.body.jobs[0].extraction, undefined);
-    assert.equal(all.body.jobs[0].reviews, undefined);
+    assert.equal(all.body.jobs[0].reviews, 0, "un nombre, pas les relectures");
+    assert.equal(all.body.total, 2);
     const pending = await call(`${url}/jobs?state=pending`);
     assert.deepEqual(pending.body.jobs.map((j: any) => j.id), [2]);
     assert.equal((await call(`${url}/jobs?state=nimporte`)).status, 400);

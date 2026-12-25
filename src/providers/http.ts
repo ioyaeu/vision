@@ -22,6 +22,21 @@ function lost({ url, label }: Target, code?: string): ProviderError {
   });
 }
 
+// Lecture sans corps (catalogue de modèles, version) : même transport et mêmes erreurs que postJson.
+export function getJson(target: Target, headers: Record<string, string> = {}): Promise<IncomingMessage> {
+  const { url, signal } = target;
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const transport = url.protocol === "https:" ? https : http;
+    const outgoing = transport.request(url, { method: "GET", agent: false, signal, headers }, (response) => {
+      response.on("error", () => {}); // relevée à la lecture
+      resolve(response);
+    });
+    outgoing.on("error", (error: NodeJS.ErrnoException) => reject(signal.aborted ? signal.reason : lost(target, error.code)));
+    outgoing.end();
+  });
+}
+
 export function postJson(target: Target, body: unknown, headers: Record<string, string> = {}): Promise<IncomingMessage> {
   const { url, signal } = target;
   const payload = Buffer.from(JSON.stringify(body));

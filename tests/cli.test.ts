@@ -107,6 +107,7 @@ describe("submit", () => {
     assert.equal(doc.author, "local");
     assert.equal(doc.profileVersion, "2");
     assert.equal(doc.provider, "ollama");
+    assert.match(doc.name!, /^dossier-\d+$/, "le document porte le nom du dossier");
     assert.match(r.out, /Document 1 : 3 pages/);
     assert.match(r.err, /notes\.txt/);
     assert.match(r.err, /anime\.gif/);
@@ -206,6 +207,19 @@ test("status n'envoie aucun caractère de contrôle au terminal", async () => {
   });
   for (const line of out) assert.doesNotMatch(line, /\p{Cc}/u);
   assert.match(out.join("\n"), /#1 .*#99 faux.*panne.*#98 faux/);
+});
+
+test("status signale une file en pause", async () => {
+  const f = fakes();
+  f.store.setPaused(true);
+  f.store.submit({
+    profileId: "fiche", profileVersion: "2", provider: "ollama", author: "local",
+    pages: [{ name: "a.png", bytes: PNG, mime: "image/png" }],
+  });
+  const out: string[] = [];
+  await main(["status"], { env: { VISION_DATA: join(root, "data") }, out: (l) => out.push(l), err: () => {}, loadModules: async () => f.modules });
+  assert.match(out.join("\n"), /en pause/);
+  assert.doesNotMatch((await run(["status"])).out, /en pause/);
 });
 
 test("status sur une file vide", async () => {

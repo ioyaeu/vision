@@ -1,6 +1,7 @@
 // Lecteur facultatif de la double passe : le texte est reconnu par le framework Vision d'Apple, au
 // moyen d'un petit programme Swift compilé à part. macOS seulement, rien d'autre n'en dépend.
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ProviderError, abbreviate } from "./common.ts";
 
@@ -8,6 +9,11 @@ export const APPLE_VISION = "apple-vision";
 
 const BINARY = fileURLToPath(new URL("../../tools/bin/apple-vision-ocr", import.meta.url));
 const MAX_OUTPUT_BYTES = 1024 * 1024;
+
+// Le lecteur n'est proposé que s'il peut tourner : programme de remplacement désigné, ou macOS compilé.
+export function appleVisionAvailable(): boolean {
+  return Boolean(process.env.VISION_APPLE_OCR) || (process.platform === "darwin" && existsSync(BINARY));
+}
 
 export function readWithAppleVision(image: Buffer, signal: AbortSignal): Promise<string> {
   // VISION_APPLE_OCR désigne un autre programme de même usage : image sur l'entrée, texte en sortie.

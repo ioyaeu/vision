@@ -1,0 +1,112 @@
+/* Jetons de style : système Apple, adapté à un outil de travail (design.md, D7). */
+:root {
+  color-scheme: light;
+  --bg: #FFFFFF;
+  --surface: #F5F5F7;
+  --elevated: #FBFBFD;
+  --text: #1D1D1F;
+  /* #6E6E73 et non #86868B : contraste suffisant en petit corps. */
+  --text-secondary: #6E6E73;
+  --accent: #0071E3;
+  --accent-hover: #0077ED;
+  --accent-text: #0066CC;
+  --on-accent: #FFFFFF;
+  --card-border: rgba(0, 0, 0, 0.08);
+  --divider: rgba(0, 0, 0, 0.1);
+  --field-border: #86868B;
+  --field-bg: #FFFFFF;
+  --hover: rgba(0, 0, 0, 0.05);
+  --success: #34C759;
+  --warning: #FF9F0A;
+  --danger: #FF3B30;
+  --danger-text: #C4271D;
+  --warning-bg: rgba(255, 159, 10, 0.12);
+  --danger-bg: rgba(255, 59, 48, 0.08);
+  --success-bg: rgba(52, 199, 89, 0.12);
+  --info-bg: rgba(0, 113, 227, 0.08);
+  --stage-bg: #E8E8ED;
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.08);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08);
+
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "Segoe UI", Roboto, Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --text-body: 17px;
+  --text-form: 15px;
+  --text-small: 13px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-full: 980px;
+  --target: 44px;
+  --target-dense: 32px;
+  --topbar: 52px;
+  --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --fast: 150ms;
+  --slow: 300ms;
+}
+
+/* Thème sombre : réglage du système, sauf choix manuel du thème clair. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #000000;
+    --surface: #1C1C1E;
+    --elevated: #2C2C2E;
+    --text: #F5F5F7;
+    --text-secondary: #A1A1A6;
+    --accent: #0071E3;
+    --accent-hover: #0A84FF;
+    --accent-text: #2997FF;
+    --card-border: rgba(255, 255, 255, 0.12);
+    --divider: rgba(255, 255, 255, 0.14);
+    --field-border: #8E8E93;
+    --field-bg: #000000;
+    --hover: rgba(255, 255, 255, 0.08);
+    --danger-text: #FF6961;
+    --warning-bg: rgba(255, 159, 10, 0.18);
+    --danger-bg: rgba(255, 59, 48, 0.18);
+    --success-bg: rgba(52, 199, 89, 0.18);
+    --info-bg: rgba(41, 151, 255, 0.16);
+    --stage-bg: #0E0E10;
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.5);
+    --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
+  }
+}
+
+/* Thème sombre choisi à la main (mêmes valeurs que ci-dessus). */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #000000;
+  --surface: #1C1C1E;
+  --elevated: #2C2C2E;
+  --text: #F5F5F7;
+  --text-secondary: #A1A1A6;
+  --accent: #0071E3;
+  --accent-hover: #0A84FF;
+  --accent-text: #2997FF;
+  --card-border: rgba(255, 255, 255, 0.12);
+  --divider: rgba(255, 255, 255, 0.14);
+  --field-border: #8E8E93;
+  --field-bg: #000000;
+  --hover: rgba(255, 255, 255, 0.08);
+  --danger-text: #FF6961;
+  --warning-bg: rgba(255, 159, 10, 0.18);
+  --danger-bg: rgba(255, 59, 48, 0.18);
+  --success-bg: rgba(52, 199, 89, 0.18);
+  --info-bg: rgba(41, 151, 255, 0.16);
+  --stage-bg: #0E0E10;
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.5);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
+}
+
+/* Écrans tactiles : les lignes denses de la file reprennent des cibles de 44 px. */
+@media (hover: none), (pointer: coarse) {
+  :root {
+    --target-dense: 44px;
+  }
+}

@@ -34,7 +34,7 @@ const PROMPT = [
   "",
 ].join("\n");
 
-interface Files { schema?: unknown; prompt?: string | null; manifest?: unknown }
+interface Files { schema?: unknown; prompt?: string | null; manifest?: unknown; labels?: unknown }
 
 function makeProfiles(t: TestContext, profiles: Record<string, Files>): string {
   const root = mkdtempSync(join(tmpdir(), "vision-profiles-"));
@@ -47,6 +47,7 @@ function makeProfiles(t: TestContext, profiles: Record<string, Files>): string {
     writeFileSync(join(dir, "schema.json"), text(schema));
     if (prompt !== null) writeFileSync(join(dir, "prompt.md"), prompt);
     writeFileSync(join(dir, "profile.json"), text(manifest));
+    if (files.labels !== undefined) writeFileSync(join(dir, "labels.json"), text(files.labels));
   }
   return root;
 }
@@ -60,9 +61,30 @@ describe("loadProfiles", () => {
     const profiles = loadProfiles(root);
     assert.deepEqual([...profiles.keys()], ["essai"]);
     assert.deepEqual(profiles.get("essai"), {
-      id: "essai", version: "2.1.0", schema: SCHEMA, prompt: PROMPT, settings,
+      id: "essai", version: "2.1.0", schema: SCHEMA, prompt: PROMPT, settings, labels: {},
     });
   });
+
+  test("libellés des champs par langue, lus du fichier facultatif labels.json", (t) => {
+    const labels = {
+      fr: { titre: { label: "Titre", help: "Tel qu'écrit sur la page." }, couleur: { label: "Couleur" } },
+      en: { titre: { label: "Title" } },
+    };
+    const profiles = loadProfiles(makeProfiles(t, { essai: { labels }, nu: {} }));
+    assert.deepEqual(profiles.get("essai")?.labels, labels);
+    assert.deepEqual(profiles.get("nu")?.labels, {});
+  });
+
+  const badLabels: [string, unknown][] = [
+    ["JSON illisible", "{ pas du json"], ["tableau", []], ["langue sans objet", { fr: "Titre" }],
+    ["champ sans objet", { fr: { titre: "Titre" } }], ["libellé qui n'est pas un texte", { fr: { titre: { label: 3 } } }],
+    ["aide qui n'est pas un texte", { fr: { titre: { label: "Titre", help: ["a"] } } }],
+  ];
+  for (const [name, labels] of badLabels) {
+    test(`libellés refusés en nommant le profil et le fichier : ${name}`, (t) => {
+      assert.throws(() => loadProfiles(makeProfiles(t, { casse: { labels } })), /casse.*labels\.json/s);
+    });
+  }
 
   test("des réglages absents donnent un objet vide ; les fichiers isolés sont ignorés", (t) => {
     const root = makeProfiles(t, { zoo: {}, abc: {} });

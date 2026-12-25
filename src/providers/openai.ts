@@ -1,5 +1,7 @@
 import { createCloudProvider } from "./cloud.ts";
-import type { CloudOptions } from "./cloud.ts";
+import { catalogItems } from "./cloud.ts";
+import type { CatalogSpec, CloudOptions } from "./cloud.ts";
+import { isObject } from "../shared/guards.ts";
 import { ProviderError, abbreviate } from "./common.ts";
 import { dropAddedNulls, toStrictSchema, unwrap, wrapRoot, wrappedPrompt } from "./schema.ts";
 import type { Provider } from "../types.ts";
@@ -7,14 +9,40 @@ import type { Provider } from "../types.ts";
 // Plafond de l'extension.
 const MAX_OUTPUT_TOKENS = 4096;
 
+const LABEL = "OpenAI";
+const KEY_VARIABLE = "OPENAI_API_KEY";
+const BASE_URL = "https://api.openai.com";
+
+// GET /v1/models ne décrit aucune capacité (id, created, owned_by) : les modèles de conversation
+// sont reconnus à leur nom, avec les motifs éprouvés de l'extension Chrome.
+const CHAT_MODEL = /^(gpt-|o1|o3|o4|chatgpt-)/i;
+const NOT_VISION = /embedding|moderation|tts|whisper|audio|realtime|transcribe|image|dall-e|sora|search|davinci|babbage|instruct/i;
+export const openaiCatalog: CatalogSpec = {
+  id: "openai",
+  label: LABEL,
+  keyVariable: KEY_VARIABLE,
+  baseUrl: BASE_URL,
+  path: "/v1/models",
+  headers: (key) => ({ authorization: `Bearer ${key}` }),
+  parse(body) {
+    const items = isObject(body) ? catalogItems(body.data, "id") : null;
+    return items && {
+      models: items
+        .map((item) => String(item.id))
+        .filter((id) => CHAT_MODEL.test(id) && !NOT_VISION.test(id))
+        .map((id) => ({ id, vision: true, thinking: false })),
+    };
+  },
+};
+
 export function createOpenAIProvider(options: CloudOptions = {}): Provider {
   return createCloudProvider(
     {
       id: "openai",
-      label: "OpenAI",
+      label: LABEL,
       defaultModel: "gpt-5.4",
-      keyVariable: "OPENAI_API_KEY",
-      baseUrl: "https://api.openai.com",
+      keyVariable: KEY_VARIABLE,
+      baseUrl: BASE_URL,
       call: (request, model, key) => ({
         path: "/v1/responses",
         headers: { authorization: `Bearer ${key}` },

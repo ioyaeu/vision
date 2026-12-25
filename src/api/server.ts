@@ -1,13 +1,15 @@
-// API HTTP locale : node:http, JSON uniquement.
+// API HTTP locale (node:http, JSON) et fichiers de l'interface web.
 import { isObject } from "../shared/guards.ts";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { finished } from "node:stream/promises";
-import type { Job, JobState, ListRange, NewPage, Profile, Provider } from "../types.ts";
-import { integer } from "./config.ts";
+import type { Job, JobFilter, JobState, ListRange, NewPage, Profile, Provider } from "../types.ts";
+import { integer, WEB_DIR } from "./config.ts";
 import { detectImageMime } from "./images.ts";
 import { isLocalHostHeader } from "./loopback.ts";
 import type { ServiceStore } from "./modules.ts";
+import { CONTENT_SECURITY_POLICY, readAsset, readIndex } from "./static.ts";
+import type { StaticFile } from "./static.ts";
 import { AUTHOR, resolveTarget } from "./submission.ts";
 
 export interface ApiDeps {
@@ -16,15 +18,20 @@ export interface ApiDeps {
   listProviders: () => Provider[];
   getProvider: (id: string) => Provider;
   defaultProvider: string;
-  /** Origines navigateur autorisées ; les clients sans en-tête Origin sont toujours acceptés. */
+  /** Origines navigateur autorisées en plus de celle du service ; les clients sans en-tête Origin sont toujours acceptés. */
   origins: string[];
   maxImageBytes: number;
   /** Plafond d'une requête entière (par défaut quatre images de taille maximale). */
   maxBodyBytes?: number;
   logError?: (message: string) => void;
+  /** Dossier de l'interface web (par défaut web/ du dépôt). */
+  webDir?: string;
 }
 
 const MAX_REVIEW_BYTES = 5 * 1024 * 1024;
+const MAX_LOOKUP_BYTES = 256 * 1024;
+const MAX_LOOKUP = 1000;
+const MAX_TEXT = 200;
 const MAX_LIMIT = 1000;
 const MAX_OFFSET = 1_000_000_000;
 const JOB_STATES: JobState[] = ["pending", "running", "done", "error", "cancelled"];
@@ -48,6 +55,17 @@ interface Context {
   req: IncomingMessage;
   query: URLSearchParams;
   params: string[];
+}
+/** Réponse qui n'est pas du JSON : fichier de l'interface ou image d'une page. */
+class Raw {
+  type: string;
+  bytes: Buffer;
+  headers: Record<string, string>;
+  constructor(type: string, bytes: Buffer, headers: Record<string, string>) {
+    this.type = type;
+    this.bytes = bytes;
+    this.headers = headers;
+  }
 }
 type Result = [status: number, body: unknown];
 type Handler = (context: Context) => Result | Promise<Result>;
@@ -93,6 +111,21 @@ function decodePage(page: unknown, index: number, maxImageBytes: number): NewPag
   return sourceUrl === undefined ? { name, bytes, mime } : { name, bytes, mime, sourceUrl };
 }
 
+// Texte libre facultatif (nom, référence, recherche) : vide ou absent, il est ignoré.
+function optionalText(value: unknown, key: string): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || value.length > MAX_TEXT || /\p{Cc}/u.test(value)) {
+    throw invalid(`« ${key} » doit être un texte de ${MAX_TEXT} caractères au plus, sans caractère de contrôle.`);
+  }
+  return value.trim() || undefined;
+}
+
+// Toutes les pages sont vérifiées avant la première écriture.
+function decodePages(pages: unknown, maxImageBytes: number): NewPage[] {
+  if (!Array.isArray(pages) || pages.length === 0) throw invalid("« pages » doit contenir au moins une image.");
+  return pages.map((page, index) => decodePage(page, index, maxImageBytes));
+}
+
 const submitDocument: Handler = async ({ deps, req }) => {
   const body = await readJson(req, deps.maxBodyBytes ?? 4 * deps.maxImageBytes);
   if (!isObject(body)) throw invalid("Un objet JSON est attendu.");
@@ -101,6 +134,8 @@ const submitDocument: Handler = async ({ deps, req }) => {
   for (const [key, value] of Object.entries({ provider, model })) {
     if (value !== undefined && (typeof value !== "string" || value === "")) throw invalid(`« ${key} » doit être un texte.`);
   }
+  const name = optionalText(body.name, "name");
+  const reference = optionalText(body.reference, "reference");
   if (!Array.isArray(pages) || pages.length === 0) throw invalid("« pages » doit contenir au moins une image.");
   const profile = deps.profiles.get(profileId);
   if (!profile) throw new HttpError(400, "unknown_profile", `Profil inconnu : ${profileId}`);
@@ -110,16 +145,37 @@ const submitDocument: Handler = async ({ deps, req }) => {
   } catch (error) {
     throw new HttpError(400, "unknown_provider", (error as Error).message);
   }
-  // Toutes les pages sont vérifiées avant la première écriture.
-  const decoded = pages.map((page, index) => decodePage(page, index, deps.maxImageBytes));
   const result = deps.store.submit({
-    profileId: profile.id, profileVersion: profile.version, ...target, author: AUTHOR, pages: decoded,
+    profileId: profile.id, profileVersion: profile.version, ...target, author: AUTHOR,
+    pages: decodePages(pages, deps.maxImageBytes),
+    ...(name !== undefined && { name }), ...(reference !== undefined && { reference }),
   });
   return [201, result];
 };
 
+const ID = /^[1-9]\d{0,14}$/;
+
+const addPages: Handler = async ({ deps, req, params }) => {
+  const body = await readJson(req, deps.maxBodyBytes ?? 4 * deps.maxImageBytes);
+  if (!isObject(body)) throw invalid("Un objet JSON est attendu.");
+  const pages = decodePages(body.pages, deps.maxImageBytes);
+  const result = ID.test(params[0]) ? deps.store.addPages(Number(params[0]), pages) : null;
+  if (!result) throw notFound(`Document introuvable : ${params[0]}`);
+  return [201, result];
+};
+
+const lookupPages: Handler = async ({ deps, req }) => {
+  const body = await readJson(req, MAX_LOOKUP_BYTES);
+  const hashes = isObject(body) ? body.sha256 : undefined;
+  if (!Array.isArray(hashes) || hashes.length > MAX_LOOKUP ||
+      !hashes.every((hash) => typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash))) {
+    throw invalid(`« sha256 » doit lister ${MAX_LOOKUP} empreintes au plus, en hexadécimal minuscule.`);
+  }
+  return [200, { known: deps.store.lookupPages(hashes) }];
+};
+
 function findJob({ deps, params }: Context): Job {
-  const id = /^[1-9]\d{0,14}$/.test(params[0]) ? Number(params[0]) : null;
+  const id = ID.test(params[0]) ? Number(params[0]) : null;
   const job = id === null ? null : deps.store.getJob(id);
   if (!job) throw notFound(`Travail introuvable : ${params[0]}`);
   return job;
@@ -145,6 +201,34 @@ function listRange(query: URLSearchParams): ListRange {
   }
 }
 
+function jobFilter(query: URLSearchParams): JobFilter {
+  const state = query.get("state") as JobState | null;
+  if (state !== null && !JOB_STATES.includes(state)) throw invalid(`État inconnu (attendu : ${JOB_STATES.join(", ")}).`);
+  const reviewed = query.get("reviewed");
+  if (reviewed !== null && reviewed !== "true" && reviewed !== "false") throw invalid("« reviewed » vaut true ou false.");
+  const document = query.get("document");
+  if (document !== null && !ID.test(document)) throw invalid("« document » doit être un identifiant de document.");
+  const q = optionalText(query.get("q"), "q");
+  return {
+    ...(state !== null && { state }),
+    ...(reviewed !== null && { reviewed: reviewed === "true" }),
+    ...(document !== null && { documentId: Number(document) }),
+    ...(q !== undefined && { q }),
+  };
+}
+
+const servedFile = (file: StaticFile | null): Result => {
+  if (!file) throw notFound();
+  return [200, new Raw(file.type, file.bytes, {
+    "content-security-policy": CONTENT_SECURITY_POLICY, "cache-control": "no-cache",
+  })];
+};
+
+const setPaused = (paused: boolean): Handler => ({ deps }) => {
+  deps.store.setPaused(paused);
+  return [200, deps.store.queueStatus()];
+};
+
 function changeState(action: "cancel" | "retry", refusal: string): Handler {
   return (context) => {
     const { id } = findJob(context);
@@ -154,9 +238,12 @@ function changeState(action: "cancel" | "retry", refusal: string): Handler {
 }
 
 const routes: [RegExp, Record<string, Handler>][] = [
+  [/^\/$/, { GET: async ({ deps }) => servedFile(await readIndex(deps.webDir ?? WEB_DIR)) }],
+  [/^\/assets\/(.+)$/, { GET: async ({ deps, params }) => servedFile(await readAsset(deps.webDir ?? WEB_DIR, params[0])) }],
   [/^\/profiles$/, {
     GET: ({ deps }) => [200, {
-      profiles: [...deps.profiles.values()].map(({ id, version, settings, schema }) => ({ id, version, settings, schema })),
+      profiles: [...deps.profiles.values()].map(({ id, version, settings, schema, labels }) =>
+        ({ id, version, settings, schema, labels: labels ?? {} })),
     }],
   }],
   [/^\/providers$/, {
@@ -165,12 +252,23 @@ const routes: [RegExp, Record<string, Handler>][] = [
         ({ id, local, defaultModel, default: id === deps.defaultProvider })),
     }],
   }],
-  [/^\/documents$/, { POST: submitDocument }],
+  [/^\/documents$/, {
+    GET: ({ deps, query }) => {
+      const q = optionalText(query.get("q"), "q");
+      return [200, deps.store.listDocuments(q === undefined ? {} : { q }, listRange(query))];
+    },
+    POST: submitDocument,
+  }],
+  [/^\/documents\/([^/]+)\/pages$/, { POST: addPages }],
+  [/^\/pages\/lookup$/, { POST: lookupPages }],
+  [/^\/queue$/, { GET: ({ deps }) => [200, deps.store.queueStatus()] }],
+  [/^\/queue\/pause$/, { POST: setPaused(true) }],
+  [/^\/queue\/resume$/, { POST: setPaused(false) }],
   [/^\/jobs$/, {
     GET: ({ deps, query }) => {
-      const state = query.get("state") as JobState | null;
-      if (state !== null && !JOB_STATES.includes(state)) throw invalid(`État inconnu (attendu : ${JOB_STATES.join(", ")}).`);
-      return [200, { jobs: deps.store.listJobs(state ?? undefined, listRange(query)) }];
+      const filter = jobFilter(query);
+      const range = listRange(query);
+      return [200, { jobs: deps.store.listJobs(filter, range), total: deps.store.countJobs(filter) }];
     },
   }],
   [/^\/jobs\/([^/]+)$/, { GET: (context) => [200, jobView(context.deps, findJob(context).id)] }],
@@ -179,6 +277,23 @@ const routes: [RegExp, Record<string, Handler>][] = [
       const { extraction } = findJob(context);
       if (!extraction) throw notFound("Ce travail n'a pas encore d'extraction.");
       return [200, extraction];
+    },
+  }],
+  [/^\/jobs\/([^/]+)\/image$/, {
+    GET: (context) => {
+      const bytes = context.deps.store.readPageImage(findJob(context).id);
+      if (!bytes) throw notFound("Image introuvable.");
+      // Type tiré des octets, jamais d'une valeur enregistrée : seuls les formats acceptés sont annoncés.
+      return [200, new Raw(detectImageMime(bytes) ?? "application/octet-stream", bytes, {
+        "cache-control": "private, max-age=3600",
+      })];
+    },
+  }],
+  [/^\/jobs\/([^/]+)\/next$/, {
+    GET: (context) => {
+      const { id } = findJob(context);
+      if ((context.query.get("reviewed") ?? "false") !== "false") throw invalid("Seul « reviewed=false » est prévu.");
+      return [200, { id: context.deps.store.nextToReview(id) }];
     },
   }],
   [/^\/jobs\/([^/]+)\/reviews$/, {
@@ -200,6 +315,10 @@ function send(res: ServerResponse, status: number, body?: unknown): void {
     res.writeHead(status).end();
     return;
   }
+  if (body instanceof Raw) {
+    res.writeHead(status, { ...body.headers, "content-type": body.type, "content-length": body.bytes.length }).end(body.bytes);
+    return;
+  }
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
@@ -215,7 +334,9 @@ async function handle(deps: ApiDeps, req: IncomingMessage, res: ServerResponse):
     throw new HttpError(403, "forbidden_host", "En-tête Host refusé.");
   }
   const { origin } = req.headers;
-  if (origin !== undefined) {
+  // L'interface servie par ce service envoie sa propre origine pour ses écritures. L'en-tête Host, déjà
+  // reconnu local, est celui que le navigateur a visé : une page d'une autre origine ne peut pas l'égaler.
+  if (origin !== undefined && origin !== `http://${req.headers.host!.toLowerCase()}`) {
     if (!deps.origins.includes(origin)) {
       throw new HttpError(403, "forbidden_origin", "Origine non autorisée (voir VISION_ORIGINS).");
     }

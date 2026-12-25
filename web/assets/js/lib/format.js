@@ -1,0 +1,32 @@
+// Formatage par Intl : durées, dates, tailles, nombres.
+
+const unit = (locale, name, digits = 0) =>
+  new Intl.NumberFormat(locale, { style: "unit", unit: name, unitDisplay: "short", maximumFractionDigits: digits });
+
+export function formatDuration(ms, locale) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "";
+  const seconds = ms / 1000;
+  if (seconds < 10 && seconds > 0) return unit(locale, "second", 1).format(seconds);
+  const whole = Math.round(seconds);
+  if (whole < 60) return unit(locale, "second").format(whole);
+  const minutes = Math.floor(whole / 60);
+  if (minutes < 60) return `${unit(locale, "minute").format(minutes)} ${unit(locale, "second").format(whole % 60)}`;
+  return `${unit(locale, "hour").format(Math.floor(minutes / 60))} ${unit(locale, "minute").format(minutes % 60)}`;
+}
+
+export function formatDateTime(iso, locale) {
+  const date = new Date(iso);
+  if (typeof iso !== "string" || Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(date);
+}
+
+export function formatBytes(bytes, locale) {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes)) return "";
+  if (bytes < 1000) return new Intl.NumberFormat(locale, { style: "unit", unit: "byte", unitDisplay: "long" }).format(bytes);
+  if (bytes < 1e6) return unit(locale, "kilobyte").format(bytes / 1e3);
+  return unit(locale, "megabyte", 1).format(bytes / 1e6);
+}
+
+export function formatNumber(value, locale) {
+  return new Intl.NumberFormat(locale).format(value);
+}

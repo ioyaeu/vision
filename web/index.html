@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Vision</title>
+  <script src="assets/js/theme-init.js"></script>
+  <link rel="stylesheet" href="assets/css/tokens.css">
+  <link rel="stylesheet" href="assets/css/base.css">
+  <link rel="stylesheet" href="assets/css/components.css">
+  <link rel="stylesheet" href="assets/css/queue.css">
+  <link rel="stylesheet" href="assets/css/review.css">
+  <link rel="stylesheet" href="assets/css/submit.css">
+</head>
+<body>
+  <a class="skip-link" href="#/travaux" id="skip-link" data-i18n="nav.skip"></a>
+  <header class="topbar">
+    <nav class="topbar__nav" id="nav" data-i18n-aria-label="nav.label">
+      <span class="topbar__brand">Vision</span>
+      <a class="topbar__link" href="#/travaux" data-route="travaux" data-i18n="nav.queue"></a>
+      <a class="topbar__link" href="#/soumettre" data-route="soumettre" data-i18n="nav.submit"></a>
+    </nav>
+    <div class="topbar__settings">
+      <label class="visually-hidden" for="locale-select" data-i18n="settings.language"></label>
+      <select class="select select--compact" id="locale-select"></select>
+      <label class="visually-hidden" for="theme-select" data-i18n="settings.theme"></label>
+      <select class="select select--compact" id="theme-select"></select>
+    </div>
+  </header>
+  <main id="app" class="app" tabindex="-1"></main>
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+  <script type="module" src="assets/js/main.js"></script>
+</body>
+</html>

@@ -1,17 +1,49 @@
 // Mistral : annotation de document avec les modèles OCR, complétion multimodale avec les autres.
 import { createCloudProvider } from "./cloud.ts";
-import type { CloudOptions } from "./cloud.ts";
+import { catalogItems } from "./cloud.ts";
+import type { CatalogSpec, CloudOptions } from "./cloud.ts";
+import { isObject } from "../shared/guards.ts";
 import { unwrap, wrapRoot, wrappedPrompt } from "./schema.ts";
 import type { Provider } from "../types.ts";
+
+const LABEL = "Mistral";
+const KEY_VARIABLE = "MISTRAL_API_KEY";
+const BASE_URL = "https://api.mistral.ai";
+
+// GET /v1/models décrit les capacités : sont gardés les modèles de vision et ceux d'OCR (lus par
+// /v1/ocr). Une carte sans capacités est gardée, vision tenue pour vraie.
+export const mistralCatalog: CatalogSpec = {
+  id: "mistral",
+  label: LABEL,
+  keyVariable: KEY_VARIABLE,
+  baseUrl: BASE_URL,
+  path: "/v1/models",
+  headers: (key) => ({ authorization: `Bearer ${key}` }),
+  parse(body) {
+    // La documentation montre tantôt { data: [...] }, tantôt un tableau nu.
+    const items = catalogItems(isObject(body) ? body.data : body, "id");
+    if (!items) return null;
+    const models = items
+      .filter((item) => item.archived !== true)
+      // Le nom en « ocr » vaut aussi : c'est la règle de l'extension, pour les cartes qui ne déclarent pas la capacité.
+      .filter((item) => !isObject(item.capabilities) || item.capabilities.vision === true || item.capabilities.ocr === true || /ocr/i.test(String(item.id)))
+      .map((item) => ({
+        id: String(item.id),
+        vision: true,
+        thinking: isObject(item.capabilities) && item.capabilities.reasoning === true,
+      }));
+    return { models };
+  },
+};
 
 export function createMistralProvider(options: CloudOptions = {}): Provider {
   return createCloudProvider(
     {
       id: "mistral",
-      label: "Mistral",
+      label: LABEL,
       defaultModel: "mistral-ocr-latest",
-      keyVariable: "MISTRAL_API_KEY",
-      baseUrl: "https://api.mistral.ai",
+      keyVariable: KEY_VARIABLE,
+      baseUrl: BASE_URL,
       call: (request, model, key) => {
         const headers = { authorization: `Bearer ${key}` };
         const prompt = wrappedPrompt(request.prompt, request.schema);

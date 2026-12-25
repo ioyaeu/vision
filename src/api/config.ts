@@ -12,6 +12,8 @@ export interface Config {
 }
 
 export const PROFILES_DIR = fileURLToPath(new URL("../../profiles", import.meta.url));
+/** Interface web servie par le service (fichiers statiques, sans compilation). */
+export const WEB_DIR = fileURLToPath(new URL("../../web", import.meta.url));
 // Dans le dépôt, où qu'on lance la commande : data/ y est ignoré par git.
 const DEFAULT_DATA_DIR = fileURLToPath(new URL("../../data", import.meta.url));
 

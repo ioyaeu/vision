@@ -1,7 +1,8 @@
 // Déroulement commun aux fournisseurs distants : clé, délai, nouvelles tentatives, erreurs.
 import { setTimeout as delay } from "node:timers/promises";
 import { ProviderError, createDeadline, endpoint, parseModelJson, parseUrl } from "./common.ts";
-import { errorDetail, postJson, readText } from "./http.ts";
+import { isObject } from "../shared/guards.ts";
+import { errorDetail, getJson, postJson, readText } from "./http.ts";
 import type { Target } from "./http.ts";
 import { findRepetition } from "./loop.ts";
 import type { ExtractRequest, ExtractResult, Provider } from "../types.ts";
@@ -46,6 +47,94 @@ function readKey(variable: string): string {
     throw new ProviderError("auth", `La variable ${variable} contient des caractères invalides.`);
   }
   return key;
+}
+
+// --- Catalogue des modèles (liste et test de connexion) ---
+
+export interface CatalogEntry {
+  id: string;
+  // Vrai aussi quand l'API ne dit rien de la lecture d'images.
+  vision: boolean;
+  thinking: boolean;
+}
+
+export interface CatalogSpec {
+  id: string;
+  label: string;
+  keyVariable: string;
+  baseUrl: string;
+  path: string;
+  headers(key: string): Record<string, string>;
+  // Modèles d'une page et chemin de la suivante ; null si la réponse n'est pas un catalogue.
+  parse(body: unknown): { models: CatalogEntry[]; nextPath?: string } | null;
+}
+
+export interface CatalogOptions {
+  baseUrl?: string;
+  // Clé enregistrée ; à défaut, la variable d'environnement du fournisseur.
+  apiKey?: string;
+  signal: AbortSignal;
+  // Le test de connexion s'arrête à la première page.
+  firstPageOnly?: boolean;
+}
+
+// Garde-fou contre un serveur qui annoncerait toujours une page suivante.
+const MAX_CATALOG_PAGES = 20;
+
+function catalogKey(spec: CatalogSpec, apiKey: string | undefined): string {
+  const given = apiKey?.trim();
+  if (!given) return readKey(spec.keyVariable);
+  if (/[^\x21-\x7e]/.test(given)) throw new ProviderError("auth", `La clé ${spec.label} contient des caractères invalides.`);
+  return given;
+}
+
+function catalogError({ label }: CatalogSpec, status: number, body: string): ProviderError {
+  if (status === 401 || status === 403 || (status === 400 && /API_KEY_INVALID|API key not valid/i.test(body))) {
+    // Rien de la réponse n'est repris : les API y citent parfois la clé, même masquée.
+    return new ProviderError("auth", `${label} a refusé la clé (HTTP ${status}). Vérifiez la clé et les droits du compte.`);
+  }
+  const detail = errorDetail(body);
+  if (status === 402 || status === 429) return new ProviderError("quota", `${label} : quota dépassé (HTTP ${status}). ${detail}`);
+  if ([408, 500, 502, 503, 504, 529].includes(status)) {
+    return new ProviderError("overloaded", `${label} : service surchargé (HTTP ${status}). ${detail}`, { retryable: true });
+  }
+  return new ProviderError("provider", `${label} : erreur HTTP ${status}. ${detail}`);
+}
+
+// Un seul essai par page, sans nouvelle tentative : l'appelant rafraîchit à la demande.
+export async function fetchCatalog(spec: CatalogSpec, options: CatalogOptions): Promise<CatalogEntry[]> {
+  const { signal } = options;
+  signal.throwIfAborted();
+  const key = catalogKey(spec, options.apiKey);
+  const base = endpoint(options.baseUrl, spec.baseUrl);
+  const found = new Map<string, CatalogEntry>();
+  let path: string | undefined = spec.path;
+  for (let page = 1; path !== undefined; page += 1) {
+    if (page > MAX_CATALOG_PAGES) throw new ProviderError("provider", `${spec.label} : catalogue de modèles sans fin.`);
+    const target: Target = { url: parseUrl(base + path), label: spec.label, signal };
+    const response = await getJson(target, spec.headers(key));
+    // La clé est masquée dès réception, comme pour l'extraction.
+    const body = (await readText(response, target)).replaceAll(key, "***");
+    const status = response.statusCode ?? 0;
+    if (status < 200 || status >= 300) throw catalogError(spec, status, body);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      // corps non JSON, refusé ci-dessous
+    }
+    const result = spec.parse(parsed);
+    if (!result) throw new ProviderError("provider", `${spec.label} : catalogue de modèles illisible.`);
+    for (const model of result.models) if (!found.has(model.id)) found.set(model.id, model);
+    path = options.firstPageOnly ? undefined : result.nextPath;
+  }
+  return [...found.values()];
+}
+
+// Entrées d'un catalogue : objets dotés d'un identifiant, les autres sont ignorés.
+export function catalogItems(list: unknown, idField: string): Record<string, unknown>[] | null {
+  if (!Array.isArray(list)) return null;
+  return list.filter((item): item is Record<string, unknown> => isObject(item) && typeof item[idField] === "string" && item[idField] !== "");
 }
 
 function httpError(spec: CloudSpec, status: number, body: string, model: string): ProviderError {

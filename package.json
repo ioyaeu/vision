@@ -16,7 +16,8 @@
     "build:apple-vision": "mkdir -p tools/bin && swiftc -O tools/apple-vision-ocr.swift -o tools/bin/apple-vision-ocr"
   },
   "dependencies": {
-    "ajv": "^8.20.0"
+    "ajv": "^8.20.0",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@types/node": "^25.9.13",

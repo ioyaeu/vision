@@ -3,7 +3,10 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { validateData } from "../profiles/index.ts";
-import type { Extraction, Job, JobState, JobSummary, NewDocument, Profile, Store } from "../types.ts";
+import type {
+  DocumentSummary, Extraction, Job, JobContext, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
+  NewPage, Profile, QueueStatus, Store,
+} from "../types.ts";
 import { createDataDir } from "./data-dir.ts";
 import { diffData, type FieldDiff } from "./diff.ts";
 import { readImage, saveImage } from "./images.ts";
@@ -70,13 +73,40 @@ CREATE TABLE IF NOT EXISTS reviews (
 CREATE INDEX IF NOT EXISTS reviews_job ON reviews (job_id);
 `;
 
+// Ajouts faits après la première version : appliqués une fois, aux bases existantes comme aux neuves.
+const SETTINGS = "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
+const ADDED_COLUMNS: [table: string, column: string][] = [
+  ["documents", "name"], ["documents", "reference"], ["jobs", "created_at"], ["jobs", "started_at"],
+];
+const SCHEMA_VERSION = 1;
+
+// Un document sans nom porte celui de sa première page.
+const DOCUMENT_NAME =
+  "COALESCE(d.name, (SELECT f.name FROM pages f WHERE f.document_id = d.id ORDER BY f.page_index LIMIT 1))";
+const HAS_REVIEW = "EXISTS (SELECT 1 FROM reviews r WHERE r.job_id = j.id)";
+
 const SELECT_JOBS = `
-SELECT j.id, j.state, j.attempts, p.document_id, p.page_index, p.name, p.sha256, d.author
-FROM jobs j JOIN pages p ON p.id = j.page_id JOIN documents d ON d.id = p.document_id`;
+SELECT j.id, j.state, j.attempts, COALESCE(j.created_at, d.created_at) AS created_at,
+       p.document_id, p.page_index, p.name, p.sha256,
+       d.author, d.profile_id, d.profile_version, d.provider, d.model, d.reference, ${DOCUMENT_NAME} AS document_name,
+       e.model AS used_model, e.duration_ms,
+       (SELECT COUNT(*) FROM reviews r WHERE r.job_id = j.id) AS reviews
+FROM jobs j JOIN pages p ON p.id = j.page_id JOIN documents d ON d.id = p.document_id
+LEFT JOIN extractions e ON e.job_id = j.id`;
 
 interface JobRow {
-  id: number; state: JobState; attempts: number; document_id: number; page_index: number;
-  name: string; sha256: string; author: string;
+  id: number; state: JobState; attempts: number; created_at: string; document_id: number; page_index: number;
+  name: string; sha256: string; author: string; profile_id: string; profile_version: string; provider: string;
+  model: string | null; reference: string | null; document_name: string; used_model: string | null;
+  duration_ms: number | null; reviews: number;
+}
+
+/** Casse et forme Unicode ignorées (les noms de fichiers de macOS sont décomposés). */
+const fold = (text: unknown) => String(text ?? "").normalize("NFC").toLowerCase();
+
+function median(sorted: number[]): number {
+  const middle = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[middle]! : Math.round((sorted[middle - 1]! + sorted[middle]!) / 2);
 }
 
 const WAL_ATTEMPTS = 250; // à 20 ms d'intervalle : environ 5 s, comme busy_timeout
@@ -109,9 +139,11 @@ export interface Task {
 export interface Queue {
   recover(): void;
   hasPending(): boolean;
-  claim(): Task | null;
+  claim(): Task | null; // null aussi quand la file est en pause
   readImage(sha256: string): Buffer;
-  track(jobId: number, controller: AbortController): void; // pour que cancel() interrompe l'appel
+  /** Pour que cancel() interrompe l'appel ; `model` : modèle réellement appelé, montré dans l'état de la file. */
+  track(jobId: number, controller: AbortController, model?: string): void;
+  isPaused(): boolean;
   release(jobId: number): void;
   // Sans effet si le travail n'est plus « en cours » (annulé entre-temps).
   complete(jobId: number, extraction: Omit<Extraction, "createdAt">): void;
@@ -133,8 +165,9 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
   enableWal(db);
   db.exec("PRAGMA foreign_keys = ON");
   db.exec(SCHEMA);
+  db.function("fold", { deterministic: true }, fold);
 
-  const active = new Map<number, AbortController>();
+  const active = new Map<number, { controller: AbortController; model?: string }>();
   const listeners = new Set<() => void>();
   const notify = () => listeners.forEach((listener) => listener());
   const now = () => new Date().toISOString();
@@ -158,6 +191,22 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
     }
   }
 
+  // Idempotent, et sûr si deux processus ouvrent la base au même instant : la version est relue sous verrou.
+  const version = () => get<{ user_version: number }>("PRAGMA user_version")!.user_version;
+  if (version() < SCHEMA_VERSION) {
+    transaction(() => {
+      if (version() >= SCHEMA_VERSION) return;
+      db.exec(SETTINGS);
+      for (const [table, column] of ADDED_COLUMNS) {
+        const known = all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
+        if (!known) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+      }
+      run(`UPDATE jobs SET created_at = (SELECT d.created_at FROM pages p JOIN documents d ON d.id = p.document_id
+           WHERE p.id = jobs.page_id) WHERE created_at IS NULL`);
+      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    });
+  }
+
   // Change l'état d'un travail seulement s'il est dans l'un des états attendus.
   const move = (jobId: number, to: JobState, ...from: JobState[]): boolean =>
     run(`UPDATE jobs SET state = ? WHERE id = ? AND state IN (${from.map(() => "?")})`, to, jobId, ...from)
@@ -170,6 +219,20 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
       data: JSON.parse(row.data!), raw: row.raw!, provider: row.provider!, model: row.model!,
       profileId: row.profile_id!, profileVersion: row.profile_version!,
       durationMs: row.duration_ms, createdAt: row.created_at!,
+    };
+  }
+
+  function contextOf(row: JobRow): JobContext {
+    return {
+      profileId: row.profile_id,
+      profileVersion: row.profile_version,
+      provider: row.provider,
+      ...(row.model !== null && { model: row.model }),
+      ...(row.used_model !== null && { usedModel: row.used_model }),
+      ...(row.duration_ms !== null && { durationMs: row.duration_ms }),
+      documentName: row.document_name,
+      ...(row.reference !== null && { documentReference: row.reference }),
+      createdAt: row.created_at,
     };
   }
 
@@ -186,6 +249,7 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
       state: row.state,
       attempts: row.attempts,
       author: row.author,
+      ...contextOf(row),
       ...(duplicate !== null && { duplicateOf: duplicate }),
     };
   }
@@ -193,7 +257,7 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
   function toSummary(row: JobRow): JobSummary {
     const errors = all<{ code: string; message: string; at: string }>(
       "SELECT code, message, at FROM job_errors WHERE job_id = ? ORDER BY id", row.id);
-    return { ...baseOf(row), errors: errors.map((error) => ({ ...error })) };
+    return { ...baseOf(row), errors: errors.map((error) => ({ ...error })), reviews: row.reviews };
   }
 
   function toJob(row: JobRow): Job {
@@ -215,32 +279,176 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
     return row ? toJob(row) : null;
   }
 
+  // Les images d'abord : une page enregistrée a toujours son fichier. Chaque contenu est lu une fois
+  // puis relâché, pour qu'un gros dossier ne tienne pas tout entier en mémoire.
+  const savePages = (pages: NewPage[]) => pages.map((page) => ({
+    name: page.name, mime: page.mime, sourceUrl: page.sourceUrl, sha256: saveImage(imageDir, page.bytes),
+  }));
+
+  function insertPage(documentId: number, index: number, page: ReturnType<typeof savePages>[number]): number {
+    const pageId = insert(
+      `INSERT INTO pages (document_id, page_index, name, sha256, mime, source_url) VALUES (?, ?, ?, ?, ?, ?)`,
+      documentId, index, page.name, page.sha256, page.mime, page.sourceUrl ?? null);
+    return insert("INSERT INTO jobs (page_id, state, created_at) VALUES (?, 'pending', ?)", pageId, now());
+  }
+
   function submit(document: NewDocument) {
     if (!deps.profiles.has(document.profileId)) throw new Error(`profil inconnu : ${document.profileId}`);
     if (!document.author.trim()) throw new Error("auteur requis");
     if (document.pages.length === 0) throw new Error("un document doit contenir au moins une page");
 
-    // Les images d'abord : une page enregistrée a toujours son fichier. Chaque contenu est lu une fois
-    // puis relâché, pour qu'un gros dossier ne tienne pas tout entier en mémoire.
-    const pages = document.pages.map((page) => ({
-      name: page.name, mime: page.mime, sourceUrl: page.sourceUrl, sha256: saveImage(imageDir, page.bytes),
-    }));
+    const pages = savePages(document.pages);
     const submitted = transaction(() => {
       const documentId = insert(
-        `INSERT INTO documents (profile_id, profile_version, provider, model, author, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO documents (profile_id, profile_version, provider, model, author, created_at, name, reference)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         document.profileId, document.profileVersion, document.provider, document.model ?? null,
-        document.author, now());
-      const jobIds = pages.map((page, index) => {
-        const pageId = insert(
-          `INSERT INTO pages (document_id, page_index, name, sha256, mime, source_url) VALUES (?, ?, ?, ?, ?, ?)`,
-          documentId, index, page.name, page.sha256, page.mime, page.sourceUrl ?? null);
-        return insert("INSERT INTO jobs (page_id, state) VALUES (?, 'pending')", pageId);
-      });
-      return { documentId, jobIds };
+        document.author, now(), document.name?.trim() || null, document.reference?.trim() || null);
+      return { documentId, jobIds: pages.map((page, index) => insertPage(documentId, index, page)) };
     });
     notify();
     return submitted;
+  }
+
+  function addPages(documentId: number, added: NewPage[]) {
+    if (added.length === 0) throw new Error("au moins une page est attendue");
+    const exists = () => get("SELECT 1 FROM documents WHERE id = ?", documentId) !== undefined;
+    if (!exists()) return null; // avant d'écrire la moindre image
+    const pages = savePages(added);
+    let created = 0;
+    const jobIds = transaction(() => {
+      if (!exists()) return null;
+      let next = get<{ next: number }>(
+        "SELECT COALESCE(MAX(page_index), -1) + 1 AS next FROM pages WHERE document_id = ?", documentId)!.next;
+      return pages.map((page) => {
+        // Même image déjà dans ce document (lot renvoyé après une coupure) : son travail, pas une nouvelle page.
+        const known = get<{ id: number }>(
+          `SELECT j.id FROM pages p JOIN jobs j ON j.page_id = p.id
+           WHERE p.document_id = ? AND p.sha256 = ? ORDER BY p.page_index LIMIT 1`, documentId, page.sha256);
+        if (known) return known.id;
+        created++;
+        return insertPage(documentId, next++, page);
+      });
+    });
+    if (created > 0) notify();
+    return jobIds && { jobIds };
+  }
+
+  function whereJobs(filter: JobFilter): { where: string; params: Param[] } {
+    const clauses: string[] = [];
+    const params: Param[] = [];
+    if (filter.state) {
+      clauses.push("j.state = ?");
+      params.push(filter.state);
+    }
+    if (filter.reviewed !== undefined) clauses.push(`${filter.reviewed ? "" : "NOT "}${HAS_REVIEW}`);
+    if (filter.documentId !== undefined) {
+      clauses.push("p.document_id = ?");
+      params.push(filter.documentId);
+    }
+    if (filter.q) {
+      clauses.push(`(instr(fold(${DOCUMENT_NAME}), ?) OR instr(fold(d.reference), ?) OR instr(fold(p.name), ?))`);
+      const q = fold(filter.q);
+      params.push(q, q, q);
+    }
+    return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", params };
+  }
+  const asFilter = (filter: JobState | JobFilter = {}): JobFilter =>
+    typeof filter === "string" ? { state: filter } : filter;
+
+  function listDocuments(filter: { q?: string } = {}, { limit = -1, offset = 0 }: ListRange = {}) {
+    const q = filter.q ? fold(filter.q) : null;
+    const where = q === null ? "" : `WHERE instr(fold(${DOCUMENT_NAME}), ?) OR instr(fold(d.reference), ?)`;
+    const params = q === null ? [] : [q, q];
+    const count = (condition = "") =>
+      `(SELECT COUNT(*) FROM pages p JOIN jobs j ON j.page_id = p.id WHERE p.document_id = d.id ${condition})`;
+    const rows = all<{
+      id: number; name: string; reference: string | null; profile_id: string; provider: string; model: string | null;
+      created_at: string; total: number; done: number; reviewed: number;
+    }>(
+      `SELECT d.id, ${DOCUMENT_NAME} AS name, d.reference, d.profile_id, d.provider, d.model, d.created_at,
+              ${count()} AS total, ${count("AND j.state = 'done'")} AS done, ${count(`AND ${HAS_REVIEW}`)} AS reviewed
+       FROM documents d ${where} ORDER BY d.id DESC LIMIT ? OFFSET ?`, ...params, limit, offset);
+    const documents: DocumentSummary[] = rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      ...(row.reference !== null && { reference: row.reference }),
+      profileId: row.profile_id,
+      provider: row.provider,
+      ...(row.model !== null && { model: row.model }),
+      createdAt: row.created_at,
+      progress: { done: row.done, total: row.total },
+      reviewed: row.reviewed,
+    }));
+    const { total } = get<{ total: number }>(`SELECT COUNT(*) AS total FROM documents d ${where}`, ...params)!;
+    return { documents, total };
+  }
+
+  function lookupPages(hashes: string[]): KnownPage[] {
+    return [...new Set(hashes)].flatMap((sha256) => {
+      const row = get<JobRow>(`${SELECT_JOBS} WHERE p.sha256 = ? ORDER BY j.id DESC LIMIT 1`, sha256);
+      if (!row) return [];
+      return [{
+        sha256, documentId: row.document_id, documentName: row.document_name, jobId: row.id, state: row.state,
+        reviews: row.reviews, profileId: row.profile_id,
+        ...(row.used_model !== null && { usedModel: row.used_model }), createdAt: row.created_at,
+      }];
+    });
+  }
+
+  function nextToReview(jobId: number): number | null {
+    const toReview = `j.state = 'done' AND NOT ${HAS_REVIEW}`;
+    const here = get<{ document_id: number; page_index: number }>(
+      "SELECT p.document_id, p.page_index FROM jobs j JOIN pages p ON p.id = j.page_id WHERE j.id = ?", jobId);
+    if (!here) return null;
+    const next = get<{ id: number }>(
+      `SELECT j.id FROM jobs j JOIN pages p ON p.id = j.page_id
+       WHERE p.document_id = ? AND p.page_index > ? AND ${toReview} ORDER BY p.page_index LIMIT 1`,
+      here.document_id, here.page_index,
+    ) ?? get<{ id: number }>(`SELECT j.id FROM jobs j WHERE j.id <> ? AND ${toReview} ORDER BY j.id LIMIT 1`, jobId);
+    return next?.id ?? null;
+  }
+
+  function readPageImage(jobId: number): Buffer | null {
+    const row = get<{ sha256: string }>(
+      "SELECT p.sha256 FROM jobs j JOIN pages p ON p.id = j.page_id WHERE j.id = ?", jobId);
+    if (!row) return null;
+    try {
+      return readImage(imageDir, row.sha256);
+    } catch (error) {
+      // Fichier absent, ou lien symbolique posé à sa place (ELOOP ; EMLINK sur certains systèmes).
+      if (["ENOENT", "ELOOP", "EMLINK"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
+      throw error;
+    }
+  }
+
+  const isPaused = () => get("SELECT 1 FROM settings WHERE key = 'paused' AND value = '1'") !== undefined;
+
+  function queueStatus(): QueueStatus {
+    const running = get<{ id: number; provider: string; model: string | null; started_at: string | null }>(
+      `SELECT j.id, d.provider, d.model, j.started_at FROM jobs j JOIN pages p ON p.id = j.page_id
+       JOIN documents d ON d.id = p.document_id WHERE j.state = 'running' ORDER BY j.id LIMIT 1`);
+    const model = running && (active.get(running.id)?.model ?? running.model ?? undefined);
+    const durations = new Map<string, number[]>();
+    for (const row of all<{ model: string; duration_ms: number }>(
+      "SELECT model, duration_ms FROM extractions ORDER BY duration_ms")) {
+      durations.set(row.model, [...(durations.get(row.model) ?? []), row.duration_ms]);
+    }
+    return {
+      paused: isPaused(),
+      current: running
+        ? { jobId: running.id, provider: running.provider, ...(model !== undefined && { model }), startedAt: running.started_at ?? now() }
+        : null,
+      pending: get<{ pending: number }>("SELECT COUNT(*) AS pending FROM jobs WHERE state = 'pending'")!.pending,
+      medianDurationMs: Object.fromEntries([...durations].map(([name, sorted]) => [name, median(sorted)])),
+    };
+  }
+
+  function setPaused(paused: boolean): void {
+    if (paused === isPaused()) return;
+    run("INSERT INTO settings (key, value) VALUES ('paused', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+      paused ? "1" : "0");
+    if (!paused) notify(); // le premier travail en attente démarre
   }
 
   const hasPending = () => get("SELECT 1 FROM jobs WHERE state = 'pending' LIMIT 1") !== undefined;
@@ -250,10 +458,10 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
     hasPending,
     claim() {
       // Lecture seule quand la file est vide : pas de verrou d'écriture à chaque interrogation.
-      if (!hasPending()) return null;
+      if (!hasPending() || isPaused()) return null;
       const claimed = get<{ id: number }>(
-        `UPDATE jobs SET state = 'running', attempts = attempts + 1
-         WHERE id = (SELECT id FROM jobs WHERE state = 'pending' ORDER BY id LIMIT 1) RETURNING id`);
+        `UPDATE jobs SET state = 'running', attempts = attempts + 1, started_at = ?
+         WHERE id = (SELECT id FROM jobs WHERE state = 'pending' ORDER BY id LIMIT 1) RETURNING id`, now());
       if (!claimed) return null;
       const row = get<{
         document_id: number; page_index: number; sha256: string; mime: string;
@@ -272,7 +480,8 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
       };
     },
     readImage: (sha256) => readImage(imageDir, sha256),
-    track: (jobId, controller) => void active.set(jobId, controller),
+    track: (jobId, controller, model) => void active.set(jobId, { controller, model }),
+    isPaused,
     release: (jobId) => void active.delete(jobId),
     complete(jobId, extraction) {
       transaction(() => {
@@ -303,12 +512,24 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
     queue,
     submit,
     getJob,
-    listJobs: (state, { limit = -1, offset = 0 } = {}) =>
-      all<JobRow>(
-        // LIMIT -1 : pas de limite.
-        `${SELECT_JOBS} ${state ? "WHERE j.state = ?" : ""} ORDER BY j.id LIMIT ? OFFSET ?`,
-        ...(state ? [state] : []), limit, offset,
-      ).map(toSummary),
+    addPages,
+    listJobs(filter, { limit = -1, offset = 0 } = {}) {
+      const { where, params } = whereJobs(asFilter(filter));
+      // LIMIT -1 : pas de limite.
+      return all<JobRow>(`${SELECT_JOBS} ${where} ORDER BY j.id LIMIT ? OFFSET ?`, ...params, limit, offset).map(toSummary);
+    },
+    countJobs(filter = {}) {
+      const { where, params } = whereJobs(filter);
+      return get<{ total: number }>(
+        `SELECT COUNT(*) AS total FROM jobs j JOIN pages p ON p.id = j.page_id
+         JOIN documents d ON d.id = p.document_id ${where}`, ...params)!.total;
+    },
+    readPageImage,
+    nextToReview,
+    listDocuments,
+    lookupPages,
+    queueStatus,
+    setPaused,
     documentProgress(documentId) {
       const { done, total } = get<{ done: number; total: number }>(
         `SELECT COUNT(*) FILTER (WHERE j.state = 'done') AS done, COUNT(*) AS total
@@ -317,7 +538,7 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
     },
     cancel(id) {
       if (!move(id, "cancelled", "pending", "running")) return false;
-      active.get(id)?.abort();
+      active.get(id)?.controller.abort();
       return true;
     },
     retry(id) {

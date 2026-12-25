@@ -83,22 +83,46 @@ les prend depuis le dossier courant.
   tourne ou non. Seul `serve` traite la file.
 - Un seul `serve` par dossier de données : un second refuse de démarrer.
 - Après un arrêt, le travail qui était en cours repasse en attente au redémarrage.
+- `serve` écrit une ligne au début et une à la fin de chaque travail (numéro, fournisseur,
+  modèle, durée ou code d'erreur), sans nom de page ni donnée.
+- Une base créée par une version précédente est mise à niveau à l'ouverture.
+
+## Interface web
+
+`npm start` sert aussi l'interface de relecture à la racine : ouvrir `http://127.0.0.1:8377/`.
+Ses fichiers sont dans `web/` (HTML, CSS et modules JavaScript, sans compilation) ; seuls
+`web/index.html` et le contenu de `web/assets/` (css, js, json, svg, png, woff2) sont servis,
+avec une politique de sécurité de contenu qui interdit scripts et styles en ligne et toute
+ressource externe.
 
 ## API
 
-`http://127.0.0.1:8377`, JSON uniquement.
+`http://127.0.0.1:8377`, en JSON sauf l'interface et les images.
 
 | Méthode et chemin | Effet |
 | --- | --- |
-| `GET /profiles` | profils (identifiant, version, réglages, schéma) |
+| `GET /`, `GET /assets/...` | interface web |
+| `GET /profiles` | profils (identifiant, version, réglages, schéma, libellés des champs par langue) |
 | `GET /providers` | fournisseurs |
-| `POST /documents` | soumet un document |
-| `GET /jobs[?state=pending\|running\|done\|error\|cancelled]` | résumé des travaux ; `limit` (1 à 1000) et `offset` facultatifs |
+| `POST /documents` | soumet un document ; `name` et `reference` facultatifs |
+| `GET /documents[?q=&limit=&offset=]` | documents, le plus récent d'abord : avancement, pages relues ; `total` avant pagination |
+| `POST /documents/:id/pages` | ajoute des pages à la suite : `{"pages": [...]}` ; une image déjà dans le document rend son travail existant |
+| `POST /pages/lookup` | `{"sha256": [...]}` (1000 au plus) : pages déjà connues par l'empreinte de leur image, sans donnée extraite |
+| `GET /jobs` | résumé des travaux et `total` ; filtres `state`, `reviewed=true\|false`, `document=<id>`, `q=<texte>` ; `limit` (1 à 1000) et `offset` facultatifs |
 | `GET /jobs/:id` | état, avancement, extraction, relectures, différence |
 | `GET /jobs/:id/extraction` | proposition du modèle |
+| `GET /jobs/:id/image` | image de la page, octets d'origine |
+| `GET /jobs/:id/next?reviewed=false` | `{"id": ...}` : travail terminé non relu suivant (suite du document, puis le plus ancien ailleurs) ou `null` |
 | `POST /jobs/:id/reviews` | enregistre une relecture : `{"data": ...}` |
 | `POST /jobs/:id/cancel` | annule un travail en attente ou en cours |
 | `POST /jobs/:id/retry` | relance un travail en erreur ou annulé |
+| `GET /queue` | état de la file : pause, travail en cours, travaux restants, durée médiane par modèle |
+| `POST /queue/pause`, `POST /queue/resume` | suspend ou reprend le traitement ; le travail en cours se termine, la pause survit au redémarrage |
+
+`q` cherche dans le nom du document, sa référence et le nom de la page (pour `/documents` :
+nom et référence), sans tenir compte de la casse. Le résumé d'un travail porte son profil, le
+modèle demandé et le modèle utilisé, la durée de l'extraction, le nombre de relectures, le nom
+et la référence de son document ; il ne contient aucune donnée extraite ou relue.
 
 Soumission :
 
@@ -111,9 +135,11 @@ Soumission :
 }
 ```
 
-`provider`, `model` et `sourceUrl` sont facultatifs. Un nom de page ne doit pas contenir de
-caractère de contrôle. Une requête entière est limitée à quatre
-fois la taille maximale d'une image ; pour un gros dossier, utiliser `submit`.
+`provider`, `model`, `sourceUrl`, `name` et `reference` (200 caractères au plus) sont facultatifs.
+Sans `name`, le document porte le nom de sa première page ; `submit` lui donne celui du dossier.
+Un nom ne doit pas contenir de caractère de contrôle. Une requête entière est limitée à quatre
+fois la taille maximale d'une image ; pour un gros dossier, utiliser `submit` ou envoyer les
+pages par lots avec `POST /documents/:id/pages`.
 
 Les erreurs ont la forme `{"error": {"code": "...", "message": "...", "details": ...}}`.
 
@@ -122,8 +148,9 @@ Les erreurs ont la forme `{"error": {"code": "...", "message": "...", "details":
 Il n'y a pas encore d'authentification. En conséquence :
 
 - le service n'écoute que sur la boucle locale et refuse de démarrer sur une autre adresse ;
-- une requête portant un en-tête `Origin` absent de `VISION_ORIGINS` est refusée (les outils
-  en ligne de commande, qui n'en envoient pas, sont acceptés) ;
+- une requête portant un en-tête `Origin` est refusée, sauf si c'est l'origine du service
+  lui-même (l'interface web) ou une origine listée dans `VISION_ORIGINS` (les outils en ligne
+  de commande, qui n'en envoient pas, sont acceptés) ;
 - une requête dont l'en-tête `Host` n'est pas local est refusée (protection contre le DNS rebinding).
 
 Tout programme lancé sur le poste peut appeler l'API.
@@ -137,7 +164,7 @@ Variables d'environnement, ou fichier `.env` à la racine (modèle : `.env.examp
 | `VISION_DATA` | `data/` du dépôt | dossier de tout l'état |
 | `VISION_PORT` | `8377` | port de l'API |
 | `VISION_HOST` | `127.0.0.1` | adresse d'écoute (boucle locale seulement) |
-| `VISION_ORIGINS` | aucune | origines navigateur autorisées, séparées par des virgules |
+| `VISION_ORIGINS` | aucune | autres origines navigateur autorisées, séparées par des virgules |
 | `VISION_MAX_IMAGE_BYTES` | `31457280` (30 Mo) | taille maximale d'une image |
 | `VISION_APPLE_OCR` | `tools/bin/apple-vision-ocr` | programme de lecture à la place d'Apple Vision |
 | `OLLAMA_URL` | `http://localhost:11434` | serveur Ollama |
@@ -166,7 +193,9 @@ journaux, ni dans les réponses.
 ## Profils
 
 Un profil est un dossier `profiles/<id>/` : `schema.json` (JSON Schema), `prompt.md`
-(consigne) et `profile.json` (version, réglages). En ajouter un ne demande aucun code.
+(consigne) et `profile.json` (version, réglages). Un fichier facultatif `labels.json` donne les
+libellés des champs par langue : `{"fr": {"<champ>": {"label": "...", "help": "..."}}, "en": {...}}`.
+En ajouter un ne demande aucun code.
 Un schéma invalide empêche le démarrage.
 
 ## Tester

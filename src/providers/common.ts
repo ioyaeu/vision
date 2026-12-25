@@ -22,7 +22,7 @@ const MAX_DETAIL_CHARS = 300;
 export const abbreviate = (text: string): string => text.slice(0, MAX_DETAIL_CHARS);
 
 // Un seul signal pour le délai du travail et l'annulation ; sa raison est l'erreur à lever.
-export function createDeadline(request: ExtractRequest, label: string): { signal: AbortSignal; dispose(): void } {
+export function createDeadline(request: Pick<ExtractRequest, "timeoutMs" | "signal">, label: string): { signal: AbortSignal; dispose(): void } {
   const controller = new AbortController();
   const cancel = () => controller.abort(new ProviderError("aborted", "Appel annulé."));
   let timer: NodeJS.Timeout | undefined;

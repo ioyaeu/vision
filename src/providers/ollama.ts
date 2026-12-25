@@ -30,7 +30,7 @@ interface ChatLine {
   error?: string;
 }
 
-async function httpError(response: IncomingMessage, target: Target, model: string): Promise<ProviderError> {
+export async function httpError(response: IncomingMessage, target: Target, model: string): Promise<ProviderError> {
   const status = response.statusCode ?? 0;
   const detail = errorDetail(await readText(response, target));
   if (status === 404 && /model .*not found/i.test(detail)) {
@@ -56,6 +56,17 @@ export function assertLocalName(model: string): void {
   if (CLOUD_MODEL.test(model)) throw cloudRefusal(model);
 }
 
+export const isCloudName = (model: string): boolean => CLOUD_MODEL.test(model);
+
+// Un modèle relayé se reconnaît ainsi même copié sous un nom sans « cloud » (/api/tags comme /api/show).
+export const isRelayed = (info: Record<string, unknown>): boolean => Boolean(info.remote_host || info.remote_model);
+
+// Certains modèles d'OCR ne déclarent pas la vision alors qu'ils ne travaillent que sur des images.
+export function readsImages(model: string, family: string, capabilities: unknown[]): boolean {
+  const ocr = /ocr/i.test(model) || /ocr/i.test(family);
+  return capabilities.includes("vision") || (ocr && capabilities.includes("completion"));
+}
+
 // Avant tout envoi d'image : en cas de doute (réponse en erreur ou illisible), l'appel échoue.
 export async function checkModel(
   base: string, model: string, signal: AbortSignal, { vision = true } = {},
@@ -71,13 +82,10 @@ export async function checkModel(
     if (error instanceof ProviderError) throw error; // sinon : corps non JSON, refusé ci-dessous
   }
   if (!isObject(info)) throw new ProviderError("provider", `${target.url.origin} ne répond pas comme un serveur Ollama.`);
-  // Un modèle relayé se reconnaît ainsi même copié sous un nom sans « cloud ».
-  if (info.remote_host || info.remote_model) throw cloudRefusal(model);
+  if (isRelayed(info)) throw cloudRefusal(model);
   if (!Array.isArray(info.capabilities)) return null;
-  // Certains modèles d'OCR ne déclarent pas la vision alors qu'ils ne travaillent que sur des images.
   const family = isObject(info.details) ? String(info.details.family ?? "") : "";
-  const ocr = /ocr/i.test(model) || /ocr/i.test(family);
-  if (vision && !info.capabilities.includes("vision") && !(ocr && info.capabilities.includes("completion"))) {
+  if (vision && !readsImages(model, family, info.capabilities)) {
     throw new ProviderError("provider", `Le modèle « ${model} » n'a pas la capacité vision ; choisissez un modèle de vision.`);
   }
   return info.capabilities;

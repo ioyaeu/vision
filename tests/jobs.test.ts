@@ -70,7 +70,7 @@ function doc(pages: string[], extra: Partial<NewDocument> = {}): NewDocument {
 
 const open = () => openStore(dataDir, { profiles });
 const runnerFor = (store: ReturnType<typeof openStore>, provider: Provider, ollamaUrl?: string) =>
-  createRunner(store, { profiles, getProvider: () => provider, ollamaUrl, pollMs: 10 });
+  createRunner(store, { profiles, getProvider: () => provider, ollamaUrl, pollMs: 10, log: () => {} });
 
 async function until(condition: () => boolean) {
   for (let i = 0; i < 400; i++) {
@@ -415,7 +415,7 @@ test("une erreur système ne cite pas les chemins du serveur ; le détail va au 
   for (const name of readdirSync(join(dataDir, "store"))) rmSync(join(dataDir, "store", name));
   const logs: string[] = [];
   await createRunner(store, {
-    profiles, getProvider: () => fake().provider, logError: (message) => logs.push(message),
+    profiles, getProvider: () => fake().provider, logError: (message) => logs.push(message), log: () => {},
   }).drain();
 
   const [error] = store.getJob(id)!.errors;
@@ -423,5 +423,98 @@ test("une erreur système ne cite pas les chemins du serveur ; le détail va au 
   assert.match(error!.message, /ENOENT/);
   assert.ok(!error!.message.includes(dataDir), error!.message);
   assert.ok(logs.join("\n").includes(dataDir));
+  store.close();
+});
+
+// --- Pause, travail en cours et journal ---
+
+test("pause : le travail en cours se termine, aucun autre ne démarre ; la reprise relance la file", async () => {
+  const store = open();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const { provider, calls } = fake(async (_request, page) => {
+    if (page === "a") await gate;
+    return { nom: page };
+  });
+  const ids = store.submit(doc(["a", "b"], { model: "petit-modele" })).jobIds;
+  const runner = runnerFor(store, provider);
+  runner.start();
+  await until(() => calls.length === 1);
+  const { current } = store.queueStatus();
+  assert.equal(current!.jobId, ids[0]);
+  assert.equal(current!.model, "petit-modele");
+
+  store.setPaused(true);
+  release();
+  await until(() => store.getJob(ids[0]!)!.state === "done");
+  await sleep(60); // plusieurs interrogations de la file
+  assert.equal(calls.length, 1);
+  assert.equal(store.getJob(ids[1]!)!.state, "pending");
+  assert.deepEqual({ ...store.queueStatus(), medianDurationMs: 0 },
+    { paused: true, current: null, pending: 1, medianDurationMs: 0 });
+
+  store.setPaused(false);
+  await until(() => store.getJob(ids[1]!)!.state === "done");
+  await runner.stop();
+  store.close();
+});
+
+test("pause : drain rend la main sans traiter ni boucler", async () => {
+  const store = open();
+  const { provider, calls } = fake();
+  store.submit(doc(["a"]));
+  store.setPaused(true);
+  await runnerFor(store, provider).drain();
+  assert.equal(calls.length, 0);
+  store.setPaused(false);
+  await runnerFor(store, provider).drain();
+  assert.equal(calls.length, 1);
+  store.close();
+});
+
+test("le modèle du travail en cours est celui qui sera appelé, même sans modèle demandé", async () => {
+  const store = open();
+  const { provider, calls } = fake(untilAborted);
+  store.submit(doc(["a"]));
+  const runner = runnerFor(store, provider);
+  runner.start();
+  await until(() => calls.length === 1);
+  assert.equal(store.queueStatus().current!.model, "faux-modele");
+  await runner.stop();
+  store.close();
+});
+
+test("journal : une ligne au début et une à la fin de chaque travail, sans nom de page ni donnée", async () => {
+  const store = open();
+  const { provider } = fake((_request, page) => {
+    if (page === "panne") throw Object.assign(new Error("délai dépassé pour panne"), { code: "timeout" });
+    if (page === "faux") return { inconnu: "secret" };
+    return { nom: "Dupont" };
+  });
+  const ids = store.submit(doc(["bonne", "panne", "faux"], { model: "modele\u001b[2J-x" })).jobIds;
+  const logs: string[] = [];
+  await createRunner(store, {
+    profiles, getProvider: () => provider, pollMs: 10, log: (line) => logs.push(line), logError: () => {},
+  }).drain();
+  assert.equal(logs.length, 6);
+  assert.equal(logs[0], `travail ${ids[0]} : début, ollama modele [2J-x`);
+  assert.match(logs[1]!, new RegExp(`^travail ${ids[0]} : terminé en \\d+ s$`));
+  assert.equal(logs[2], `travail ${ids[1]} : début, ollama modele [2J-x`);
+  assert.equal(logs[3], `travail ${ids[1]} : en erreur (timeout)`);
+  assert.equal(logs[5], `travail ${ids[2]} : en erreur (invalid_output)`);
+  assert.doesNotMatch(logs.join("\n"), /bonne|panne|faux|\.png|Dupont|secret|délai/);
+  store.close();
+});
+
+test("journal : sans modèle demandé, le modèle par défaut du fournisseur ; un travail interrompu n'est ni terminé ni en erreur", async () => {
+  const store = open();
+  const { provider, calls } = fake(untilAborted);
+  const id = store.submit(doc(["a"])).jobIds[0]!;
+  const logs: string[] = [];
+  const runner = createRunner(store, { profiles, getProvider: () => provider, pollMs: 10, log: (line) => logs.push(line) });
+  runner.start();
+  await until(() => calls.length === 1);
+  await runner.stop();
+  assert.deepEqual(logs, [`travail ${id} : début, ollama faux-modele`, `travail ${id} : interrompu`]);
   store.close();
 });

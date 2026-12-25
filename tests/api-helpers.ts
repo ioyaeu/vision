@@ -1,7 +1,11 @@
 // Doublures partagées par les tests de l'API et de la ligne de commande (données fictives).
 import { request } from "node:http";
 import type { IncomingHttpHeaders } from "node:http";
-import type { Job, JobState, JobSummary, NewDocument, Profile, Provider, Store, Validation } from "../src/types.ts";
+import { connect } from "node:net";
+import type {
+  DocumentSummary, Job, JobFilter, JobState, JobSummary, KnownPage, NewDocument, NewPage, Profile, Provider,
+  QueueStatus, Store, Validation,
+} from "../src/types.ts";
 
 export const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 export const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
@@ -34,31 +38,74 @@ export class FakeStore implements Store {
   #nextDocument = 1;
   #nextJob = 1;
 
+  paused = false;
+  #documents = new Map<number, NewDocument>();
+
+  #addJob(documentId: number, pageIndex: number, page: NewPage): number {
+    const document = this.#documents.get(documentId)!;
+    const id = this.#nextJob++;
+    this.jobs.set(id, {
+      id, documentId, pageIndex, pageName: page.name, state: "pending",
+      attempts: 0, errors: [], author: document.author, reviews: [],
+      profileId: document.profileId, profileVersion: document.profileVersion, provider: document.provider,
+      ...(document.model !== undefined && { model: document.model }),
+      documentName: document.name ?? document.pages[0].name,
+      ...(document.reference !== undefined && { documentReference: document.reference }),
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    return id;
+  }
   submit(document: NewDocument): { documentId: number; jobIds: number[] } {
     this.submissions.push(document);
     const documentId = this.#nextDocument++;
-    const jobIds = document.pages.map((page, pageIndex) => {
-      const id = this.#nextJob++;
-      this.jobs.set(id, {
-        id, documentId, pageIndex, pageName: page.name, state: "pending",
-        attempts: 0, errors: [], author: document.author, reviews: [],
-      });
-      return id;
-    });
-    return { documentId, jobIds };
+    this.#documents.set(documentId, document);
+    return { documentId, jobIds: document.pages.map((page, pageIndex) => this.#addJob(documentId, pageIndex, page)) };
+  }
+  /** Doublure simple : pas de reconnaissance des doublons (voir les tests de la base). */
+  addPages(documentId: number, pages: NewPage[]): { jobIds: number[] } | null {
+    if (!this.#documents.has(documentId)) return null;
+    const { total } = this.documentProgress(documentId);
+    return { jobIds: pages.map((page, index) => this.#addJob(documentId, total + index, page)) };
   }
   getJob(id: number): Job | null {
     const job = this.jobs.get(id);
     return job ? structuredClone(job) : null;
   }
-  listJobs(state?: JobState, page: { limit?: number; offset?: number } = {}): JobSummary[] {
+  #filtered(filter: JobState | JobFilter = {}): Job[] {
+    const { state, reviewed, documentId } = typeof filter === "string" ? { state: filter } as JobFilter : filter;
+    return [...this.jobs.values()].filter((j) =>
+      (!state || j.state === state) && (reviewed === undefined || j.reviews.length > 0 === reviewed) &&
+      (documentId === undefined || j.documentId === documentId));
+  }
+  listJobs(filter?: JobState | JobFilter, page: { limit?: number; offset?: number } = {}): JobSummary[] {
     const { limit, offset = 0 } = page;
-    return [...this.jobs.values()]
-      .filter((j) => !state || j.state === state)
+    return this.#filtered(filter)
       .slice(offset, limit === undefined ? undefined : offset + limit)
-      .map(({ extraction: _extraction, reviews: _reviews, errors, ...job }) => ({
-        ...job, errors: errors.map(({ code, message, at }) => ({ code, message, at })),
+      .map(({ extraction, reviews, errors, ...job }) => ({
+        ...job, errors: errors.map(({ code, message, at }) => ({ code, message, at })), reviews: reviews.length,
+        ...(extraction && { usedModel: extraction.model, durationMs: extraction.durationMs }),
       }));
+  }
+  countJobs(filter?: JobFilter): number {
+    return this.#filtered(filter).length;
+  }
+  readPageImage(jobId: number): Buffer | null {
+    return this.jobs.has(jobId) ? PNG : null;
+  }
+  nextToReview(jobId: number): number | null {
+    return this.#filtered({ state: "done", reviewed: false }).find((j) => j.id !== jobId)?.id ?? null;
+  }
+  listDocuments(): { documents: DocumentSummary[]; total: number } {
+    return { documents: [], total: 0 };
+  }
+  lookupPages(): KnownPage[] {
+    return [];
+  }
+  queueStatus(): QueueStatus {
+    return { paused: this.paused, current: null, pending: this.#filtered("pending").length, medianDurationMs: {} };
+  }
+  setPaused(paused: boolean): void {
+    this.paused = paused;
   }
   documentProgress(documentId: number): { done: number; total: number } {
     const pages = [...this.jobs.values()].filter((j) => j.documentId === documentId);
@@ -99,7 +146,8 @@ export class FakeStore implements Store {
   }
 }
 
-export interface Reply { status: number; headers: IncomingHttpHeaders; text: string; body: any }
+/** `body` : le JSON de la réponse, ou null si elle n'en est pas. */
+export interface Reply { status: number; headers: IncomingHttpHeaders; text: string; bytes: Buffer; body: any }
 
 /** Requête HTTP brute : permet de forger Host et Origin, ce que fetch interdit. */
 export function call(
@@ -116,8 +164,10 @@ export function call(
       const chunks: Buffer[] = [];
       res.on("data", (c: Buffer) => chunks.push(c));
       res.on("end", () => {
-        const text = Buffer.concat(chunks).toString("utf8");
-        resolve({ status: res.statusCode!, headers: res.headers, text, body: text ? JSON.parse(text) : null });
+        const bytes = Buffer.concat(chunks);
+        const text = bytes.toString("utf8");
+        const json = /json/.test(res.headers["content-type"] ?? "") && text !== "";
+        resolve({ status: res.statusCode!, headers: res.headers, text, bytes, body: json ? JSON.parse(text) : null });
       });
     });
     req.on("error", reject);
@@ -127,5 +177,28 @@ export function call(
     } else {
       req.end(payload);
     }
+  });
+}
+
+/**
+ * Requête écrite telle quelle sur la connexion : `call` passe par URL, qui résout « .. » et « %2e%2e »
+ * avant l'envoi. Sert à vérifier ce que le service fait d'un chemin non normalisé.
+ */
+export function callRawPath(url: string, path: string): Promise<{ status: number; text: string; body: any }> {
+  const { hostname, port, host } = new URL(url);
+  return new Promise((resolve, reject) => {
+    const socket = connect(Number(port), hostname, () => {
+      socket.write(`GET ${path} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
+    });
+    const chunks: Buffer[] = [];
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.on("error", reject);
+    socket.on("close", () => {
+      const reply = Buffer.concat(chunks).toString("utf8");
+      const text = reply.slice(reply.indexOf("\r\n\r\n") + 4);
+      let body = null;
+      try { body = JSON.parse(text); } catch { /* pas du JSON */ }
+      resolve({ status: Number(reply.split(" ")[1]), text, body });
+    });
   });
 }

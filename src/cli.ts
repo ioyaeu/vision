@@ -1,5 +1,6 @@
 // Ligne de commande : serve, submit, status, eval.
 import { existsSync } from "node:fs";
+import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { loadConfig, PROFILES_DIR } from "./api/config.ts";
@@ -90,6 +91,7 @@ async function submit(args: string[], io: CliIO): Promise<number> {
   try {
     const { documentId, jobIds } = store.submit({
       profileId: profile.id, profileVersion: profile.version, ...target, author: AUTHOR, pages,
+      name: basename(resolve(positionals[0])), // le document porte le nom de son dossier
     });
     const s = jobIds.length > 1 ? "s" : "";
     io.out(`Document ${documentId} : ${jobIds.length} page${s} en file (${jobIds.length > 1 ? `travaux ${jobIds[0]} à ${jobIds.at(-1)}` : `travail ${jobIds[0]}`}).`);
@@ -114,6 +116,7 @@ async function status(io: CliIO): Promise<number> {
   const store = modules.openStore(config.dataDir, { profiles: modules.loadProfiles(PROFILES_DIR) });
   try {
     const jobs = store.listJobs();
+    if (store.queueStatus().paused) io.out("La file est en pause (reprise : POST /queue/resume ou l'interface).");
     if (jobs.length === 0) {
       io.out("La file est vide.");
       return 0;

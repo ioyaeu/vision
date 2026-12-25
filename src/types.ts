@@ -11,7 +11,10 @@ export interface Profile {
   schema: JsonSchema;
   prompt: string;
   settings: { provider?: string; model?: string; timeoutMs?: number };
+  /** Libellés des champs par langue (profiles/<id>/labels.json, facultatif). */
+  labels?: ProfileLabels;
 }
+export type ProfileLabels = Record<string, Record<string, { label?: string; help?: string }>>;
 export type Validation = { ok: true; data: unknown } | { ok: false; errors: string[] };
 export interface PromptContext { existing?: unknown; previous?: unknown }
 // Exports attendus :
@@ -57,6 +60,8 @@ export interface NewDocument {
   model?: string;
   author: string;
   pages: NewPage[];
+  name?: string;      // à défaut : le nom de la première page
+  reference?: string; // cote libre
 }
 export interface Extraction {
   data: unknown; raw: string; provider: string; model: string;
@@ -64,7 +69,19 @@ export interface Extraction {
 }
 export interface Review { data: unknown; author: string; createdAt: string }
 export interface JobError { code: string; message: string; raw?: string; at: string }
-export interface Job {
+/** Ce qu'un travail tient de son document et de son extraction, sans donnée extraite. */
+export interface JobContext {
+  profileId: string;
+  profileVersion: string;
+  provider: string;
+  model?: string;      // modèle demandé
+  usedModel?: string;  // modèle de l'extraction
+  durationMs?: number; // durée de l'extraction
+  documentName: string;
+  documentReference?: string;
+  createdAt: string;
+}
+export interface Job extends JobContext {
   id: number;
   documentId: number;
   pageIndex: number;
@@ -78,12 +95,62 @@ export interface Job {
   duplicateOf?: number; // job d'une extraction existante pour la même image
 }
 /** Travail sans les données extraites, les relectures ni les réponses brutes des modèles. */
-export type JobSummary = Omit<Job, "extraction" | "reviews" | "errors"> & { errors: Omit<JobError, "raw">[] };
+export type JobSummary = Omit<Job, "extraction" | "reviews" | "errors"> & {
+  errors: Omit<JobError, "raw">[];
+  reviews: number; // nombre de relectures
+};
 export interface ListRange { limit?: number; offset?: number }
+export interface JobFilter {
+  state?: JobState;
+  reviewed?: boolean;  // avec ou sans relecture
+  documentId?: number;
+  q?: string;          // nom du document, référence ou nom de la page, sans tenir compte de la casse
+}
+export interface DocumentSummary {
+  id: number;
+  name: string;
+  reference?: string;
+  profileId: string;
+  provider: string;
+  model?: string;
+  createdAt: string;
+  progress: { done: number; total: number };
+  reviewed: number; // pages ayant au moins une relecture
+}
+/** Page connue par l'empreinte de son image : son travail le plus récent. */
+export interface KnownPage {
+  sha256: string;
+  documentId: number;
+  documentName: string;
+  jobId: number;
+  state: JobState;
+  reviews: number;
+  profileId: string;
+  usedModel?: string;
+  createdAt: string;
+}
+export interface QueueStatus {
+  paused: boolean;
+  current: { jobId: number; provider: string; model?: string; startedAt: string } | null;
+  pending: number;
+  medianDurationMs: Record<string, number>; // par modèle utilisé
+}
 export interface Store {
   submit(document: NewDocument): { documentId: number; jobIds: number[] };
+  /** Ajoute des pages à la suite ; une image déjà dans le document rend son travail existant. null : document inconnu. */
+  addPages(documentId: number, pages: NewPage[]): { jobIds: number[] } | null;
   getJob(id: number): Job | null;
-  listJobs(state?: JobState, range?: ListRange): JobSummary[];
+  listJobs(filter?: JobState | JobFilter, range?: ListRange): JobSummary[];
+  countJobs(filter?: JobFilter): number;
+  /** Octets d'origine de la page d'un travail ; null si le travail ou le fichier manque. */
+  readPageImage(jobId: number): Buffer | null;
+  /** Travail terminé non relu suivant : pages suivantes du même document, puis le plus ancien ailleurs. */
+  nextToReview(jobId: number): number | null;
+  listDocuments(filter?: { q?: string }, range?: ListRange): { documents: DocumentSummary[]; total: number };
+  lookupPages(sha256: string[]): KnownPage[];
+  queueStatus(): QueueStatus;
+  /** En pause, le travail en cours se termine et aucun autre ne démarre ; l'état survit au redémarrage. */
+  setPaused(paused: boolean): void;
   documentProgress(documentId: number): { done: number; total: number };
   cancel(id: number): boolean;   // false si le job n'est ni pending ni running ; interrompt l'appel en cours
   retry(id: number): boolean;    // false si le job n'est pas en erreur ou annulé

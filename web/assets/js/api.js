@@ -1,0 +1,72 @@
+// Accès à l'API locale. Les adresses sont relatives à la page, pour fonctionner derrière un proxy.
+
+export class ApiError extends Error {
+  constructor(status, code, message, details) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+const BASE = new URL(".", document.baseURI);
+
+function address(path, params) {
+  const url = new URL(path, BASE);
+  for (const [key, value] of Object.entries(params ?? {})) {
+    if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, String(value));
+  }
+  return url;
+}
+
+async function request(method, path, { params, body, signal } = {}) {
+  let response;
+  try {
+    response = await fetch(address(path, params), {
+      method,
+      signal,
+      headers: body === undefined ? { accept: "application/json" } : { accept: "application/json", "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    throw new ApiError(0, "network", "", undefined);
+  }
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = undefined;
+  }
+  if (!response.ok) {
+    const failure = payload?.error ?? {};
+    throw new ApiError(response.status, typeof failure.code === "string" ? failure.code : `http_${response.status}`,
+      typeof failure.message === "string" ? failure.message : "", failure.details);
+  }
+  return payload;
+}
+
+const get = (path, params, signal) => request("GET", path, { params, signal });
+const post = (path, body = {}) => request("POST", path, { body });
+
+export const api = {
+  profiles: () => get("profiles").then((result) => result.profiles ?? []),
+  providers: () => get("providers").then((result) => result.providers ?? []),
+  jobs: (params, signal) => get("jobs", params, signal),
+  job: (id, signal) => get(`jobs/${id}`, undefined, signal),
+  next: (id) => get(`jobs/${id}/next`, { reviewed: "false" }),
+  review: (id, data) => post(`jobs/${id}/reviews`, { data }),
+  cancel: (id) => post(`jobs/${id}/cancel`),
+  retry: (id) => post(`jobs/${id}/retry`),
+  queue: (signal) => get("queue", undefined, signal),
+  pause: () => post("queue/pause"),
+  resume: () => post("queue/resume"),
+  documents: (params) => get("documents", params),
+  createDocument: (body) => post("documents", body),
+  addPages: (id, pages) => post(`documents/${id}/pages`, { pages }),
+  lookup: (sha256) => post("pages/lookup", { sha256 }).then((result) => result.known ?? []),
+  imageUrl: (id) => address(`jobs/${id}/image`).href,
+};

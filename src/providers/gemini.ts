@@ -1,17 +1,48 @@
 import { createCloudProvider } from "./cloud.ts";
-import type { CloudOptions } from "./cloud.ts";
+import { catalogItems } from "./cloud.ts";
+import type { CatalogSpec, CloudOptions } from "./cloud.ts";
+import { isObject } from "../shared/guards.ts";
 import { ProviderError } from "./common.ts";
 import { toGeminiSchema } from "./schema.ts";
 import type { Provider } from "../types.ts";
+
+const LABEL = "Gemini";
+const KEY_VARIABLE = "GEMINI_API_KEY";
+const BASE_URL = "https://generativelanguage.googleapis.com";
+const MODELS_PATH = "/v1beta/models";
+
+// models.list : aucun champ ne dit si un modèle lit des images ; seuls ceux qui ne proposent pas
+// generateContent (plongements, réponses attribuées) sont écartés.
+// Motif de l'extension Chrome : modèles qui proposent generateContent sans lire de document.
+const NOT_VISION = /embedding|aqa|imagen|veo|tts|learnlm|gemma/i;
+
+export const geminiCatalog: CatalogSpec = {
+  id: "gemini",
+  label: LABEL,
+  keyVariable: KEY_VARIABLE,
+  baseUrl: BASE_URL,
+  path: MODELS_PATH,
+  headers: (key) => ({ "x-goog-api-key": key }),
+  parse(body) {
+    const items = isObject(body) ? catalogItems(body.models, "name") : null;
+    if (!items) return null;
+    const models = items
+      .filter((item) => !Array.isArray(item.supportedGenerationMethods) || item.supportedGenerationMethods.includes("generateContent"))
+      .map((item) => ({ id: String(item.name).replace(/^models\//, ""), vision: true, thinking: item.thinking === true }))
+      .filter((model) => !NOT_VISION.test(model.id));
+    const next = isObject(body) && typeof body.nextPageToken === "string" && body.nextPageToken ? body.nextPageToken : undefined;
+    return { models, nextPath: next ? `${MODELS_PATH}?pageToken=${encodeURIComponent(next)}` : undefined };
+  },
+};
 
 export function createGeminiProvider(options: CloudOptions = {}): Provider {
   return createCloudProvider(
     {
       id: "gemini",
-      label: "Gemini",
+      label: LABEL,
       defaultModel: "gemini-2.5-flash",
-      keyVariable: "GEMINI_API_KEY",
-      baseUrl: "https://generativelanguage.googleapis.com",
+      keyVariable: KEY_VARIABLE,
+      baseUrl: BASE_URL,
       call: (request, model, key) => {
         const contents = [
           {

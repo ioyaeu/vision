@@ -1,0 +1,134 @@
+{
+  "fr": {
+    "surname_firstname": {
+      "label": "Nom et prénom",
+      "help": "NOM Prénom : nom en capitales, puis prénom."
+    },
+    "maiden_name": {
+      "label": "Nom de naissance",
+      "help": "Nom de jeune fille seul, en capitales ; vide s'il est identique au nom."
+    },
+    "birth_date": {
+      "label": "Date de naissance",
+      "help": "JJ/MM/AAAA ; « en AAAA » si seule l'année est connue."
+    },
+    "birth_place": {
+      "label": "Lieu de naissance",
+      "help": "Ville (Pays), tel qu'écrit sur le document, sans corriger l'orthographe."
+    },
+    "nationality": {
+      "label": "Nationalité",
+      "help": "Nationalité d'origine d'abord, par exemple « Russe (naturalisée française) »."
+    },
+    "gender": {
+      "label": "Sexe",
+      "help": "H pour un homme, F pour une femme ; vide si le document ne le dit pas."
+    },
+    "family_situation": {
+      "label": "Situation de famille",
+      "help": "Vide si le document ne la donne pas clairement."
+    },
+    "partner_surname_firstname": {
+      "label": "Conjoint",
+      "help": "Époux ou épouse de la personne, NOM Prénom."
+    },
+    "document_date": {
+      "label": "Date du document",
+      "help": "JJ/MM/AAAA, souvent en haut à droite."
+    },
+    "father_name": {
+      "label": "Nom du père",
+      "help": "NOM Prénom."
+    },
+    "mother_name": {
+      "label": "Nom de la mère",
+      "help": "NOM Prénom."
+    },
+    "address": {
+      "label": "Adresse",
+      "help": "N° et rue, COMMUNE (département)."
+    },
+    "profession": {
+      "label": "Profession",
+      "help": "Métier, en français."
+    },
+    "producer": {
+      "label": "Producteur",
+      "help": "Organisme qui a établi le document, s'il est imprimé ou dactylographié."
+    },
+    "language": {
+      "label": "Langue",
+      "help": "Langue d'origine du document, en français (Russe, Allemand…)."
+    },
+    "comments": {
+      "label": "Commentaires",
+      "help": "Résumé en français, 250 caractères au plus ; ce qui n'entre dans aucun autre champ."
+    }
+  },
+  "en": {
+    "surname_firstname": {
+      "label": "Surname and first name",
+      "help": "SURNAME Firstname: surname in capitals, then first name."
+    },
+    "maiden_name": {
+      "label": "Birth name",
+      "help": "Maiden name only, in capitals; empty if identical to the surname."
+    },
+    "birth_date": {
+      "label": "Date of birth",
+      "help": "DD/MM/YYYY; “en YYYY” when only the year is known."
+    },
+    "birth_place": {
+      "label": "Place of birth",
+      "help": "Town (Country), as written on the document, spelling uncorrected."
+    },
+    "nationality": {
+      "label": "Nationality",
+      "help": "Original nationality first, e.g. “Russe (naturalisée française)”."
+    },
+    "gender": {
+      "label": "Sex",
+      "help": "H for a man, F for a woman; empty if the document does not say."
+    },
+    "family_situation": {
+      "label": "Marital status",
+      "help": "Empty if the document does not clearly give it."
+    },
+    "partner_surname_firstname": {
+      "label": "Spouse",
+      "help": "The person's husband or wife, SURNAME Firstname."
+    },
+    "document_date": {
+      "label": "Document date",
+      "help": "DD/MM/YYYY, often at the top right."
+    },
+    "father_name": {
+      "label": "Father's name",
+      "help": "SURNAME Firstname."
+    },
+    "mother_name": {
+      "label": "Mother's name",
+      "help": "SURNAME Firstname."
+    },
+    "address": {
+      "label": "Address",
+      "help": "Number and street, TOWN (département)."
+    },
+    "profession": {
+      "label": "Occupation",
+      "help": "Trade or occupation, in French."
+    },
+    "producer": {
+      "label": "Producer",
+      "help": "Body that issued the document, if printed or typed."
+    },
+    "language": {
+      "label": "Language",
+      "help": "Source language of the document, in French (Russe, Allemand…)."
+    },
+    "comments": {
+      "label": "Comments",
+      "help": "Summary in French, 250 characters at most; anything that fits no other field."
+    }
+  }
+}

@@ -19,6 +19,8 @@ export interface RunnerDeps {
   ollamaUrl?: string;
   pollMs?: number; // détection des soumissions faites par un autre processus
   logError?: (message: string) => void;
+  /** Journal du service : début et fin de chaque travail, sans nom de page ni donnée. */
+  log?: (message: string) => void;
 }
 
 const isTransient = (error: unknown) =>
@@ -44,6 +46,7 @@ function toJobError(error: unknown, logError: (message: string) => void) {
 export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
   const { queue } = store;
   const logError = deps.logError ?? console.error;
+  const log = deps.log ?? console.log;
   const pollMs = deps.pollMs ?? DEFAULT_POLL_MS;
   // Un seul processus traite la file : ce qui est « en cours » ici vient d'un arrêt précédent.
   queue.recover();
@@ -68,8 +71,25 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
     }
   }
 
-  // Appelle le modèle et rend l'écriture à faire.
-  async function extract(task: Task, signal: AbortSignal): Promise<() => void> {
+  // Modèle demandé au fournisseur : la demande, sinon le réglage du profil ; sinon le fournisseur choisit.
+  const requestedModel = (task: Task, profile: Profile, provider: Provider) =>
+    resolveTarget(profile, { provider: provider.id, model: task.model }, {
+      getProvider: deps.getProvider,
+      defaultProvider: DEFAULT_PROVIDER,
+    }).model;
+
+  // Pour le journal et l'état de la file ; un profil ou un fournisseur inconnu échouera à l'extraction.
+  function plannedModel(task: Task): string | undefined {
+    try {
+      const provider = deps.getProvider(task.provider);
+      return requestedModel(task, deps.profiles.get(task.profileId)!, provider) ?? provider.defaultModel;
+    } catch {
+      return task.model;
+    }
+  }
+
+  // Appelle le modèle et rend l'écriture à faire, avec le code d'erreur si la sortie est refusée.
+  async function extract(task: Task, signal: AbortSignal): Promise<{ write: () => void; failure?: string }> {
     const profile = deps.profiles.get(task.profileId);
     if (!profile) throw new Error(`profil inconnu : ${task.profileId}`);
     const provider = deps.getProvider(task.provider);
@@ -78,10 +98,7 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
       mime: task.mime,
       prompt: renderPrompt(profile, { previous: task.previous }),
       schema: profile.schema,
-      model: resolveTarget(profile, { provider: provider.id, model: task.model }, {
-        getProvider: deps.getProvider,
-        defaultProvider: DEFAULT_PROVIDER,
-      }).model,
+      model: requestedModel(task, profile, provider),
       baseUrl: provider.local ? deps.ollamaUrl : undefined,
       timeoutMs: profile.settings.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       signal,
@@ -89,32 +106,44 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
     const validation = validateData(profile, result.data);
     if (!validation.ok) {
       const message = `sortie non conforme au schéma : ${validation.errors.join(" ; ")}`;
-      return () => queue.fail(task.jobId, { code: "invalid_output", message, raw: result.raw });
+      const failure = "invalid_output";
+      return { write: () => queue.fail(task.jobId, { code: failure, message, raw: result.raw }), failure };
     }
     const extraction = {
       data: validation.data, raw: result.raw, provider: provider.id, model: result.model,
       profileId: profile.id, profileVersion: profile.version, durationMs: result.durationMs,
     };
-    return () => queue.complete(task.jobId, extraction);
+    return { write: () => queue.complete(task.jobId, extraction) };
   }
 
   async function runTask(task: Task): Promise<void> {
     const controller = new AbortController();
     const { signal } = controller;
+    const model = plannedModel(task);
+    const started = Date.now();
+    const name = `travail ${task.jobId}`;
     current = controller;
-    queue.track(task.jobId, controller);
+    queue.track(task.jobId, controller, model);
+    // Le modèle vient d'une demande : pas de caractère de contrôle dans le journal.
+    log(`${name} : début, ${[task.provider, model].filter(Boolean).join(" ").replace(/\p{Cc}+/gu, " ")}`);
+    let outcome = "interrompu";
     try {
-      await persist(await extract(task, signal), signal);
+      const { write, failure } = await extract(task, signal);
+      await persist(write, signal);
+      // Annulé pendant l'appel : l'écriture n'a rien changé.
+      if (!signal.aborted) outcome = failure ? `en erreur (${failure})` : `terminé en ${Math.round((Date.now() - started) / 1000)} s`;
     } catch (error) {
       // Interrompu par cancel() (déjà « annulé ») ou par stop() (retour en attente) : pas une erreur.
       if (signal.aborted) queue.requeue(task.jobId);
       else {
         const jobError = toJobError(error, logError);
         await persist(() => queue.fail(task.jobId, jobError), signal);
+        outcome = `en erreur (${jobError.code})`;
       }
     } finally {
       queue.release(task.jobId);
       current = undefined;
+      log(`${name} : ${outcome}`);
     }
   }
 
@@ -148,7 +177,7 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
     async drain() {
       stopped = false;
       do await work();
-      while (!stopped && queue.hasPending());
+      while (!stopped && !queue.isPaused() && queue.hasPending());
     },
   };
 }

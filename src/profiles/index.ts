@@ -1,5 +1,5 @@
 // Chargement des profils (profiles/<id>/), rendu de la consigne et validation par le schéma du profil.
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { ErrorObject, ValidateFunction } from "ajv/dist/2020.js";
@@ -26,6 +26,18 @@ const MANIFEST_SCHEMA: JsonSchema = {
   },
   required: ["version"],
   additionalProperties: false,
+};
+
+// labels.json : { "<langue>": { "<champ>": { "label": "…", "help": "…" } } }
+const LABELS_SCHEMA: JsonSchema = {
+  type: "object",
+  additionalProperties: {
+    type: "object",
+    additionalProperties: {
+      type: "object",
+      properties: { label: { type: "string" }, help: { type: "string" } },
+    },
+  },
 };
 
 const validators = new WeakMap<JsonSchema, ValidateFunction>();
@@ -83,7 +95,15 @@ function loadProfile(dir: string, id: string): Profile {
     const errors = check(MANIFEST_SCHEMA, manifest);
     if (errors.length > 0) throw new Error(errors.join(" ; "));
 
-    return { id, version: manifest.version, schema, prompt, settings: manifest.settings ?? {} };
+    // Libellés facultatifs des champs, par langue, pour l'interface de relecture.
+    let labels = {};
+    if (existsSync(join(dir, id, "labels.json"))) {
+      labels = JSON.parse(read("labels.json"));
+      const labelErrors = check(LABELS_SCHEMA, labels);
+      if (labelErrors.length > 0) throw new Error(labelErrors.join(" ; "));
+    }
+
+    return { id, version: manifest.version, schema, prompt, settings: manifest.settings ?? {}, labels };
   } catch (error) {
     throw new Error(`Profil « ${id} » : ${file} : ${(error as Error).message}`, { cause: error });
   }
