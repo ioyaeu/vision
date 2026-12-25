@@ -3,10 +3,12 @@
 import { append, badge, clear, h } from "../dom.js";
 import { planBatches, splitBatch } from "../lib/batches.js";
 import { applyCrop, applyRotation, countPrepared, isFull, keptShare, toPreparation, isIdentity } from "../lib/crop.js";
+import { attemptTarget } from "../lib/attempts.js";
 import { folderName, selectImages } from "../lib/files.js";
 import { formatBytes, formatDateTime, formatPercent } from "../lib/format.js";
 import { sha256Hex, toBase64 } from "../lib/hash.js";
 import { errorMessage } from "../lib/messages.js";
+import { needsConsent } from "../lib/models.js";
 import {
   applyAll, applyRange, countSelected, defaultSelected, invert, isSendable, knownKind, knownSummary, selectByKnown,
 } from "../lib/selection.js";
@@ -53,6 +55,8 @@ async function droppedFiles(dataTransfer) {
 }
 const wrap = (file, relativePath = file.webkitRelativePath) => ({ file, name: file.name, type: file.type, size: file.size, relativePath });
 
+const newToken = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`).replaceAll(".", "");
+
 export function mount(root, ctx) {
   const { t, api } = ctx;
   const locale = ctx.locale;
@@ -65,8 +69,13 @@ export function mount(root, ctx) {
   let documentId = null;
   let existing = null; // document reconnu : { id, name, count }
   let target = "new"; // new | existing
-  let knownDocuments = new Set();
   let creationUncertain = false;
+  /** Jeton de la tentative en cours : envoyé à la création, il retrouve le document que CETTE tentative a créé. */
+  let attemptToken = newToken();
+  /** Fournisseurs distants pour lesquels la transmission a été demandée explicitement sur cet écran. */
+  const consents = new Set();
+  /** Choix de l'utilisateur mis de côté pendant que l'écran montre les réglages d'un document existant. */
+  let ownChoice = null;
   let stopRequested = false;
   let lastError = "";
   let lookupFailed = false;
@@ -81,7 +90,7 @@ export function mount(root, ctx) {
   // --- Réglages ---
   const profileSelect = h("select", { id: "submit-profile", class: "select", onchange: () => applyProfile() });
   // Montage, fournisseur, mode et modèles : sélecteur commun, alimenté par l'API.
-  const picker = createModelPicker(ctx, { idPrefix: "submit" });
+  const picker = createModelPicker(ctx, { idPrefix: "submit", onChange: () => refreshSendLabel() });
   const nameInput = h("input", {
     id: "submit-name", class: "input", type: "text", maxlength: String(NAME_MAX), autocomplete: "off", dir: "auto",
     oninput: () => {
@@ -240,6 +249,43 @@ export function mount(root, ctx) {
     page.url = null;
   }
 
+  /** Cible distante : tant que la transmission à ce fournisseur n'a pas été demandée ici, le bouton d'envoi la nomme. */
+  function refreshSendLabel() {
+    if (destroyed) return;
+    const pending = pages.filter(included);
+    const remote = remoteTarget();
+    sendButton.textContent = needsConsent(remote, consents) ? t("submit.send.remote", { provider: remote, count: pending.length })
+      : phase === "interrupted" ? t("submit.resume", { count: pending.length }) : t("submit.send", { count: pending.length, total: countSelected(pages, sendOptions()).total });
+  }
+
+  /** Fournisseur distant auquel partiraient les pages (celui du document existant quand on y ajoute) ; null : local. */
+  function remoteTarget() {
+    if (pages.length === 0) return null;
+    return picker.remoteProvider?.() ?? null;
+  }
+
+  /**
+   * Ajouter à un document existant, c'est prendre SON profil et SA cible : l'écran les montre à la place
+   * du choix de l'utilisateur, mis de côté et remis quand il revient à « nouveau document ».
+   */
+  function setTarget(value) {
+    if (value === "existing" && existing) {
+      ownChoice ??= { profile: profileSelect.value, picker: picker.state?.() };
+      if (existing.profileId) profileSelect.value = existing.profileId;
+      if (existing.target) picker.applyTarget(existing.target, { exclusive: true });
+    } else {
+      showOwnChoice();
+    }
+    target = value;
+  }
+
+  function showOwnChoice() {
+    if (!ownChoice) return;
+    profileSelect.value = ownChoice.profile;
+    picker.restoreState?.(ownChoice.picker);
+    ownChoice = null;
+  }
+
   // --- Profil : son fournisseur et son modèle deviennent le choix détaillé du sélecteur ---
   function applyProfile() {
     const profile = profiles.find((item) => item.id === profileSelect.value);
@@ -308,9 +354,10 @@ export function mount(root, ctx) {
     clear(recognition);
     documentId = null;
     existing = null;
+    showOwnChoice();
     target = "new";
-    knownDocuments = new Set();
     creationUncertain = false;
+    attemptToken = newToken();
     lookupFailed = false;
     hashed = 0;
     lastError = "";
@@ -447,13 +494,15 @@ export function mount(root, ctx) {
     const counts = new Map();
     for (const page of pages) {
       if (!page.known) continue;
-      knownDocuments.add(page.known.documentId);
-      const entry = counts.get(page.known.documentId) ?? { id: page.known.documentId, name: page.known.documentName ?? "", count: 0 };
+      const entry = counts.get(page.known.documentId) ?? {
+        id: page.known.documentId, name: page.known.documentName ?? "", count: 0,
+        profileId: page.known.profileId, target: attemptTarget(page.known),
+      };
       entry.count += 1;
       counts.set(entry.id, entry);
     }
     existing = [...counts.values()].sort((a, b) => b.count - a.count || b.id - a.id)[0] ?? null;
-    target = existing ? "existing" : "new";
+    setTarget(existing ? "existing" : "new");
     hashProgress.hidden = true;
     phase = "ready";
     refresh();
@@ -470,7 +519,7 @@ export function mount(root, ctx) {
       const id = `target-${value}`;
       return h("div", { class: "check" },
         h("input", { type: "radio", name: "target", id, value, checked: target === value, disabled: busy() || phase === "done" || documentId !== null, onchange: () => {
-          target = value;
+          setTarget(value);
           refresh();
         } }),
         h("label", { for: id, text: label }));
@@ -480,7 +529,8 @@ export function mount(root, ctx) {
       h("fieldset", { class: "choices" }, h("legend", { class: "visually-hidden", text: t("submit.target") }),
         choice("existing", t("submit.target.existing", { count: missing })),
         choice("new", t("submit.target.new"))),
-      h("a", { class: "link", href: `#/travaux?q=${encodeURIComponent(name)}`, target: "_blank", rel: "noopener", text: t("submit.existing.open") })));
+      // Par l'identifiant du document : son nom ne passe pas dans l'adresse.
+      h("a", { class: "link", href: `#/travaux?document=${existing.id}`, target: "_blank", rel: "noopener", text: t("submit.existing.open") })));
   }
 
   // --- Préparation de tout le dossier ---
@@ -571,7 +621,8 @@ export function mount(root, ctx) {
     knownBar.hidden = knownCounts.known === 0;
     knownText.textContent = t("submit.known.summary", { count: knownCounts.known, total: knownCounts.total, reviewed: knownCounts.reviewed });
     for (const button of [...selectionCommands, ...knownCommands]) button.disabled = busy() || phase === "done";
-    const locked = busy() || documentId !== null;
+    // Création peut-être aboutie : les réglages restent ceux de la tentative jusqu'à la reprise.
+    const locked = busy() || documentId !== null || creationUncertain;
     profileSelect.disabled = locked || target === "existing";
     picker.setDisabled(locked || target === "existing");
     for (const control of [nameInput, referenceInput]) control.disabled = locked || target === "existing";
@@ -579,7 +630,7 @@ export function mount(root, ctx) {
     folderInput.disabled = filesInput.disabled = busy();
     dropzone.classList.toggle("is-disabled", busy());
 
-    sendButton.textContent = phase === "interrupted" ? t("submit.resume", { count: pending.length }) : t("submit.send", { count: pending.length, total: counts.total });
+    refreshSendLabel();
     sendButton.disabled = busy() || pending.length === 0 || profiles.length === 0 || !["ready", "interrupted", "done"].includes(phase);
     stopButton.hidden = phase !== "sending";
     sendProgress.hidden = !(phase === "sending" || phase === "interrupted");
@@ -603,28 +654,45 @@ export function mount(root, ctx) {
     return { name: page.name, data: await encodeFile(page.file), ...(!isIdentity(preparation) && { preparation }) };
   }
 
-  /** Après une coupure pendant la création : retrouve le document si le service l'avait bien créé. */
-  async function recoverDocument(batch) {
+  /**
+   * Après une coupure pendant la création : retrouve le document que CETTE tentative a créé, par son
+   * jeton. Jamais un autre document, même s'il contient les mêmes images. Rend faux si le service ne
+   * répond pas : la reprise attend plutôt que de créer un document à l'aveugle.
+   */
+  async function recoverDocument(profile, choice) {
+    let found;
     try {
-      const known = await api.lookup(batch.map((page) => page.sha).filter(Boolean));
-      const fresh = known.filter((entry) => !knownDocuments.has(entry.documentId));
-      if (fresh.length === 0) return;
-      documentId = Math.max(...fresh.map((entry) => entry.documentId));
-      for (const page of batch) {
-        const entry = fresh.find((item) => item.sha256 === page.sha && item.documentId === documentId);
-        if (entry) {
-          page.status = "sent";
-          page.jobId = entry.jobId;
-        }
-      }
-    } catch {
-      // Reconnaissance indisponible : l'envoi reprend en créant le document.
+      found = await api.submission(attemptToken);
+    } catch (error) {
+      // 404 : la tentative n'a rien créé, l'envoi reprend en créant le document.
+      if (error.status === 404) return true;
+      lastError = errorMessage(t, error);
+      return false;
     }
+    // Les réglages sont verrouillés depuis la tentative ; s'ils diffèrent malgré tout, rien n'est ajouté
+    // au document trouvé : l'envoi repart sur un nouveau document, et c'est dit.
+    if (found.profileId !== profile || (choice.provider !== undefined && found.provider !== choice.provider)) {
+      ctx.toast(t("submit.recover.mismatch", { id: found.documentId }), "error");
+      attemptToken = newToken();
+      return true;
+    }
+    documentId = found.documentId;
+    for (const page of pages) {
+      const entry = found.pages.find((item) => item.sha256 === page.sha);
+      if (entry && page.status === "ready") {
+        page.status = "sent";
+        page.jobId = entry.jobId;
+      }
+    }
+    return true;
   }
 
   async function send() {
     if (busy()) return;
     const mine = token;
+    // Le clic sur le bouton qui nomme le fournisseur distant vaut demande explicite, pour cet écran.
+    const remote = remoteTarget();
+    if (remote !== null) consents.add(remote);
     if (target === "existing" && documentId === null) documentId = existing.id;
     dialog.close();
     phase = "sending";
@@ -634,15 +702,21 @@ export function mount(root, ctx) {
     result.hidden = true;
     refresh();
 
-    if (creationUncertain && documentId === null) {
-      await recoverDocument(pages.filter(included).slice(0, 50));
-      creationUncertain = false;
-      if (destroyed || mine !== token) return;
-    }
-    const queue = planBatches(pages.filter(included));
     const profile = profileSelect.value;
     // Montage choisi : exactement ses réglages ; sinon le choix détaillé.
     const choice = picker.value() ?? {};
+    if (creationUncertain && documentId === null) {
+      const answered = await recoverDocument(profile, choice);
+      if (destroyed || mine !== token) return;
+      if (!answered) {
+        phase = "interrupted";
+        refresh();
+        sendButton.focus();
+        return;
+      }
+      creationUncertain = false;
+    }
+    const queue = planBatches(pages.filter(included));
     // Le service refuse les caractères de contrôle dans le nom et la référence.
     const name = nameInput.value.replace(/\p{Cc}/gu, " ").trim();
     const reference = referenceInput.value.replace(/\p{Cc}/gu, " ").trim();
@@ -662,7 +736,7 @@ export function mount(root, ctx) {
         let answer;
         if (creating) {
           answer = await api.createDocument({
-            profile, ...choice, pages: payload,
+            profile, ...choice, pages: payload, attemptToken,
             ...(name !== "" && { name }), ...(reference !== "" && { reference }),
           });
           documentId = answer.documentId;
@@ -687,7 +761,8 @@ export function mount(root, ctx) {
           }
           continue;
         }
-        if (creating && error.code === "network") creationUncertain = true;
+        // Réponse perdue, ou document déjà créé par cette tentative : la reprise le retrouvera par son jeton.
+        if (creating && (error.code === "network" || error.code === "submission_exists")) creationUncertain = true;
         phase = "interrupted";
         lastError = errorMessage(t, error);
         refresh();
@@ -705,12 +780,11 @@ export function mount(root, ctx) {
     const failed = pages.filter((page) => page.status === "failed").length;
     refresh();
     if (sent.length === 0 && failed === 0) return;
-    const name = nameInput.value.trim() || existing?.name || "";
     append(clear(result), [
       h("p", { class: "notice__title", text: t("submit.done", { count: sent.length }) }),
       failed > 0 ? h("p", { text: t("submit.done.failed", { count: failed }) }) : null,
       h("div", { class: "notice__actions" },
-        h("a", { class: "btn btn--primary", href: name ? `#/travaux?q=${encodeURIComponent(name)}` : "#/travaux", text: t("submit.done.queue") }),
+        h("a", { class: "btn btn--primary", href: documentId !== null ? `#/travaux?document=${documentId}` : "#/travaux", text: t("submit.done.queue") }),
         sent[0]?.jobId ? h("a", { class: "btn", href: `#/travaux/${sent[0].jobId}`, text: t("submit.done.first") }) : null)]);
     result.hidden = false;
     result.focus();

@@ -14,8 +14,10 @@ const HTML = "text/html; charset=utf-8";
 
 /** Ni script ni style en ligne, aucune ressource externe, aucune inclusion dans une autre page. */
 export const CONTENT_SECURITY_POLICY =
-  "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; " +
-  "object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+  "default-src 'self'; img-src 'self' blob:; style-src 'self'; script-src 'self'; " +
+  "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+/** Réponses qui ne sont pas des pages (JSON, image, export) : rien ne s'y charge ni ne s'y exécute. */
+export const DATA_SECURITY_POLICY = "default-src 'none'";
 
 export interface StaticFile { type: string; bytes: Buffer }
 

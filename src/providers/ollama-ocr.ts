@@ -5,6 +5,7 @@ import { APPLE_VISION, readWithAppleVision } from "./apple-vision.ts";
 import { ProviderError, createDeadline, parseModelJson, parseUrl } from "./common.ts";
 import { SCREEN_AI, readWithScreenAi } from "./screen-ai.ts";
 import type { Target } from "./http.ts";
+import { createFence } from "../shared/fence.ts";
 import { splitModel } from "../shared/passes.ts";
 import type { Passes } from "../shared/passes.ts";
 import { NUM_CTX, NUM_PREDICT, assertLocalName, chat, checkModel, ollamaBaseUrl } from "./ollama.ts";
@@ -34,10 +35,8 @@ const readingPrompt = (model: string) => (/deepseek-ocr/i.test(model) ? "Free OC
 
 const structuringPrompt = (prompt: string, transcription: string, withImage: boolean) => `${prompt}
 
-OCR TRANSCRIPTION OF THE DOCUMENT (produced by a dedicated OCR model from the page image; authoritative for typed and printed text):
-"""
-${transcription}
-"""
+OCR TRANSCRIPTION OF THE DOCUMENT (produced by a dedicated OCR model from the page image; authoritative for typed and printed text).
+${createFence()(transcription)}
 ${withImage ? WITH_IMAGE : TEXT_ONLY}`;
 
 function parseModels(model: string): Passes {
@@ -48,9 +47,13 @@ function parseModels(model: string): Passes {
   return passes;
 }
 
-// Des balises ou des numéros seuls ne donnent rien à interpréter.
-const readableWords = (text: string) =>
-  text.replace(/<[^>]*>/g, " ").split(/\s+/).filter((word) => /\p{L}{2,}/u.test(word)).length;
+/** Au-delà, une transcription n'est plus celle d'une page : elle est tronquée avant tout traitement. */
+export const MAX_TRANSCRIPTION_CHARS = 100_000;
+
+// Des balises ou des numéros seuls ne donnent rien à interpréter. Le motif des balises exclut « < » :
+// une suite de « < » sans « > » se parcourt une seule fois (durée linéaire).
+export const readableWords = (text: string) =>
+  text.replace(/<[^<>]*>/g, " ").split(/\s+/).filter((word) => /\p{L}{2,}/u.test(word)).length;
 
 async function extract(request: ExtractRequest): Promise<ExtractResult> {
   const started = performance.now();
@@ -82,7 +85,7 @@ async function extract(request: ExtractRequest): Promise<ExtractResult> {
     const transcription = (systemReader
       ? await systemReader(request.image, deadline.signal)
       : await ask(reader, readerCapabilities, { content: readingPrompt(reader), images: [image] })
-    ).trim();
+    ).slice(0, MAX_TRANSCRIPTION_CHARS).trim();
     if (readableWords(transcription) < MIN_READABLE_WORDS) {
       throw new ProviderError("invalid_output", `${reader} n'a rien transcrit de lisible sur cette page.`, { raw: transcription });
     }

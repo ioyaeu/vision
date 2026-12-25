@@ -7,11 +7,11 @@ export function saveImage(dir: string, bytes: Buffer): string {
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const file = join(dir, sha256);
   if (!existsSync(file)) {
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     // Écriture vidée sur le disque puis renommage : ni arrêt ni coupure de courant ne laissent un
     // fichier tronqué sous l'empreinte.
     const temporary = `${file}.${process.pid}.tmp`;
-    writeFileSync(temporary, bytes, { flush: true });
+    writeFileSync(temporary, bytes, { flush: true, mode: 0o600 });
     renameSync(temporary, file);
   }
   return sha256;

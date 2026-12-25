@@ -1,10 +1,10 @@
 // Base SQLite et stockage des images. Seul accès aux données par node:sqlite
 // (api/lock.ts s'en sert aussi, pour le verrou du service).
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { assemble } from "../assembly/index.ts";
+import { assemble, blockKeys } from "../assembly/index.ts";
 import type { AssemblyPage } from "../assembly/index.ts";
 import { isIdentity, parsePreparation, prepare } from "../images/index.ts";
 import { pageContext, validateData } from "../profiles/index.ts";
@@ -13,9 +13,9 @@ import type {
   DocumentBlocks, DocumentDetail, DocumentSummary, Extraction, ExtractionContext, Job, JobContext,
   JobError, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
   NewPage, NewPreset, PagePreparation, Preset, PresetResult, PresetStore, Profile, PromptContext, QueueStatus,
-  SecretStore, Store,
+  SecretStore, Store, Submission,
 } from "../types.ts";
-import { removeImageFiles, storedHashes } from "./cleanup.ts";
+import { removeImageFiles, removeStalePrepared, storedHashes } from "./cleanup.ts";
 import { createDataDir } from "./data-dir.ts";
 import { diffData, type FieldDiff } from "./diff.ts";
 import { readImage, saveImage } from "./images.ts";
@@ -215,7 +215,58 @@ CREATE TABLE IF NOT EXISTS block_transforms (
 );
 CREATE INDEX IF NOT EXISTS block_transforms_state ON block_transforms (state, requested_at, id);
 `;
-const SCHEMA_VERSION = 7;
+const TRANSFORMS_VERSION = 7;
+// Version 8 : effacements d'image restés en échec, et identité des blocs.
+// « pending_removals » : empreintes des pages supprimées dont les fichiers restent à effacer ; la ligne
+// est écrite dans la transaction de la suppression et retirée quand le fichier est parti. Le ramassage
+// au démarrage ne reprend que ces empreintes : aucun fichier n'est effacé parce que la base l'ignore.
+// « documents.submit_token » : jeton de la tentative de soumission qui a créé le document, pour qu'une
+// reprise après coupure retrouve ce document-là et jamais un autre qui contiendrait les mêmes images.
+// « block_transforms » : un résultat est rattaché à l'identité de son bloc (« block_key », voir
+// blockKeys) et non plus à son rang dans le document ; « block_id » garde l'identifiant du bloc au
+// moment de la demande. Les lignes d'avant ont une identité nulle : elle est établie à l'ouverture
+// quand le texte source du résultat est encore celui du bloc, sinon la ligne est mise de côté.
+const REMOVALS_AND_BLOCK_KEYS = `
+CREATE TABLE IF NOT EXISTS pending_removals (sha256 TEXT PRIMARY KEY, at TEXT NOT NULL);
+`;
+const SUBMIT_TOKEN_INDEX = "CREATE UNIQUE INDEX IF NOT EXISTS documents_submit_token ON documents (submit_token) WHERE submit_token IS NOT NULL";
+const BLOCK_KEYS = `
+ALTER TABLE block_transforms RENAME TO block_transforms_old;
+CREATE TABLE block_transforms (
+  id INTEGER PRIMARY KEY,
+  document_id INTEGER NOT NULL REFERENCES documents(id),
+  block_id TEXT NOT NULL,
+  block_key TEXT,
+  transform_id TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('pending', 'running', 'done', 'error', 'cancelled')),
+  provider TEXT NOT NULL,
+  model TEXT,
+  requested_at TEXT NOT NULL,
+  started_at TEXT,
+  error_code TEXT,
+  error_message TEXT,
+  error_at TEXT,
+  result TEXT,
+  result_sha256 TEXT,
+  result_provider TEXT,
+  result_model TEXT,
+  result_duration_ms INTEGER,
+  result_at TEXT,
+  result_uncertain INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (document_id, block_key, transform_id)
+);
+INSERT INTO block_transforms (id, document_id, block_id, transform_id, state, provider, model, requested_at, started_at,
+    error_code, error_message, error_at, result, result_sha256, result_provider, result_model, result_duration_ms,
+    result_at, result_uncertain)
+  SELECT id, document_id, block_id, transform_id, state, provider, model, requested_at, started_at,
+    error_code, error_message, error_at, result, result_sha256, result_provider, result_model, result_duration_ms,
+    result_at, result_uncertain FROM block_transforms_old;
+DROP TABLE block_transforms_old;
+CREATE INDEX block_transforms_state ON block_transforms (state, requested_at, id);
+`;
+const SCHEMA_VERSION = 8;
+/** Identité d'une ligne dont le bloc n'a pas pu être établi : elle ne correspond à aucun bloc. */
+const ORPHAN = "orphan:";
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -368,10 +419,16 @@ export interface Queue {
 
 export type LocalStore = Store & {
   /**
-   * Efface les fichiers d'image que plus aucune page ne référence (suppression interrompue, effacement
-   * refusé) ; appelé au démarrage du service. Rend le nombre de fichiers effacés et d'échecs.
+   * Reprend les effacements d'image consignés par une suppression et restés en échec, après avoir
+   * revérifié qu'aucune page ne référence l'empreinte, puis retire du cache les images préparées sans
+   * original ; appelé au démarrage du service. Un fichier que la base ne connaît pas n'est jamais
+   * effacé. Rend le nombre de fichiers effacés et d'échecs.
    */
   sweepFiles(): { removed: number; failed: number };
+  /** Nombre d'images du dossier que la base ne référence pas et n'a pas consignées : seulement comptées. */
+  unknownFiles(): number;
+  /** Document créé avec ce jeton de tentative ; null s'il n'y en a pas. */
+  findSubmission(token: string): Submission | null;
   queue: Queue;
   blocks: BlockStore;
   secrets: SecretStore;
@@ -396,10 +453,16 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   const preparedDir = join(dataDir, "prepared");
   const prepared = createPreparedCache(preparedDir, deps.prepareImage ?? prepareWithSharp);
   const logError = deps.logError ?? console.error;
-  const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
+  const databaseFile = join(dataDir, "vision.sqlite");
+  // La base est créée lisible du seul propriétaire, quel que soit l'umask ; son journal en hérite.
+  // Une base existante garde ses droits.
+  if (!existsSync(databaseFile)) closeSync(openSync(databaseFile, "a", 0o600));
+  const db = new DatabaseSync(databaseFile);
   db.exec("PRAGMA busy_timeout = 5000");
   enableWal(db);
   db.exec("PRAGMA foreign_keys = ON");
+  // Le contenu d'une ligne supprimée est écrasé par des zéros, dans la base comme dans son journal.
+  db.exec("PRAGMA secure_delete = ON");
   db.function("fold", { deterministic: true }, fold);
 
   /** Appels en cours, par essai. */
@@ -524,10 +587,22 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       db.exec("PRAGMA foreign_keys = ON");
     }
   }
+  if (version() < TRANSFORMS_VERSION) {
+    transaction(() => {
+      if (version() >= TRANSFORMS_VERSION) return;
+      db.exec(TRANSFORM_TABLES); // « si absent » : sans effet sur une base qui porte déjà la table
+      db.exec(`PRAGMA user_version = ${TRANSFORMS_VERSION}`);
+    });
+  }
   if (version() < SCHEMA_VERSION) {
     transaction(() => {
       if (version() >= SCHEMA_VERSION) return;
-      db.exec(TRANSFORM_TABLES); // « si absent » : sans effet sur une base qui porte déjà la table
+      // Chaque étape se vérifie elle-même : une base à jour dont la version a été perdue se rouvre sans erreur.
+      db.exec(REMOVALS_AND_BLOCK_KEYS);
+      addColumns([["documents", "submit_token", "TEXT"]]);
+      db.exec(SUBMIT_TOKEN_INDEX);
+      const keyed = all<{ name: string }>("PRAGMA table_info(block_transforms)").some((row) => row.name === "block_key");
+      if (!keyed) db.exec(BLOCK_KEYS);
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
   }
@@ -706,16 +781,29 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     const pages = savePages(document.pages);
     const submitted = transaction(() => {
       const documentId = insert(
-        `INSERT INTO documents (id, profile_id, profile_version, provider, model, author, created_at, name, reference)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO documents (id, profile_id, profile_version, provider, model, author, created_at, name, reference, submit_token)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         nextId("documents"), document.profileId, document.profileVersion, document.provider, document.model ?? null,
-        document.author, now(), document.name?.trim() || null, document.reference?.trim() || null);
+        document.author, now(), document.name?.trim() || null, document.reference?.trim() || null, document.token ?? null);
       const jobIds = pages.map((page, index) => insertPage(documentId, index, page, document));
       ensureImages(pages);
       return { documentId, jobIds };
     });
     notify();
     return submitted;
+  }
+
+  function findSubmission(token: string): Submission | null {
+    const document = get<{ id: number; profile_id: string; provider: string; model: string | null }>(
+      "SELECT id, profile_id, provider, model FROM documents WHERE submit_token = ?", token);
+    if (!document) return null;
+    return {
+      documentId: document.id, profileId: document.profile_id, provider: document.provider,
+      ...(document.model !== null && { model: document.model }),
+      pages: all<{ sha256: string; id: number }>(
+        "SELECT p.sha256, j.id FROM pages p JOIN jobs j ON j.page_id = p.id WHERE p.document_id = ? ORDER BY p.page_index", document.id,
+      ).map((row) => ({ sha256: row.sha256, jobId: row.id })),
+    };
   }
 
   function addPages(documentId: number, added: NewPage[]) {
@@ -859,9 +947,14 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     });
     const removeJob = db.prepare("DELETE FROM jobs WHERE id = ?");
     const removePage = db.prepare("DELETE FROM pages WHERE id = ?");
-    for (const { job_id, page_id } of doomed) {
+    // L'effacement des fichiers est consigné ici, avec la suppression : s'il échoue ou si le service
+    // s'arrête avant, le démarrage suivant sait exactement quels fichiers reprendre.
+    const consign = db.prepare("INSERT OR IGNORE INTO pending_removals (sha256, at) VALUES (?, ?)");
+    const at = now();
+    for (const { job_id, page_id, sha256: hash } of doomed) {
       removeJob.run(job_id);
       removePage.run(page_id);
+      consign.run(hash, at);
     }
     return attemptIds;
   }
@@ -874,16 +967,23 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   });
 
   /**
-   * Images et cache des empreintes que plus aucune page ne référence (`null` : tout ce qui est sur le
-   * disque). Sous le verrou d'écriture, pour qu'aucune soumission ne s'intercale entre la vérification
-   * et l'effacement. Ne lève jamais : un fichier resté sera ramassé au prochain démarrage.
+   * Efface les images et le cache des empreintes données, toutes consignées dans « pending_removals »,
+   * après avoir revérifié qu'aucune page ne les référence. Sous le verrou d'écriture, pour qu'aucune
+   * soumission ne s'intercale entre la vérification et l'effacement. La consigne est levée quand le
+   * fichier est parti ou qu'une page le référence de nouveau ; elle reste si l'effacement échoue.
+   * Ne lève jamais : ce qui reste consigné sera repris au prochain démarrage.
    */
-  function removeUnreferenced(hashes: Iterable<string> | null): { removed: number; failed: number } {
+  function removeConsigned(hashes: Iterable<string>): { removed: number; failed: number } {
     try {
       const result = transaction(() => {
         const referenced = db.prepare("SELECT 1 FROM pages WHERE sha256 = ? LIMIT 1");
-        const candidates = [...new Set(hashes ?? storedHashes(imageDir, preparedDir))];
-        return removeImageFiles(imageDir, preparedDir, candidates.filter((sha256) => referenced.get(sha256) === undefined));
+        const consigned = db.prepare("SELECT 1 FROM pending_removals WHERE sha256 = ?");
+        const lift = db.prepare("DELETE FROM pending_removals WHERE sha256 = ?");
+        const candidates = [...new Set(hashes)].filter((hash) => consigned.get(hash) !== undefined);
+        const free = candidates.filter((hash) => referenced.get(hash) === undefined);
+        const removal = removeImageFiles(imageDir, preparedDir, free);
+        for (const hash of candidates) if (!removal.failedHashes.has(hash)) lift.run(hash);
+        return removal;
       });
       if (result.failed > 0) {
         logError(`Suppression : ${result.failed} fichier(s) d'image n'ont pas pu être effacés (${[...result.codes].join(", ")}) ; ils le seront à un prochain démarrage du service.`);
@@ -894,6 +994,21 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       logError(`Suppression : fichiers d'image non vérifiés (${typeof code === "string" ? code : "erreur interne"}) ; ils le seront à un prochain démarrage du service.`);
       return { removed: 0, failed: 0 };
     }
+  }
+
+  function sweepFiles(): { removed: number; failed: number } {
+    const consigned = all<{ sha256: string }>("SELECT sha256 FROM pending_removals").map((row) => row.sha256);
+    const images = consigned.length > 0 ? removeConsigned(consigned) : { removed: 0, failed: 0 };
+    let cache = { removed: 0, failed: 0 };
+    try {
+      cache = removeStalePrepared(imageDir, preparedDir);
+    } catch { /* cache illisible : il sera nettoyé une autre fois */ }
+    return { removed: images.removed + cache.removed, failed: images.failed + cache.failed };
+  }
+
+  function unknownFiles(): number {
+    const known = db.prepare("SELECT 1 WHERE EXISTS (SELECT 1 FROM pages WHERE sha256 = ?1) OR EXISTS (SELECT 1 FROM pending_removals WHERE sha256 = ?1)");
+    return storedHashes(imageDir).filter((hash) => known.get(hash) === undefined).length;
   }
 
   // Transformations de blocs d'un document. Les deux rendent celles qui étaient en cours : leur appel
@@ -916,7 +1031,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     // L'essai n'existe plus : le résultat tardif de l'appel, s'il arrive, ne trouve rien à compléter.
     for (const id of attemptIds) active.get(id)?.controller.abort();
     for (const id of stopped) activeTransforms.get(id)?.controller.abort();
-    removeUnreferenced(doomed.map((page) => page.sha256));
+    removeConsigned(doomed.map((page) => page.sha256));
   }
 
   function deleteDocuments(requested: number[], options: DeleteOptions = {}): DeleteManyResult {
@@ -973,9 +1088,11 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       run("UPDATE pages SET page_index = -page_index WHERE document_id = ? AND page_index > ?", page.document_id, page.page_index);
       run("UPDATE pages SET page_index = -page_index - 1 WHERE document_id = ? AND page_index < 0", page.document_id);
       const emptied = get("SELECT 1 FROM pages WHERE document_id = ? LIMIT 1", page.document_id) === undefined;
-      // Les blocs sont désignés par le rang de leur page : une demande en attente ou en cours viserait
-      // un autre texte. Un résultat gardé reste, et son empreinte le dit périmé si le texte a changé.
+      // Le texte des blocs voisins change : une demande en attente ou en cours partirait d'un texte
+      // dépassé. Un résultat gardé reste sur son bloc, et son empreinte le dit périmé si le texte a
+      // changé ; ceux des blocs que cette page ouvrait partent avec elle.
       stopped = emptied ? eraseTransforms(page.document_id) : cancelTransforms(page.document_id);
+      if (!emptied) run("DELETE FROM block_transforms WHERE document_id = ? AND block_key LIKE ?", page.document_id, `j${page.job_id}:%`);
       if (emptied) run("DELETE FROM documents WHERE id = ?", page.document_id);
       doomed = [page];
       return { ok: true, deleted: countOf(doomed, emptied ? 1 : 0) };
@@ -1059,7 +1176,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       if (!row) return [];
       return [{
         sha256, documentId: row.document_id, documentName: row.document_name, jobId: row.id, state: row.state,
-        reviews: row.reviews, profileId: row.profile_id,
+        reviews: row.reviews, profileId: row.profile_id, provider: row.provider, ...(row.model !== null && { model: row.model }),
         ...(row.used_model !== null && { usedModel: row.used_model }), createdAt: row.created_at,
       }];
     });
@@ -1117,7 +1234,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   // --- Blocs assemblés et transformations ---
 
   interface TransformRow {
-    id: number; document_id: number; block_id: string; transform_id: string; state: string;
+    id: number; document_id: number; block_id: string; block_key: string | null; transform_id: string; state: string;
     provider: string; model: string | null; started_at: string | null;
     error_code: string | null; error_message: string | null; error_at: string | null;
     result: string | null; result_sha256: string | null; result_provider: string | null; result_model: string | null;
@@ -1172,9 +1289,23 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     const { done, total } = get<{ done: number; total: number }>(
       `SELECT COUNT(*) FILTER (WHERE a.state = 'done') AS done, COUNT(*) AS total ${FROM_JOBS} WHERE p.document_id = ?`, documentId)!;
     const declared = profile?.assembly ? profile.transforms ?? [] : [];
-    const rows = new Map(all<TransformRow>("SELECT * FROM block_transforms WHERE document_id = ?", documentId)
-      .map((row) => [`${row.block_id}\n${row.transform_id}`, row]));
+    // Un résultat n'est montré que sur le bloc dont l'identité est la sienne : une ligne qui ne
+    // correspond plus à aucun bloc reste de côté, elle n'est jamais attribuée à un autre.
+    const rows = new Map(all<TransformRow>("SELECT * FROM block_transforms WHERE document_id = ? AND block_key IS NOT NULL", documentId)
+      .map((row) => [`${row.block_key}\n${row.transform_id}`, row]));
     const blocks = profile?.assembly ? assemble(profile.assembly, assemblyPages(documentId)) : [];
+    const keys = blockKeys(blocks);
+    // Transformations que le profil ne déclare plus mais dont ce document garde un résultat sur un de ses
+    // blocs : elles restent consultables, marquées comme d'une ancienne version, et ne se relancent pas.
+    const retired = [...new Set([...rows.values()]
+      .filter((row) => row.result !== null && keys.includes(row.block_key!) && !declared.some((transform) => transform.id === row.transform_id))
+      .map((row) => row.transform_id))].sort();
+    const shown = [...declared.map(({ id }) => id), ...retired];
+    const extraTextFields = (profile?.assembly?.extraTextFields ?? []).map((field) => ({
+      field,
+      label: Object.fromEntries(Object.entries(profile?.labels ?? {}).flatMap(([language, fields]) =>
+        (fields[field]?.label ? [[language, fields[field].label] as [string, string]] : []))),
+    }));
     return {
       documentId,
       name: document.name,
@@ -1185,46 +1316,91 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       progress: { done, total },
       assembly: profile?.assembly !== undefined,
       // La consigne reste au service : seuls l'identifiant, les libellés et la cible sont rendus.
-      transforms: declared.map(({ prompt: _prompt, ...transform }) => transform),
-      blocks: blocks.map((block) => {
+      transforms: [
+        ...declared.map(({ prompt: _prompt, ...transform }) => transform),
+        ...retired.map((id) => ({ id, label: { fr: id }, retired: true as const })),
+      ],
+      ...(extraTextFields.length > 0 && { extraTextFields }),
+      blocks: blocks.map((block, index) => {
         const hash = sha256(block.text);
         return {
           ...block, sha256: hash,
-          transforms: declared.map(({ id }) => toBlockTransform(id, rows.get(`${block.id}\n${id}`), hash)),
+          transforms: shown.map((id) => toBlockTransform(id, rows.get(`${keys[index]}\n${id}`), hash)),
         };
       }),
     };
+  }
+  /** Identité du bloc désigné par son identifiant, parmi les blocs du document tels qu'ils sont à l'instant. */
+  function blockKeyOf(view: DocumentBlocks, blockId: string): string | undefined {
+    const index = view.blocks.findIndex((block) => block.id === blockId);
+    return index === -1 ? undefined : blockKeys(view.blocks)[index];
+  }
+
+  /**
+   * Lignes d'avant la version 8, désignées par le rang de la page (« p2-s1 ») : l'identité n'est établie
+   * que si le bloc de ce rang existe et que le texte source du résultat est encore le sien. Sinon la
+   * ligne est mise de côté (identité « orphan: »), sa demande annulée : elle n'est attribuée à aucun bloc.
+   */
+  function adoptLegacyTransforms(): void {
+    if (get("SELECT 1 FROM block_transforms WHERE block_key IS NULL LIMIT 1") === undefined) return;
+    transaction(() => {
+      const legacy = all<TransformRow>("SELECT * FROM block_transforms WHERE block_key IS NULL ORDER BY id");
+      const views = new Map<number, DocumentBlocks | null>();
+      for (const row of legacy) {
+        if (!views.has(row.document_id)) views.set(row.document_id, documentBlocks(row.document_id));
+        const view = views.get(row.document_id);
+        const position = /^p([1-9]\d*)-s([1-9]\d*)$/.exec(row.block_id);
+        const jobId = position && get<{ id: number }>(
+          "SELECT j.id FROM pages p JOIN jobs j ON j.page_id = p.id WHERE p.document_id = ? AND p.page_index = ?",
+          row.document_id, Number(position[1]) - 1)?.id;
+        const blockId = jobId ? `j${jobId}-s${position![2]}` : undefined;
+        const block = blockId === undefined ? undefined : view?.blocks.find((candidate) => candidate.id === blockId);
+        const key = block && row.result !== null && row.result_sha256 === block.sha256 ? blockKeyOf(view!, block.id) : undefined;
+        const taken = key !== undefined && get(
+          "SELECT 1 FROM block_transforms WHERE document_id = ? AND block_key = ? AND transform_id = ?", row.document_id, key, row.transform_id) !== undefined;
+        if (key !== undefined && !taken) {
+          run("UPDATE block_transforms SET block_key = ?, block_id = ? WHERE id = ?", key, block!.id, row.id);
+        } else {
+          run(`UPDATE block_transforms SET block_key = ?, state = CASE WHEN state IN ('pending', 'running') THEN 'cancelled' ELSE state END WHERE id = ?`,
+            `${ORPHAN}${row.id}`, row.id);
+        }
+      }
+    });
   }
 
   const blockStore: BlockStore = {
     list: documentBlocks,
     request(documentId, blockId, transformId, target) {
-      const view = documentBlocks(documentId);
-      const known = view?.transforms.some((transform) => transform.id === transformId)
-        && view.blocks.some((block) => block.id === blockId);
-      if (!known) return "missing";
       const queued = transaction(() => {
+        // Sous le verrou : l'identité est celle du bloc tel qu'il est à l'instant de la demande.
+        const view = documentBlocks(documentId);
+        const key = view?.transforms.some((transform) => transform.id === transformId && !transform.retired) ? blockKeyOf(view, blockId) : undefined;
+        if (key === undefined) return null;
         const row = get<{ state: string }>(
-          "SELECT state FROM block_transforms WHERE document_id = ? AND block_id = ? AND transform_id = ?",
-          documentId, blockId, transformId);
+          "SELECT state FROM block_transforms WHERE document_id = ? AND block_key = ? AND transform_id = ?",
+          documentId, key, transformId);
         if (row?.state === "pending" || row?.state === "running") return false;
         // Le dernier résultat reste en place jusqu'à ce que le nouveau le remplace.
-        run(`INSERT INTO block_transforms (document_id, block_id, transform_id, state, provider, model, requested_at)
-             VALUES (?, ?, ?, 'pending', ?, ?, ?)
-             ON CONFLICT (document_id, block_id, transform_id) DO UPDATE SET
-               state = 'pending', provider = excluded.provider, model = excluded.model, requested_at = excluded.requested_at,
-               started_at = NULL, error_code = NULL, error_message = NULL, error_at = NULL`,
-          documentId, blockId, transformId, target.provider, target.model ?? null, now());
+        run(`INSERT INTO block_transforms (document_id, block_id, block_key, transform_id, state, provider, model, requested_at)
+             VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)
+             ON CONFLICT (document_id, block_key, transform_id) DO UPDATE SET
+               state = 'pending', block_id = excluded.block_id, provider = excluded.provider, model = excluded.model,
+               requested_at = excluded.requested_at, started_at = NULL, error_code = NULL, error_message = NULL, error_at = NULL`,
+          documentId, blockId, key, transformId, target.provider, target.model ?? null, now());
         return true;
       });
+      if (queued === null) return "missing";
       if (queued) notify();
       return queued ? "queued" : "busy";
     },
     cancel(documentId, blockId, transformId) {
+      const view = documentBlocks(documentId);
+      const key = view && blockKeyOf(view, blockId);
+      if (!key) return false;
       const row = get<{ id: number }>(
         `UPDATE block_transforms SET state = 'cancelled'
-         WHERE document_id = ? AND block_id = ? AND transform_id = ? AND state IN ('pending', 'running') RETURNING id`,
-        documentId, blockId, transformId);
+         WHERE document_id = ? AND block_key = ? AND transform_id = ? AND state IN ('pending', 'running') RETURNING id`,
+        documentId, key, transformId);
       if (!row) return false;
       activeTransforms.get(row.id)?.controller.abort();
       return true;
@@ -1245,9 +1421,11 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
          WHERE id = (SELECT id FROM block_transforms WHERE state = 'pending' ORDER BY requested_at, id LIMIT 1) RETURNING *`, now());
       if (!row) return null;
       // Le bloc est recalculé maintenant : une relecture faite depuis la demande est prise en compte.
+      // Il est retrouvé par son identité : un segment ajouté avant lui depuis ne détourne pas la demande.
       const view = documentBlocks(row.document_id);
-      const block = view?.blocks.find((candidate) => candidate.id === row.block_id);
-      if (!view || !block || !view.transforms.some((transform) => transform.id === row.transform_id)) {
+      const block = view && row.block_key !== null ? view.blocks[blockKeys(view.blocks).indexOf(row.block_key)] : undefined;
+      if (block && block.id !== row.block_id) run("UPDATE block_transforms SET block_id = ? WHERE id = ?", block.id, row.id);
+      if (!view || !block || !view.transforms.some((transform) => transform.id === row.transform_id && !transform.retired)) {
         failTransform(row.id, { code: "block_missing", message: "Ce bloc ou cette transformation n'existe plus : les pages ou le profil ont changé depuis la demande." });
         continue;
       }
@@ -1256,7 +1434,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         continue;
       }
       return {
-        id: row.id, documentId: row.document_id, blockId: row.block_id, transformId: row.transform_id,
+        id: row.id, documentId: row.document_id, blockId: block.id, transformId: row.transform_id,
         profileId: view.profileId, provider: row.provider, ...(row.model !== null && { model: row.model }),
         text: block.text, sourceSha256: block.sha256, uncertain: block.uncertain.length > 0,
       };
@@ -1437,6 +1615,8 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     },
   };
 
+  adoptLegacyTransforms();
+
   return {
     queue,
     blocks: blockStore,
@@ -1464,7 +1644,9 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     deleteDocument,
     deleteDocuments,
     deletePage,
-    sweepFiles: () => removeUnreferenced(null),
+    sweepFiles,
+    unknownFiles,
+    findSubmission,
     lookupPages,
     queueStatus,
     setPaused,

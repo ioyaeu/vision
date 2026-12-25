@@ -28,11 +28,26 @@ export interface Profile {
   transforms?: ProfileTransform[];
 }
 /**
- * Assemblage (src/assembly) : `textField` porte le texte d'un segment, `continuesField` (booléen) dit
- * que le premier segment d'une page poursuit la page précédente, `keyFields` donnent l'en-tête et le
- * titre d'un bloc, `joiner` sépare deux pages (une espace par défaut).
+ * Assemblage (src/assembly) : `textField` porte le texte d'un segment ; `continuesField` (booléen) dit
+ * que le premier segment d'une page poursuit la page précédente ; `continuesNextField` (booléen,
+ * facultatif) dit que le texte du dernier segment n'est pas terminé sur la page ; `keyFields` TITRENT un
+ * bloc (première valeur non vide parmi ses parties) ; `headingFields` OUVRENT un bloc (par défaut le
+ * premier champ clé) : un segment « suite » sans en-tête prolonge le bloc, quels que soient ses autres
+ * champs ; `extraTextFields` : autres textes du segment assemblés de la même façon (réécriture produite
+ * à la lecture) ; `closingFields` : champs dont la présence dit que le texte s'achève dans ce segment (date et
+ * lieu en fin d'ordre) ; `joiner` sépare deux pages (une espace par défaut).
  */
-export interface AssemblyRules { textField: string; continuesField: string; keyFields: string[]; joiner?: string }
+export interface AssemblyRules {
+  textField: string;
+  continuesField: string;
+  continuesNextField?: string;
+  keyFields: string[];
+  headingFields?: string[];
+  closingFields?: string[];
+  /** Autres champs de texte assemblés en parallèle du texte principal, avec la même jointure. */
+  extraTextFields?: string[];
+  joiner?: string;
+}
 /** `prompt` : contenu du fichier de consigne ; `{{text}}` y reçoit le texte du bloc, ajouté à la fin sinon. */
 export interface ProfileTransform {
   id: string;
@@ -121,6 +136,16 @@ export interface NewDocument {
   pages: NewPage[];
   name?: string;      // à défaut : le nom de la première page
   reference?: string; // cote libre
+  /** Jeton de la tentative de soumission : il retrouve le document qu'elle a créé, et lui seul. */
+  token?: string;
+}
+/** Document créé par une tentative de soumission, retrouvé par son jeton. */
+export interface Submission {
+  documentId: number;
+  profileId: string;
+  provider: string;
+  model?: string;
+  pages: { sha256: string; jobId: number }[];
 }
 /** D'où venait le contexte de la page précédente joint à la consigne ; null : rien n'a été joint. */
 export interface ExtractionContext {
@@ -259,6 +284,9 @@ export interface KnownPage {
   state: JobState;
   reviews: number;
   profileId: string;
+  /** Cible de l'essai retenu de la page : celle que prendraient des pages ajoutées à son document. */
+  provider: string;
+  model?: string;
   usedModel?: string;
   createdAt: string;
 }
@@ -315,7 +343,13 @@ export interface DocumentBlocks {
   progress: { done: number; total: number };
   /** Faux : le profil ne déclare pas d'assemblage, le document n'a pas de blocs. */
   assembly: boolean;
-  transforms: Omit<ProfileTransform, "prompt">[];
+  /**
+   * Transformations déclarées par le profil, puis celles qu'il ne déclare plus mais dont un résultat
+   * est gardé pour ce document (`retired`) : consultables, jamais relançables.
+   */
+  transforms: (Omit<ProfileTransform, "prompt"> & { retired?: true })[];
+  /** Champs de texte supplémentaires des blocs (règle `extraTextFields`), avec leur libellé par langue. */
+  extraTextFields?: { field: string; label: Record<string, string> }[];
   blocks: DocumentBlock[];
 }
 export interface BlockStore {

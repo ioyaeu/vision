@@ -38,6 +38,8 @@ export function createPreparationTool({ t, locale, src, alt, preparation, fit = 
       // Le cadre suit l'image : il entoure la même zone après le quart de tour.
       overlay.setBox(turnBox(overlay.box, delta));
       rotation = next;
+      // Une détection en cours portait sur l'ancienne orientation : sa réponse sera ignorée.
+      detecting = 0;
       message = "";
       describe();
       notify(true);

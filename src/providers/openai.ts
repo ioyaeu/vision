@@ -50,6 +50,8 @@ export function createOpenAIProvider(options: CloudOptions = {}): Provider {
         headers: { authorization: `Bearer ${key}` },
         body: {
           model,
+          // Rien n'est gardé chez le fournisseur : sans cela, l'API « responses » conserve demande et réponse.
+          store: false,
           max_output_tokens: MAX_OUTPUT_TOKENS,
           input: [
             {
@@ -77,6 +79,7 @@ export function createOpenAIProvider(options: CloudOptions = {}): Provider {
         headers: { authorization: `Bearer ${key}` },
         body: {
           model,
+          store: false,
           max_output_tokens: request.maxOutputTokens + REASONING_MARGIN,
           input: [{ role: "user", content: [{ type: "input_text", text: request.prompt }] }],
         },

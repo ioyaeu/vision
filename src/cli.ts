@@ -10,6 +10,7 @@ import { assertLoopbackHost } from "./api/loopback.ts";
 import type { Modules } from "./api/modules.ts";
 import { startService } from "./api/service.ts";
 import { AUTHOR, resolveTarget } from "./api/submission.ts";
+import { dataDirWarning } from "./store/data-dir.ts";
 import type { JobState } from "./types.ts";
 
 const USAGE = `Usage : node src/cli.ts <commande>
@@ -83,6 +84,8 @@ async function submit(args: string[], io: CliIO): Promise<number> {
     throw new Error(`Profil inconnu : ${values.profile} (profils disponibles : ${[...profiles.keys()].join(", ")})`);
   }
   const target = resolveTarget(profile, values, { getProvider: modules.getProvider, defaultProvider: modules.DEFAULT_PROVIDER });
+  const exposed = dataDirWarning(config.dataDir);
+  if (exposed) io.err(exposed);
   const pages = readImages(positionals[0], config.maxImageBytes, io.err);
   if (pages.length === 0) throw new Error(`Aucune image (PNG, JPEG ou WebP) dans ${positionals[0]}.`);
 
@@ -134,14 +137,21 @@ async function status(io: CliIO): Promise<number> {
   return 0;
 }
 
+/** Commandes qui écrivent : tout ce qu'elles créent (base, images, cache, copies) n'est lisible que du propriétaire. */
+function restrictNewFiles(): void {
+  if (process.platform !== "win32") process.umask(0o077);
+}
+
 export async function main(argv: string[], io: CliIO): Promise<number> {
   const [command, ...args] = argv;
   try {
     switch (command) {
       case "serve":
         parseArgs({ args, options: {} });
+        restrictNewFiles();
         return await serve(loadConfig(io.env), io);
       case "submit":
+        restrictNewFiles();
         return await submit(args, io);
       case "status":
         parseArgs({ args, options: {} });

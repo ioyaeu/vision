@@ -1,8 +1,18 @@
 // Chargement différé de sharp : la bibliothèque native n'est demandée qu'au premier traitement
 // d'image. Rien d'autre dans le dépôt n'en dépend au démarrage.
 export type SharpModule = typeof import("sharp").default;
+import { MAX_IMAGE_PIXELS, describeLimit, oversized } from "./dimensions.ts";
 
-export type ImageErrorCode = "invalid" | "unavailable" | "unreadable";
+/** Borne donnée à sharp pour ce que l'en-tête n'a pas permis de vérifier (format inconnu, en-tête incomplet). */
+export const SHARP_LIMITS = { limitInputPixels: MAX_IMAGE_PIXELS };
+
+/** Refuse une image démesurée d'après son en-tête, avant tout décodage. */
+export function assertPixelLimit(image: Buffer): void {
+  const size = oversized(image);
+  if (size) throw new ImageError("too_large", `Image trop grande : ${describeLimit(size)}.`);
+}
+
+export type ImageErrorCode = "invalid" | "unavailable" | "unreadable" | "too_large";
 
 export class ImageError extends Error {
   readonly code: ImageErrorCode;

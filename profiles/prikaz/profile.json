@@ -1,23 +1,20 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "settings": {
     "timeoutMs": 900000,
     "textField": "text",
-    "context": { "previous": true, "tailChars": 300 }
+    "context": {
+      "previous": true,
+      "tailChars": 300
+    }
   },
   "assembly": {
     "textField": "text",
     "continuesField": "continues_previous",
-    "keyFields": ["number", "date"]
-  },
-  "transforms": [
-    {
-      "id": "old-orthography",
-      "label": {
-        "fr": "Orthographe d'avant la réforme",
-        "en": "Pre-reform orthography"
-      },
-      "prompt": "old-orthography.md"
-    }
-  ]
+    "continuesNextField": "continues_next",
+    "keyFields": ["number", "date", "place"],
+    "headingFields": ["number"],
+    "closingFields": ["date", "place"],
+    "extraTextFields": ["text_old"]
+  }
 }

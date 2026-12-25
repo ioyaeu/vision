@@ -24,3 +24,6 @@ export function crossesToRemote(wasLocal: boolean | null, isLocal: boolean): boo
 export function medianFor(medians: Record<string, number> | null | undefined, id: string): number | null;
 export function keyState(key: KeyLike | null | undefined): "none" | "env" | "stored" | "unreadable";
 export function keyVariable(providerId: string): string;
+export function remoteProviderOf(target: { provider?: string; [key: string]: unknown } | null | undefined, providers: readonly { id: string; local?: boolean }[]): string | null;
+export function commonTarget<T extends { provider: string; model?: string; reader?: string; withImage?: boolean }>(targets: readonly (T | null)[]): T | null;
+export function needsConsent(remoteProvider: string | null | undefined, consents: ReadonlySet<string>): boolean;

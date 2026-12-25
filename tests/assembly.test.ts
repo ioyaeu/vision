@@ -59,7 +59,7 @@ describe("blocs", () => {
       [{ texte: "suite.", suite: true }, { numero: "3", texte: "Trois." }],
     );
     const first = assemble(RULES, input());
-    assert.deepEqual(first.map((block) => block.id), ["p1-s1", "p1-s2", "p2-s2"]);
+    assert.deepEqual(first.map((block) => block.id), ["j100-s1", "j100-s2", "j101-s2"]);
     assert.deepEqual(assemble(RULES, input()), first);
     // Aucun champ rendu par le modèle n'entre dans l'identifiant.
     const renumbered = input();

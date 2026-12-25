@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { ErrorObject, ValidateFunction } from "ajv/dist/2020.js";
 import type { AssemblyRules, JsonSchema, Profile, ProfileTransform, PromptContext, Validation } from "../types.ts";
+import type { Fence } from "../shared/fence.ts";
 import { MAX_TAIL_CHARS, fieldError, isEmpty, textFieldError } from "./context.ts";
 
 export { DEFAULT_TAIL_CHARS, MAX_TAIL_CHARS, pageContext, textTail } from "./context.ts";
@@ -50,7 +51,11 @@ const MANIFEST_SCHEMA: JsonSchema = {
       properties: {
         textField: { type: "string", minLength: 1 },
         continuesField: { type: "string", minLength: 1 },
+        continuesNextField: { type: "string", minLength: 1 },
         keyFields: { type: "array", items: { type: "string", minLength: 1 }, uniqueItems: true },
+        headingFields: { type: "array", items: { type: "string", minLength: 1 }, uniqueItems: true, minItems: 1 },
+        closingFields: { type: "array", items: { type: "string", minLength: 1 }, uniqueItems: true },
+        extraTextFields: { type: "array", items: { type: "string", minLength: 1 }, uniqueItems: true },
         joiner: { type: "string", maxLength: MAX_JOINER_CHARS },
       },
       required: ["textField", "continuesField", "keyFields"],
@@ -157,7 +162,11 @@ function loadProfile(dir: string, id: string): Profile {
       const assemblyErrors = [
         fieldError(schema, assembly.textField, "/assembly/textField", "string"),
         fieldError(schema, assembly.continuesField, "/assembly/continuesField", "boolean"),
+        ...(assembly.continuesNextField === undefined ? [] : [fieldError(schema, assembly.continuesNextField, "/assembly/continuesNextField", "boolean")]),
         ...assembly.keyFields.map((field) => fieldError(schema, field, "/assembly/keyFields")),
+        ...(assembly.headingFields ?? []).map((field) => fieldError(schema, field, "/assembly/headingFields")),
+        ...(assembly.closingFields ?? []).map((field) => fieldError(schema, field, "/assembly/closingFields")),
+        ...(assembly.extraTextFields ?? []).map((field) => fieldError(schema, field, "/assembly/extraTextFields", "string")),
       ].filter((error) => error !== undefined);
       if (assemblyErrors.length > 0) throw new Error(assemblyErrors.join(" ; "));
     }
@@ -196,16 +205,27 @@ export function loadProfiles(dir: string): Map<string, Profile> {
   return new Map(ids.map((id) => [id, loadProfile(dir, id)]));
 }
 
-export function renderPrompt(profile: Profile, ctx: PromptContext = {}): string {
+/**
+ * `fence` : encadrement des valeurs venues d'un document (voir shared/fence.ts). Le service en donne
+ * toujours un, tiré pour l'appel ; sans lui, la valeur est insérée nue (consigne sans contexte, essais).
+ */
+export interface RenderOptions { fence?: Fence }
+
+export function renderPrompt(profile: Profile, ctx: PromptContext = {}, { fence }: RenderOptions = {}): string {
+  const value = (name: keyof PromptContext) => {
+    const json = JSON.stringify(ctx[name]);
+    return fence ? `\n${fence(json)}\n` : json;
+  };
   return profile.prompt
     .replace(SECTION, (_, name: keyof PromptContext, body: string) => (isEmpty(ctx[name]) ? "" : body))
-    .replace(VARIABLE, (_, name: keyof PromptContext) => (isEmpty(ctx[name]) ? "" : JSON.stringify(ctx[name])));
+    .replace(VARIABLE, (_, name: keyof PromptContext) => (isEmpty(ctx[name]) ? "" : value(name)));
 }
 
 /** Consigne d'une transformation pour le texte d'un bloc. Le texte inséré n'est jamais relu comme gabarit. */
-export function renderTransformPrompt(transform: Pick<ProfileTransform, "prompt">, text: string): string {
-  if (!transform.prompt.includes(TRANSFORM_TEXT)) return `${transform.prompt.trimEnd()}\n\n${text}`;
-  return transform.prompt.replaceAll(TRANSFORM_TEXT, () => text);
+export function renderTransformPrompt(transform: Pick<ProfileTransform, "prompt">, text: string, { fence }: RenderOptions = {}): string {
+  const inserted = fence ? fence(text) : text;
+  if (!transform.prompt.includes(TRANSFORM_TEXT)) return `${transform.prompt.trimEnd()}\n\n${inserted}${fence ? "\n" : ""}`;
+  return transform.prompt.replaceAll(TRANSFORM_TEXT, () => inserted);
 }
 
 export function validateData(profile: Profile, data: unknown): Validation {

@@ -1,20 +1,24 @@
 {
   "fr": {
-    "number": { "label": "Numéro de l'ordre", "help": "Tel qu'imprimé (« № 7 ») ; vide pour une suite ou un texte hors ordre." },
+    "number": { "label": "Numéro de l'ordre", "help": "Tel qu'imprimé (« № 7 ») ; vide pour une suite ou un texte hors ordre. C'est lui qui ouvre un nouvel ordre." },
     "title": { "label": "Titre", "help": "Titre ou objet imprimé sous l'en-tête, s'il y en a un." },
-    "date": { "label": "Date", "help": "Date de l'ordre, telle qu'imprimée." },
-    "place": { "label": "Lieu", "help": "Lieu imprimé avec la date." },
-    "text": { "label": "Texte", "help": "Texte du segment sur cette page, en russe moderne, sans l'en-tête ni la signature, sans le rappel de la page précédente." },
+    "date": { "label": "Date", "help": "Date de l'ordre, le plus souvent imprimée à la fin de son texte : JJ/MM/AAAA quand le jour, le mois et l'année se lisent (« 04/10/1928 »), sinon telle qu'imprimée. Elle se met sur le segment où sa ligne figure, même une suite ; vide si l'ordre ne se termine pas sur cette page." },
+    "place": { "label": "Lieu", "help": "Lieu imprimé avec la date, sous sa forme usuelle en français (« New York », « Constantinople », « Belgrade »), sinon translittéré. Sur le même segment que la date." },
+    "text": { "label": "Texte", "help": "Texte du segment sur cette page, en russe moderne, sans l'en-tête ni la signature, sans le rappel de la page précédente. Les lignes de la date et du lieu y restent." },
+    "text_old": { "label": "Texte en orthographe ancienne (reconstruit)", "help": "Le même texte, mot pour mot, réécrit par le modèle en orthographe d'avant la réforme (ѣ, і, ъ final…). C'est une reconstruction : comparez-la à l'image, qui reste la référence. Vide sur une page lue avant la version 1.1.0." },
     "continues_previous": { "label": "Suite de la page précédente", "help": "À cocher seulement pour le premier segment, quand la page commence au milieu d'un ordre." },
+    "continues_next": { "label": "Continue à la page suivante", "help": "À cocher seulement pour le dernier segment, quand le texte de l'ordre n'est pas terminé sur cette page (phrase ou mot coupé en bas de page). Un segment qui se termine par sa date et son lieu est terminé." },
     "signature": { "label": "Signature", "help": "Signature qui clôt l'ordre sur cette page ; vide si l'ordre n'y est pas signé." }
   },
   "en": {
-    "number": { "label": "Order number", "help": "As printed (“№ 7”); empty for a continuation or a text outside any order." },
+    "number": { "label": "Order number", "help": "As printed (“№ 7”); empty for a continuation or a text outside any order. It is what opens a new order." },
     "title": { "label": "Title", "help": "Title or subject printed under the heading, if any." },
-    "date": { "label": "Date", "help": "Date of the order, as printed." },
-    "place": { "label": "Place", "help": "Place printed with the date." },
-    "text": { "label": "Text", "help": "Text of the segment on this page, in modern Russian, without the heading or the signature, without the reminder of the previous page." },
+    "date": { "label": "Date", "help": "Date of the order, most often printed at the end of its text: DD/MM/YYYY when day, month and year are readable (“04/10/1928”), otherwise as printed. It goes on the segment where its line is printed, even a continuation; empty if the order does not end on this page." },
+    "place": { "label": "Place", "help": "Place printed with the date, in its usual French form (“New York”, “Constantinople”, “Belgrade”), otherwise transliterated. On the same segment as the date." },
+    "text": { "label": "Text", "help": "Text of the segment on this page, in modern Russian, without the heading or the signature, without the reminder of the previous page. The date and place lines stay in it." },
+    "text_old": { "label": "Text in pre-reform orthography (reconstructed)", "help": "The same text, word for word, rewritten by the model in pre-reform orthography (ѣ, і, final ъ…). It is a reconstruction: compare it with the image, which remains the reference. Empty on a page read before version 1.1.0." },
     "continues_previous": { "label": "Continues the previous page", "help": "Tick only for the first segment, when the page begins in the middle of an order." },
+    "continues_next": { "label": "Continues on the next page", "help": "Tick only for the last segment, when the text of the order is not finished on this page (sentence or word cut at the bottom). A segment ending with its date and place is finished." },
     "signature": { "label": "Signature", "help": "Signature closing the order on this page; empty if the order is not signed here." }
   }
 }

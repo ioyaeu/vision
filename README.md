@@ -151,12 +151,28 @@ Relecture d'une page (`#/travaux/<id>`) :
 
 | Action | Raccourci |
 | --- | --- |
-| Enregistrer la relecture et rester sur la page | Ctrl/⌘ + Entrée, ou Ctrl/⌘ + S |
-| Enregistrer puis passer à la page suivante à relire | Maj + Ctrl/⌘ + Entrée |
+| Enregistrer la relecture et rester sur la page | Ctrl + Entrée ou Ctrl + S (⌘ sur macOS) |
+| Enregistrer puis passer à la page suivante à relire | Maj + Ctrl + Entrée (Maj + ⌘ + Entrée sur macOS) |
 | Page précédente, page suivante | Alt + flèche gauche, Alt + flèche droite |
 | Zoom de l'image (hors d'un champ) | `+` et `-` |
 
-Enregistrer sans rien modifier valide la proposition telle quelle. Quitter la page, changer de
+Les boutons ne portent que leur libellé : le raccourci de la plateforme est dans leur infobulle et
+dans leur description pour les lecteurs d'écran. Enregistrer sans rien modifier valide la proposition telle quelle.
+Si le service ne répond plus pendant une relecture, un bandeau le dit et la lecture est réessayée :
+le formulaire et la saisie restent en place. Ce qui est marqué enregistré est exactement ce qui a
+été envoyé ; une frappe faite pendant l'envoi reste à enregistrer. Une page déjà relue se rouvre
+avec ses fiches appariées à celles de la proposition par identité (fiche inchangée, puis nom, puis
+rang) : une fiche retirée reste seule parmi les fiches retirées, une fiche ajoutée n'a rien à rétablir.
+
+**Transmission hors du poste.** Dès que la cible effective est un fournisseur distant (à
+l'ouverture, après un changement de profil, de montage ou de fournisseur, dans une relance
+pré-remplie), le sélecteur l'annonce et le nomme. À la soumission, dans la boîte de relance et sur
+l'écran des blocs, le premier envoi vers ce fournisseur se fait par un bouton qui le nomme
+(« Transmettre à gemini ») ; ensuite, sur le même écran, le bouton reprend son libellé habituel.
+Une relance groupée ne propose une cible que si tous les éléments ont la même ; sinon elle demande
+de la choisir. Ajouter des pages à un document existant montre le profil et la cible de CE
+document à la place du choix en cours. Ni le texte recherché ni un nom de document ne sont écrits
+dans l'adresse ou dans le titre de l'onglet : un document se montre seul par `#/travaux?document=<id>`. Quitter la page, changer de
 page ou changer d'essai affiché avec une saisie non enregistrée demande confirmation.
 
 ### Essais : relancer avec un autre modèle et comparer
@@ -263,24 +279,26 @@ elle a changé depuis, un bandeau le dit.
 | `GET /`, `GET /assets/...` | interface web |
 | `GET /profiles` | profils (identifiant, version, réglages dont `context` et `textField`, schéma, libellés des champs par langue ; `assembly` et `transforms` quand le profil en déclare, sans leur consigne) |
 | `GET /providers` | fournisseurs ; `doublePassOf` nomme le fournisseur dont celui-ci est la double passe |
-| `GET /providers/:id/models[?refresh=1]` | modèles disponibles, gardés en mémoire : `{"models": [...], "fetchedAt": ...}` ; pour `ollama-ocr` : `{"readers": [...], "interpreters": [...], "fetchedAt": ...}` |
+| `GET /providers/:id/models` | modèles gardés en mémoire par le service, sans jamais appeler le fournisseur : `{"models": [...], "fetchedAt": ...}` ; pour `ollama-ocr` : `{"readers": [...], "interpreters": [...], "fetchedAt": ...}` ; `{"fetchedAt": null}` tant qu'aucune liste n'a été demandée |
+| `POST /providers/:id/models` | interroge le fournisseur et remplace la liste gardée (même réponse) |
 | `GET /settings/providers` | par fournisseur : `id`, `local`, `defaultModel` et `key` (`source` : `"env"`, `"stored"` ou `null` ; `lastFour`, `updatedAt` ; `unreadable` si la clé enregistrée ne se déchiffre plus) |
 | `PUT /settings/providers/:id/key` | enregistre la clé chiffrée : `{"key": "..."}` ; depuis le poste seulement |
 | `DELETE /settings/providers/:id/key` | supprime la clé enregistrée ; depuis le poste seulement |
 | `POST /settings/providers/:id/test` | test de connexion sans image : `{"ok": true}` ou `{"ok": false, "code": "unreachable"\|"auth"\|"quota"\|"provider", "message": ...}` |
 | `GET /presets`, `POST /presets` | montages : `{"name", "provider", "model"?, "reader"?, "withImage"?}` ; nom unique, 100 caractères au plus |
 | `PUT /presets/:id`, `DELETE /presets/:id` | modifie (ou renomme) et supprime un montage |
-| `POST /documents` | soumet un document ; `name` et `reference` facultatifs ; chaque page peut porter `preparation` |
+| `POST /documents` | soumet un document ; `name` et `reference` facultatifs ; chaque page peut porter `preparation` ; `attemptToken` facultatif (16 à 64 lettres, chiffres, `-`, `_`) : jeton de la tentative, qui ne crée qu'un document (`409 submission_exists` ensuite) ; `413 image_too_many_pixels` pour une image de plus de 100 millions de pixels |
+| `GET /submissions/:token` | document créé par cette tentative (`documentId`, `profileId`, `provider`, `model`, `pages` avec empreinte et travail) ; `404` si elle n'en a créé aucun. C'est par là, et non par les empreintes, que l'interface reprend un envoi interrompu |
 | `GET /documents[?q=&limit=&offset=]` | documents, le plus récent d'abord : avancement, pages relues ; `total` avant pagination |
 | `GET /documents/:id` | un document, avec `counts` : ce que sa suppression emporterait (`pages`, `extractions`, `reviews`), sans aucune donnée |
 | `DELETE /documents/:id[?reviews=delete]` | supprime définitivement le document : pages, travaux, erreurs, propositions, relectures et images ; rend `{"deleted": {"documents", "pages", "extractions", "reviews"}}` |
 | `POST /documents/delete[?reviews=delete]` | suppression groupée, tout ou rien : `{"ids": [...]}` (500 au plus) ; rend `{"deleted": {...}, "documents": [{"id", "deleted": {...}}]}` |
 | `POST /documents/:id/pages` | ajoute des pages à la suite : `{"pages": [...]}` ; une image déjà dans le document rend son travail existant (et garde sa préparation) |
-| `GET /documents/:id/blocks` | blocs assemblés du document, recalculés à chaque appel : `blocks` (identifiant, titre, texte, `sha256`, `parts` avec la page de provenance, `uncertain` avec le motif et la page en cause, `transforms` avec leur état) et `transforms` (celles que déclare le profil) ; `404 no_assembly` si le profil ne déclare pas d'assemblage |
+| `GET /documents/:id/blocks` | blocs assemblés du document, recalculés à chaque appel : `blocks` (identifiant, titre, texte, `sha256`, `parts` avec la page de provenance, `uncertain` avec le motif et la page en cause, `transforms` avec leur état ; `extraTexts` quand le profil assemble d'autres champs de texte), `transforms` (celles que déclare le profil, puis celles qu'il ne déclare plus mais dont un résultat est gardé, marquées `retired`), `extraTextFields` et `transformTargets` (par transformation, la cible résolue : `provider`, `model`, `local` ; `null` si aucun fournisseur ne convient) ; `404 no_assembly` si le profil ne déclare pas d'assemblage |
 | `GET /documents/:id/blocks.txt`, `GET /documents/:id/blocks.json` | export des blocs : texte lu et transformations qui ont un résultat, chacune marquée comme reconstruction, et comme périmée ou tirée d'un bloc incertain quand c'est le cas |
 | `POST /documents/:id/blocks/:blockId/transforms/:transformId` | met en file la transformation du bloc ; corps facultatif `{"provider"?, "model"?}` ; `202`, `409 conflict` si elle attend ou tourne déjà, `409 empty_block` si le bloc n'a pas de texte, `400 unsupported_provider` si le fournisseur ne transforme pas de texte |
 | `POST /documents/:id/blocks/:blockId/transforms/:transformId/cancel` | annule une transformation en attente ou en cours |
-| `POST /pages/lookup` | `{"sha256": [...]}` (1000 au plus) : pages déjà connues par l'empreinte de leur image, sans donnée extraite |
+| `POST /pages/lookup` | `{"sha256": [...]}` (1000 au plus) : pages déjà connues par l'empreinte de leur image, avec leur document, son profil et sa cible, sans donnée extraite |
 | `GET /jobs` | résumé des travaux et `total` ; filtres `state`, `reviewed=true\|false`, `document=<id>`, `q=<texte>` ; `limit` (1 à 1000) et `offset` facultatifs |
 | `GET /jobs/:id` | la page et son essai retenu : état, avancement, extraction, relectures, différence ; `attempts` : résumé de tous ses essais, sans données (identifiant, cible, état, erreurs, durée, date, `retained`) ; `retainedAttemptId` ; `preparation` de la page et, dans `extraction`, celle avec laquelle elle a été lue et `context`, la provenance du contexte de la page précédente (`{"data": "review" \| "extraction" \| null, "tail": "review" \| "extraction" \| "transcription" \| null}`, sans aucune donnée) |
 | `DELETE /jobs/:id[?reviews=delete]` | supprime définitivement une seule page ; les suivantes remontent d'un rang, un document vidé de sa dernière page est supprimé ; même réponse que pour un document |
@@ -330,9 +348,14 @@ confirmer le nombre de documents, de pages, de propositions et de relectures, et
 
 Un travail en cours sur une page supprimée est d'abord interrompu, comme une annulation ; ses
 travaux en attente quittent la file. L'image d'une page n'est effacée du disque que si plus
-aucune page, d'aucun document, ne la référence, avec ses images préparées en cache ; un fichier
-qui n'a pas pu être effacé est ramassé au démarrage suivant du service. Un identifiant supprimé
-n'est jamais réattribué.
+aucune page, d'aucun document, ne la référence, avec ses images préparées en cache. L'effacement
+est consigné dans la base (`pending_removals`) dans la transaction de la suppression : s'il échoue,
+le démarrage suivant reprend ces fichiers-là, et eux seuls, après avoir revérifié qu'aucune page ne
+référence l'empreinte. Une image de `store/` que la base ouverte ne connaît pas (base neuve, base
+restaurée d'une copie plus ancienne) n'est **jamais** effacée d'office : le journal dit seulement
+« N fichiers sans page ». Le cache `prepared/` perd ses entrées sans original ; il se reconstitue.
+Un identifiant supprimé n'est jamais réattribué. La base est ouverte avec `secure_delete` : le
+contenu d'une ligne supprimée est écrasé dans le fichier.
 
 Une proposition reste immuable : la base refuse tout `UPDATE` et tout `DELETE` direct sur
 `extractions`. Seule la suppression d'un document ou d'une page l'efface, pour les travaux
@@ -383,17 +406,43 @@ Les erreurs ont la forme `{"error": {"code": "...", "message": "...", "details":
 
 ## Accès
 
-Il n'y a pas encore d'authentification. En conséquence :
+Il n'y a **ni authentification, ni comptes, ni rôles, ni quotas**. Ce que cela veut dire, sans détour :
+
+- **tout programme et tout compte de ce poste** qui peut ouvrir une connexion vers
+  `127.0.0.1:8377` lit tous les documents, leurs images et leurs relectures, soumet, relance,
+  supprime, et déclenche des envois vers les fournisseurs distants avec les clés enregistrées.
+  Seuls l'enregistrement et la suppression d'une clé d'API sont réservés à un client de la boucle
+  locale — donc, sur un poste partagé, à n'importe lequel de ses comptes aussi ;
+- les fichiers, eux, sont protégés par leurs droits : `serve` et `submit` restreignent l'umask
+  (077), la base, les images, le cache et les copies sont créés en 600, les dossiers en 700. Un
+  dossier de données existant et lisible par le groupe ou les autres est signalé au démarrage, avec
+  la commande à lancer (`chmod -R go-rwx <dossier>`) ; le service ne change pas ses droits lui-même.
+
+Ce qui tient lieu de barrière, côté navigateur :
 
 - le service n'écoute que sur la boucle locale et refuse de démarrer sur une autre adresse ;
-- une requête portant un en-tête `Origin` est refusée, sauf si c'est l'origine du service
-  lui-même (l'interface web) ou une origine listée dans `VISION_ORIGINS` (les outils en ligne
-  de commande, qui n'en envoient pas, sont acceptés) ;
 - une requête dont l'en-tête `Host` n'est pas local est refusée (protection contre le DNS rebinding) ;
-- l'enregistrement et la suppression d'une clé d'API ne sont acceptés que d'un client de la
-  boucle locale (réponse `403 local_only` sinon), règle qui restera quand l'écoute s'ouvrira.
+- une requête portant un en-tête `Origin` est refusée, sauf si c'est l'origine du service
+  lui-même (l'interface web) ou une origine listée dans `VISION_ORIGINS` ;
+- une requête que le navigateur dit venir d'un autre site (`Sec-Fetch-Site: cross-site`, ou
+  `same-site` d'une origine non autorisée) est refusée, **lectures comprises** (`403
+  forbidden_fetch_site`). Seule exception : l'ouverture de la page d'accueil `/` par un lien, qui
+  ne contient aucune donnée. Les clients sans cet en-tête (curl, ligne de commande) sont acceptés ;
+- toutes les réponses portent `Cross-Origin-Resource-Policy: same-origin` et `nosniff` ; les
+  réponses JSON, les images et les exports portent `Content-Security-Policy: default-src 'none'` ;
+  l'image d'une page n'est pas gardée par le navigateur (`Cache-Control: no-store`) ; une lecture
+  (`GET`) n'appelle jamais un fournisseur.
 
-Tout programme lancé sur le poste peut appeler l'API.
+**Derrière un proxy HTTPS, cela casse**, et ce n'est pas un réglage à faire : c'est le changement
+des comptes qui le traitera.
+
+- l'en-tête `Host` transmis par le proxy (le nom public) n'est pas local : toutes les requêtes sont
+  refusées (`403 forbidden_host`) ;
+- l'origine attendue est écrite en dur en `http://` + `Host` : l'interface servie en `https://`
+  envoie une origine en `https://`, que le service ne reconnaît pas comme la sienne (`403
+  forbidden_origin` sur chaque écriture), sauf à la lister dans `VISION_ORIGINS` ;
+- le client vu par le service est le proxy, sur la boucle locale : la règle « clés d'API depuis le
+  poste seulement » ne protège plus rien, tout visiteur du proxy passe pour local.
 
 ## Configuration
 
@@ -420,8 +469,10 @@ du seul propriétaire (mode 700) ; les droits d'un dossier existant ne sont pas 
 
 - `vision.sqlite` : documents, travaux, essais, propositions des modèles, relectures, montages et clés d'API chiffrées ;
 - `vision-avant-essais.sqlite` : copie complète de la base, faite une fois, juste avant sa conversion aux
-  essais multiples (voir ci-dessous) ; elle contient les mêmes données personnelles et peut être
-  supprimée une fois la nouvelle version éprouvée ;
+  essais multiples (voir ci-dessous). **Elle n'est jamais mise à jour : elle contient encore les
+  documents, les propositions et les relectures supprimés depuis.** Une fois la nouvelle version
+  éprouvée, s'en défaire : `rm <dossier de données>/vision-avant-essais.sqlite` (sur un disque
+  chiffré, cela suffit ; sinon, le contenu reste récupérable tant que l'espace n'est pas réécrit) ;
 - `secret.key` : clé de chiffrement des clés d'API, créée au premier démarrage si `VISION_SECRET_KEY` n'est pas définie (mode 600) ;
 - `store/` : copies des images d'origine, nommées par leur empreinte, jamais modifiées ;
 - `prepared/` : images tournées et recadrées, gardées pour ne pas les recalculer (nom : empreinte
@@ -435,8 +486,17 @@ relectures sont rattachées à la page. La conversion se fait en une transaction
 d'être validée (comptes, relectures identiques, rattachements) : au moindre écart elle est
 refusée et la base reste telle quelle.
 
-Git ignore `data/`, `vendor/` (copie locale de Screen AI) et les fichiers `*.jsonl`. Un autre dossier de données placé dans le dépôt
-ne serait pas ignoré.
+Git ignore `data/`, `vendor/` (copie locale de Screen AI) et les fichiers `*.jsonl`, ainsi que le
+contenu d'un dossier de données placé ailleurs dans le dépôt : `*.sqlite*`, `secret.key`,
+`serve.lock`, `store/`, `prepared/`.
+
+Une image de plus de 100 millions de pixels est refusée dès la soumission, d'après son en-tête, et
+n'est jamais décodée. Les programmes de lecture (Apple Vision, Screen AI) sont lancés avec un
+environnement réduit (`HOME`, `PATH`, `TMPDIR`, et le dossier du composant pour Screen AI) : ils ne
+voient ni les clés d'API ni `VISION_SECRET_KEY`. Dans une consigne, tout texte venu d'un document
+(page précédente, transcription de la double passe, texte d'un bloc) est annoncé comme une donnée
+et encadré par un délimiteur tiré au hasard à chaque appel. Les appels à OpenAI demandent de ne
+rien conserver (`store: false`).
 
 Les documents contiennent des données personnelles. Avec Ollama sur ce poste, rien ne sort
 de la machine : les modèles « cloud » d'Ollama sont refusés. Avec un fournisseur distant
@@ -507,20 +567,28 @@ chacun de ses documents, des **blocs** : les segments des pages successives réu
 
 ```json
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "settings": { "textField": "text", "context": { "previous": true, "tailChars": 300 } },
-  "assembly": { "textField": "text", "continuesField": "continues_previous", "keyFields": ["number", "date"] },
-  "transforms": [
-    { "id": "old-orthography", "label": { "fr": "Orthographe d'avant la réforme", "en": "Pre-reform orthography" }, "prompt": "old-orthography.md" }
-  ]
+  "assembly": {
+    "textField": "text", "continuesField": "continues_previous", "continuesNextField": "continues_next",
+    "keyFields": ["number", "date", "place"], "headingFields": ["number"], "closingFields": ["date", "place"],
+    "extraTextFields": ["text_old"]
+  }
 }
 ```
+
+Un profil peut aussi déclarer des `transforms` (réécriture du texte d'un bloc par un second appel) :
+`{ "id": "resume", "label": { "fr": "Résumé" }, "prompt": "resume.md" }`.
 
 | Règle | Effet |
 | --- | --- |
 | `assembly.textField` | champ de texte du schéma qui porte le texte d'un segment |
 | `assembly.continuesField` | champ booléen du schéma : vrai sur le premier segment d'une page qui poursuit la page précédente |
-| `assembly.keyFields` | champs du schéma qui font l'en-tête d'un segment ; leurs valeurs non vides donnent le titre du bloc |
+| `assembly.continuesNextField` | facultatif, champ booléen : vrai sur le dernier segment d'une page quand son texte n'est pas terminé sur cette page |
+| `assembly.keyFields` | champs qui **titrent** un bloc : pour chacun, la première valeur non vide parmi les parties du bloc, dans l'ordre (le numéro vient du début, la date et le lieu de la fin) |
+| `assembly.headingFields` | champs qui **ouvrent** un bloc (par défaut le premier de `keyFields`) : un segment « suite » sans en-tête prolonge le bloc, quels que soient ses autres champs |
+| `assembly.closingFields` | facultatif, champs dont la présence dit que le texte s'achève dans ce segment (date et lieu imprimés à la fin d'un ordre) |
+| `assembly.extraTextFields` | facultatif, autres champs de texte assemblés en parallèle, avec la même jointure (réécriture produite à la lecture) ; présentés comme « texte reconstruit », et « incomplet » quand une partie du bloc ne l'a pas |
 | `assembly.joiner` | ce qui sépare deux pages dans le texte assemblé, une espace par défaut (8 caractères au plus) |
 | `transforms[]` | `id`, `label` par langue (`fr` requis), `prompt` (fichier `.md` du dossier du profil), `provider` et `model` facultatifs |
 
@@ -531,9 +599,14 @@ profil. Un profil sans `assembly` n'a pas de blocs.
 relecture quand elle existe, sinon la proposition de son essai retenu. Une page dont l'essai retenu
 est en erreur ou annulé compte comme manquante ; une relance en attente ou en cours à côté d'un
 essai retenu terminé ne change rien tant qu'elle n'a pas abouti. Le premier segment d'une page déclaré
-« suite » prolonge le dernier bloc de la page précédente ; tout autre segment ouvre un bloc. Le
-modèle ne rend que ce booléen : l'identifiant d'un bloc est attribué par le service, d'après la
-page et le rang du segment qui l'ouvre (`p3-s2` : deuxième segment de la troisième page). Rien
+« suite » et sans en-tête prolonge le dernier bloc de la page précédente, même s'il porte une date
+ou un lieu ; tout autre segment ouvre un bloc. Le modèle ne rend que des booléens : l'identifiant
+d'un bloc est attribué par le service, d'après le travail de la page qui l'ouvre et le rang du
+segment dans cette page (`j12-s2` : deuxième segment de la page dont le travail est 12). Il ne
+dépend pas du rang de la page : supprimer une autre page ne le change pas. Un résultat de
+transformation est rattaché à l'identité du segment d'ouverture (son en-tête, sinon son texte) :
+il suit son bloc si un segment est ajouté avant lui, n'est jamais attribué à un autre, et part
+avec la page qui ouvrait le bloc. Rien d'autre
 n'est enregistré : corriger une page à la relecture, ou retenir un autre essai d'une page non
 relue, corrige le bloc à la demande suivante.
 
@@ -542,10 +615,17 @@ de page et repris par une minuscule est recollé (un mot composé coupé exactem
 d'union le perd : l'image reste la référence). Chaque partie d'un bloc garde sa page de provenance.
 
 **Un bloc est marqué incertain**, avec son motif et la page en cause, quand la continuité n'est
-pas établie : une page manque, est en erreur ou n'est pas encore lue là où le texte pouvait se
-poursuivre ; une page se dit « suite » après une fin de phrase nette ; une page ne se dit pas
-« suite » alors que le texte précédent s'arrêtait au milieu d'une phrase ; une « suite » n'a rien
-avant elle, ou porte un en-tête (elle ouvre alors un nouveau bloc). Rien n'est réparé ni deviné.
+pas établie. Avec `continuesNextField`, elle se juge d'abord sur les deux indications : le dernier
+segment d'une page dit « continue » et le premier de la suivante dit « suite » → même bloc, sans
+incertitude ; les deux disent non → blocs distincts ; l'un dit oui et l'autre non → incertain, et
+les deux pages sont nommées ; un dernier segment qui dit « continue » sans page après lui →
+« inachevé ». Quand l'indication manque (règle non déclarée, page lue avant qu'elle existe), le
+repli est la ponctuation et les champs de fin : une page se dit « suite » après une fin de phrase
+nette ou après un segment qui porte sa date ou son lieu ; une page ne se dit pas « suite » alors
+que le texte précédent s'arrêtait au milieu d'une phrase. S'y ajoutent : une page qui manque, est
+en erreur ou n'est pas encore lue là où le texte pouvait se poursuivre ; une « suite » qui n'a
+rien avant elle, ou qui porte un en-tête (elle ouvre alors un nouveau bloc) ; deux valeurs
+différentes pour un même champ clé dans un bloc (la première est gardée). Rien n'est réparé ni deviné.
 
 **Une transformation** fait réécrire le texte d'un bloc par un modèle : un appel de texte, sans
 image. Sa consigne est un fichier du profil ; `{{text}}` y reçoit le texte du bloc (à défaut, il
@@ -559,7 +639,11 @@ Les transformations passent par la même file que les pages, une à la fois, et 
 aucun essai de page n'attend, relances comprises ; la pause les retient, elles s'annulent, et un
 arrêt du service les remet en attente. L'en-tête de la file montre l'essai en cours, sinon la
 transformation en cours. Supprimer une page annule les transformations du document qui attendent
-ou tournent (les blocs sont désignés par le rang de leur page) ; supprimer un document les emporte. Le fournisseur et le modèle sont ceux de la demande, sinon ceux que déclare la
+ou tournent (le texte des blocs voisins change) et efface les résultats des blocs qu'elle ouvrait :
+l'export ne sort jamais le texte d'une page supprimée ; supprimer un document les emporte. Avant
+tout lancement, l'écran dit où part le texte (fournisseur, modèle, local ou distant). Une
+transformation que le profil ne déclare plus garde ses résultats consultables, marqués comme d'une
+ancienne version du profil ; elle ne se relance pas. Le fournisseur et le modèle sont ceux de la demande, sinon ceux que déclare la
 transformation, sinon ceux du document (en double passe : le fournisseur doublé et l'interprète).
 `ollama`, `gemini`, `openai` et `mistral` (hors modèles d'OCR) transforment du texte ; `ollama-ocr`
 non. Les garde-fous sont ceux de l'extraction : délai du profil, refus des modèles « cloud »
@@ -567,9 +651,21 @@ d'Ollama, clé résolue par le service, arrêt sur boucle de répétition, et un
 proportionné à la longueur du texte (deux jetons par caractère). Avec un modèle local, un bloc
 trop long pour le contexte est refusé plutôt que tronqué.
 
-Le profil `prikaz` lit un recueil d'ordres imprimé en orthographe russe d'avant la réforme. Les
-modèles lisent bien ces pages mais rendent du russe moderne : la consigne le leur demande donc, et
-la transformation `old-orthography` réécrit ensuite chaque bloc assemblé en orthographe ancienne.
+Le profil `prikaz` (version 1.1.0) lit un recueil d'ordres imprimé en orthographe russe d'avant
+la réforme. Les modèles lisent bien ces pages mais rendent du russe moderne : la consigne leur
+demande donc le texte lu en russe moderne (`text`), puis, **dans le même appel**, sa réécriture mot
+pour mot en orthographe ancienne (`text_old`). La réécriture se relit ainsi face à l'image de la
+page, dans le formulaire de relecture, et ne coûte pas un second appel ; l'assemblage joint les
+deux textes en parallèle et présente le second comme reconstruit. (Jusqu'à la version 1.0.0, c'était
+une transformation du bloc assemblé, `old-orthography` : ses résultats restent consultables.)
+Dans ce recueil, la date et le lieu d'un ordre sont le plus souvent imprimés à la FIN de son
+texte : ils appartiennent au segment où leurs lignes figurent, y compris une « suite », restent
+dans le texte, et sont recopiés dans `date` (JJ/MM/AAAA quand elle se lit en entier) et `place`
+(forme usuelle en français). Chaque segment dit s'il poursuit la page précédente
+(`continues_previous`, premier segment seulement) et s'il se poursuit à la suivante
+(`continues_next`, dernier segment seulement) : ordre entier, début, milieu ou fin. Les pages lues
+avec la version 1.0.0, sans `continues_next` ni `text_old`, restent lisibles, assemblables et
+relisibles : la case est proposée décochée, le texte ancien du bloc est dit incomplet pour ces pages.
 
 ### Exemple : texte suivi sur plusieurs pages
 

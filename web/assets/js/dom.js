@@ -55,6 +55,22 @@ export function trashButton({ title, ariaLabel, label = null, key = null, onclic
   }, h("span", { class: "icon icon--trash", "aria-hidden": "true" }), label ? h("span", { text: label }) : null);
 }
 
+/**
+ * Relance : deux flèches en cercle, neutre au repos, couleur d'accent au survol et au focus (ce n'est pas
+ * une action destructive). Sans `label`, bouton-icône seul : `title` et `ariaLabel` disent alors tout.
+ */
+export function rerunButton({ title, ariaLabel = null, label = null, key = null, disabled = false, onclick }) {
+  return h("button", {
+    type: "button", class: `btn btn--small btn--rerun${label ? "" : " btn--icon-only"}`, title, "aria-label": ariaLabel, disabled,
+    dataset: key ? { key } : undefined, onclick,
+  }, h("span", { class: "icon icon--rerun", "aria-hidden": "true" }), label ? h("span", { text: label }) : null);
+}
+
+/** Vrai sur un appareil Apple : les raccourcis s'y disent avec ⌘ plutôt que Ctrl. */
+export function isApplePlatform(nav = globalThis.navigator) {
+  return /mac|iphone|ipad|ipod/i.test(nav?.userAgentData?.platform ?? nav?.platform ?? "");
+}
+
 /** Stockage du navigateur, sans erreur s'il est indisponible. */
 export const storage = {
   get(key) {

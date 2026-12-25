@@ -1,6 +1,6 @@
 // Préparation d'une image avant affichage ou envoi au modèle. La préparation est une donnée
 // (rotation, cadre, taille maximale) : l'image d'origine n'est jamais modifiée.
-import { ImageError, assertBuffer, loadSharp, unreadable } from "./sharp.ts";
+import { ImageError, SHARP_LIMITS, assertBuffer, assertPixelLimit, loadSharp, unreadable } from "./sharp.ts";
 
 export type Rotation = 0 | 90 | 180 | 270;
 
@@ -66,9 +66,10 @@ function validate(preparation: unknown): Required<Preparation> {
 export async function prepare(image: Buffer, preparation?: Preparation | null): Promise<PreparedImage> {
   assertBuffer(image);
   const { rotation, crop, maxSize } = validate(preparation);
+  assertPixelLimit(image);
   const sharp = await loadSharp();
   try {
-    const metadata = await sharp(image).metadata();
+    const metadata = await sharp(image, SHARP_LIMITS).metadata();
     const format = metadata.format in MIMES ? (metadata.format as "png" | "jpeg" | "webp") : "png";
     // Les orientations EXIF 5 à 8 échangent largeur et hauteur.
     const sideways = (metadata.orientation ?? 1) >= 5;
@@ -86,7 +87,7 @@ export async function prepare(image: Buffer, preparation?: Preparation | null): 
       : shown;
     // Deux passes quand il y a un cadre : sharp ordonne lui-même ses opérations, et le cadre doit
     // porter sur l'image déjà tournée. La passe intermédiaire reste en mémoire, sans compression.
-    let pipeline = sharp(image).autoOrient();
+    let pipeline = sharp(image, SHARP_LIMITS).autoOrient();
     if (rotation !== 0) pipeline = pipeline.rotate(rotation);
     if (crop !== null) {
       const left = Math.min(turned.width - 1, Math.round(crop.x * turned.width));

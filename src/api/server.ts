@@ -4,8 +4,8 @@ import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { finished } from "node:stream/promises";
 import { exportJson, exportText } from "../assembly/export.ts";
-import { compareAttempts } from "../eval/attempts.ts";
-import { ImageError, detectPage, parsePreparation } from "../images/index.ts";
+import { compareAttempts, matchReview } from "../eval/attempts.ts";
+import { ImageError, describeLimit, detectPage, oversized, parsePreparation } from "../images/index.ts";
 import { joinModel, splitModel } from "../shared/passes.ts";
 import type {
   AttemptRequest, BlockStore, DeleteManyResult, DeleteOptions, DeleteResult, DocumentBlock, DocumentBlocks, Job, JobFilter, JobState, ListRange, NewPage, NewPreset,
@@ -17,7 +17,7 @@ import { isLocalHostHeader, isLoopbackAddress } from "./loopback.ts";
 import type { ServiceStore } from "./modules.ts";
 import { SettingsError } from "./settings.ts";
 import type { ProviderSettings } from "./settings.ts";
-import { CONTENT_SECURITY_POLICY, readAsset, readIndex } from "./static.ts";
+import { CONTENT_SECURITY_POLICY, DATA_SECURITY_POLICY, readAsset, readIndex } from "./static.ts";
 import type { StaticFile } from "./static.ts";
 import { AUTHOR, resolveTarget } from "./submission.ts";
 
@@ -74,6 +74,7 @@ function imageFailure(error: unknown, where = ""): unknown {
   if (!(error instanceof ImageError)) return error;
   if (error.code === "invalid") return invalid(where + error.message);
   if (error.code === "unavailable") return new HttpError(503, "image_unavailable", error.message);
+  if (error.code === "too_large") return new HttpError(413, "image_too_many_pixels", error.message);
   return new HttpError(422, "image_unreadable", "Image illisible : elle ne peut être ni tournée ni recadrée.");
 }
 
@@ -98,6 +99,9 @@ function decodeImage(data: unknown, name: string, maxImageBytes: number, where: 
   }
   const mime = detectImageMime(bytes);
   if (!mime) throw new HttpError(415, "unsupported_format", `Format non pris en charge : ${name} (PNG, JPEG ou WebP).`);
+  // Dimensions lues dans l'en-tête : une image démesurée est refusée avant d'être enregistrée ou décodée.
+  const huge = oversized(bytes);
+  if (huge) throw new HttpError(413, "image_too_many_pixels", `Image trop grande : ${name} (${describeLimit(huge)}).`);
   return { bytes, mime };
 }
 const notFound = (message = "Introuvable.") => new HttpError(404, "not_found", message);
@@ -141,6 +145,8 @@ async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
     throw invalid("JSON illisible.");
   }
 }
+
+const SUBMISSION_TOKEN = /^[A-Za-z0-9_-]{16,64}$/;
 
 function decodePage(page: unknown, index: number, maxImageBytes: number): NewPage {
   const where = `Page ${index + 1}`;
@@ -239,17 +245,34 @@ const submitDocument: Handler = async ({ deps, req }) => {
   const fields = targetFields(body);
   const name = optionalText(body.name, "name");
   const reference = optionalText(body.reference, "reference");
+  const token = body.attemptToken;
+  if (token !== undefined && (typeof token !== "string" || !SUBMISSION_TOKEN.test(token))) {
+    throw invalid("« attemptToken » doit compter de 16 à 64 caractères parmi les lettres, les chiffres, « - » et « _ ».");
+  }
   if (!Array.isArray(pages) || pages.length === 0) throw invalid("« pages » doit contenir au moins une image.");
   const profile = deps.profiles.get(profileId);
   if (!profile) throw new HttpError(400, "unknown_profile", `Profil inconnu : ${profileId}`);
   const chosen = knownProvider(deps, fields.provider ?? profile.settings.provider ?? deps.defaultProvider);
   const target = resolveTarget(profile, { provider: fields.provider, model: composeModel(chosen, fields) }, deps);
+  const decoded = decodePages(pages, deps.maxImageBytes);
+  // Une tentative ne crée qu'un document : renvoyée après une coupure, elle retrouve le sien au lieu d'en créer un second.
+  const known = token === undefined ? null : deps.store.findSubmission?.(token) ?? null;
+  if (known) {
+    throw new HttpError(409, "submission_exists", "Cette tentative de soumission a déjà créé un document.", { documentId: known.documentId });
+  }
   const result = deps.store.submit({
     profileId: profile.id, profileVersion: profile.version, ...target, author: AUTHOR,
-    pages: decodePages(pages, deps.maxImageBytes),
-    ...(name !== undefined && { name }), ...(reference !== undefined && { reference }),
+    pages: decoded,
+    ...(name !== undefined && { name }), ...(reference !== undefined && { reference }), ...(token !== undefined && { token }),
   });
   return [201, result];
+};
+
+/** Document créé par une tentative de soumission, retrouvé par son jeton ; 404 si elle n'en a créé aucun. */
+const findSubmission: Handler = ({ deps, params }) => {
+  const found = SUBMISSION_TOKEN.test(params[0]) ? deps.store.findSubmission?.(params[0]) ?? null : null;
+  if (!found) throw notFound("Aucun document n'a été créé par cette tentative.");
+  return [200, withPasses(deps, found)];
 };
 
 const ID = /^[1-9]\d{0,14}$/;
@@ -270,7 +293,7 @@ const lookupPages: Handler = async ({ deps, req }) => {
       !hashes.every((hash) => typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash))) {
     throw invalid(`« sha256 » doit lister ${MAX_LOOKUP} empreintes au plus, en hexadécimal minuscule.`);
   }
-  return [200, { known: deps.store.lookupPages(hashes) }];
+  return [200, { known: deps.store.lookupPages(hashes).map((page) => withPasses(deps, page)) }];
 };
 
 function findJob({ deps, params }: Context): Job {
@@ -280,13 +303,23 @@ function findJob({ deps, params }: Context): Job {
   return job;
 }
 
+/**
+ * Appariement de la dernière relecture de la page aux fiches d'une proposition, pour rouvrir le
+ * formulaire sans confondre les fiches ; absent sans relecture ou sans proposition.
+ */
+function reviewMatchOf(deps: ApiDeps, job: Job, proposal: unknown): { reviewMatch?: ReturnType<typeof matchReview> } {
+  const review = job.reviews.at(-1);
+  if (!review || proposal === undefined) return {};
+  return { reviewMatch: matchReview(deps.profiles.get(job.profileId)?.schema ?? {}, proposal, review.data) };
+}
+
 /** Travail complet, avec l'avancement (pages terminées du document). */
 function jobView(deps: ApiDeps, id: number): unknown {
   const job = deps.store.getJob(id)!;
   const progress = deps.store.documentProgress(job.documentId);
   return {
     ...withPasses(deps, job), attempts: job.attempts.map((attempt) => withPasses(deps, attempt)), attemptCount: job.attempts.length,
-    progress, diff: deps.store.diff?.(id) ?? undefined,
+    progress, diff: deps.store.diff?.(id) ?? undefined, ...reviewMatchOf(deps, job, job.extraction?.data),
   };
 }
 
@@ -317,10 +350,8 @@ const pageImage: Handler = async (context) => {
   }
   if (!bytes) throw notFound("Image introuvable.");
   // Type tiré des octets, jamais d'une valeur enregistrée : seuls les formats acceptés sont annoncés.
-  // L'image préparée change avec la préparation : elle n'est pas gardée par le navigateur.
-  return [200, new Raw(detectImageMime(bytes) ?? "application/octet-stream", bytes, {
-    "cache-control": prepared ? "no-store" : "private, max-age=3600",
-  })];
+  // L'image d'une page est un document personnel : le navigateur n'en garde aucune copie sur le disque.
+  return [200, new Raw(detectImageMime(bytes) ?? "application/octet-stream", bytes, { "cache-control": "no-store" })];
 };
 
 const DETECT_KEYS = ["data", "jobId", "rotation"];
@@ -485,7 +516,7 @@ const getAttempt: Handler = (context) => {
   const id = attemptId(context);
   const attempt = context.deps.store.getAttempt(job.id, id);
   if (!attempt) throw noAttempt(id);
-  return [200, withPasses(context.deps, attempt)];
+  return [200, { ...withPasses(context.deps, attempt), ...reviewMatchOf(context.deps, job, attempt.extraction?.data) }];
 };
 
 const deleteAttempt: Handler = (context) => {
@@ -625,11 +656,16 @@ const removeKey: Handler = async (context) => {
   return [200, { id: status.id, key: status.key }];
 };
 
-const providerModels: Handler = ({ deps, query, params }) => {
-  const refresh = query.get("refresh") ?? "0";
-  if (!["", "0", "1", "true", "false"].includes(refresh)) throw invalid("« refresh » vaut 1 ou 0.");
-  return settled(async () => [200, await settingsOf(deps).models(params[0], refresh === "1" || refresh === "true")] as Result);
-};
+/**
+ * Lecture : la liste gardée en mémoire, sans jamais appeler le fournisseur (une page d'un autre site ne
+ * peut pas déclencher d'appel par une simple lecture) ; `{ fetchedAt: null }` tant qu'il n'y en a pas.
+ */
+const cachedModels: Handler = ({ deps, params }) =>
+  settled(() => [200, settingsOf(deps).cachedModels(params[0]) ?? { fetchedAt: null }] as Result);
+
+/** Écriture : interroge le fournisseur et remplace la liste gardée. */
+const refreshModels: Handler = ({ deps, params }) =>
+  settled(async () => [200, await settingsOf(deps).models(params[0], true)] as Result);
 
 function presetsOf(deps: ApiDeps): PresetStore {
   if (!deps.presets) throw notFound("Montages indisponibles.");
@@ -660,7 +696,7 @@ function presetReply(result: PresetResult, created: boolean): Result {
 
 // --- Blocs assemblés et transformations ---
 
-const BLOCK_ID = /^p[1-9]\d{0,8}-s[1-9]\d{0,5}$/;
+const BLOCK_ID = /^j[1-9]\d{0,14}-s[1-9]\d{0,5}$/;
 const TRANSFORM_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const TRANSFORM_KEYS = ["provider", "model"];
 
@@ -685,7 +721,7 @@ function findTransform(context: Context): { view: DocumentBlocks; block: Documen
   const block = BLOCK_ID.test(blockId) ? view.blocks.find((candidate) => candidate.id === blockId) : undefined;
   if (!block) throw notFound("Bloc introuvable : les pages ont peut-être changé depuis.");
   const transform = TRANSFORM_ID.test(transformId) ? view.transforms.find((candidate) => candidate.id === transformId) : undefined;
-  if (!transform) throw notFound("Transformation inconnue de ce profil.");
+  if (!transform || transform.retired) throw notFound("Transformation inconnue de ce profil.");
   return { view, block, transform };
 }
 
@@ -719,6 +755,23 @@ function transformTarget(
     throw new HttpError(400, "unsupported_provider", `Le fournisseur « ${provider.id} » ne transforme pas de texte : indiquez-en un autre (« provider »).`);
   }
   return { provider: provider.id, ...(model !== undefined && { model }) };
+}
+
+/**
+ * Où partirait le texte d'un bloc pour chaque transformation, sans autre choix : fournisseur, modèle
+ * (celui par défaut du fournisseur à défaut) et s'il est local. null : aucune cible utilisable.
+ */
+function transformTargets(deps: ApiDeps, view: DocumentBlocks): Record<string, { provider: string; model: string; local: boolean } | null> {
+  return Object.fromEntries(view.transforms.map((transform) => {
+    if (transform.retired) return [transform.id, null];
+    try {
+      const target = transformTarget(deps, view, transform, {});
+      const provider = deps.getProvider(target.provider);
+      return [transform.id, { provider: provider.id, model: target.model ?? provider.defaultModel, local: provider.local }];
+    } catch {
+      return [transform.id, null];
+    }
+  }));
 }
 
 /** État de la transformation d'un bloc, relu après une écriture. */
@@ -777,7 +830,7 @@ const routes: [RegExp, Record<string, Handler>][] = [
         ({ id, local, defaultModel, default: id === deps.defaultProvider, ...(doublePassOf !== undefined && { doublePassOf }) })),
     }],
   }],
-  [/^\/providers\/([^/]+)\/models$/, { GET: providerModels }],
+  [/^\/providers\/([^/]+)\/models$/, { GET: cachedModels, POST: refreshModels }],
   [/^\/settings\/providers$/, { GET: ({ deps }) => [200, { providers: settingsOf(deps).providers() }] }],
   [/^\/settings\/providers\/([^/]+)\/key$/, { PUT: saveKey, DELETE: removeKey }],
   [/^\/settings\/providers\/([^/]+)\/test$/, {
@@ -810,6 +863,7 @@ const routes: [RegExp, Record<string, Handler>][] = [
     POST: submitDocument,
   }],
   [/^\/documents\/delete$/, { POST: deleteDocuments }],
+  [/^\/submissions\/([^/]+)$/, { GET: findSubmission }],
   [/^\/documents\/([^/]+)$/, {
     GET: ({ deps, params }) => {
       const document = ID.test(params[0]) ? deps.store.getDocument(Number(params[0])) : null;
@@ -821,7 +875,12 @@ const routes: [RegExp, Record<string, Handler>][] = [
   [/^\/documents\/([^/]+)\/pages$/, { POST: addPages }],
   [/^\/documents\/([^/]+)\/attempts$/, { POST: rerunDocument }],
   [/^\/attempts$/, { POST: rerunJobs }],
-  [/^\/documents\/([^/]+)\/blocks$/, { GET: (context) => [200, findBlocks(context)] }],
+  [/^\/documents\/([^/]+)\/blocks$/, {
+    GET: (context) => {
+      const view = findBlocks(context);
+      return [200, { ...view, transformTargets: transformTargets(context.deps, view) }];
+    },
+  }],
   [/^\/documents\/([^/]+)\/blocks\.(txt|json)$/, { GET: exportBlocks }],
   [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)$/, { POST: requestTransform }],
   [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)\/cancel$/, { POST: cancelTransform }],
@@ -880,11 +939,15 @@ function send(res: ServerResponse, status: number, body?: unknown): void {
     return;
   }
   if (body instanceof Raw) {
-    res.writeHead(status, { ...body.headers, "content-type": body.type, "content-length": body.bytes.length }).end(body.bytes);
+    // Seule la page de l'interface porte sa propre politique ; image et export n'en chargent ni n'exécutent rien.
+    res.writeHead(status, {
+      "content-security-policy": DATA_SECURITY_POLICY, ...body.headers, "content-type": body.type, "content-length": body.bytes.length,
+    }).end(body.bytes);
     return;
   }
   const payload = JSON.stringify(body);
   res.writeHead(status, {
+    "content-security-policy": DATA_SECURITY_POLICY,
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(payload),
   }).end(payload);
@@ -893,11 +956,24 @@ function send(res: ServerResponse, status: number, body?: unknown): void {
 async function handle(deps: ApiDeps, req: IncomingMessage, res: ServerResponse): Promise<void> {
   res.setHeader("cache-control", "no-store");
   res.setHeader("x-content-type-options", "nosniff");
+  // Aucune réponse ne se charge depuis une page d'une autre origine (image, script, lecture sans CORS).
+  res.setHeader("cross-origin-resource-policy", "same-origin");
 
   if (!isLocalHostHeader(req.headers.host)) {
     throw new HttpError(403, "forbidden_host", "En-tête Host refusé.");
   }
   const { origin } = req.headers;
+  // Le navigateur dit d'où part la requête : celle d'un autre site est refusée, lecture comprise, sauf
+  // origine autorisée. Seule exception, l'ouverture de la page d'accueil par un lien : elle ne contient
+  // aucune donnée. Un client sans cet en-tête (curl, ligne de commande) n'est pas un navigateur : il passe.
+  const fetchSite = req.headers["sec-fetch-site"];
+  if (fetchSite === "cross-site" || fetchSite === "same-site") {
+    const allowed = origin !== undefined && deps.origins.includes(origin);
+    const opensHome = req.method === "GET" && req.headers["sec-fetch-mode"] === "navigate" && (req.url ?? "/").split("?", 1)[0] === "/";
+    if (!allowed && !opensHome) {
+      throw new HttpError(403, "forbidden_fetch_site", "Requête venue d'un autre site refusée (voir VISION_ORIGINS).");
+    }
+  }
   // L'interface servie par ce service envoie sa propre origine pour ses écritures. L'en-tête Host, déjà
   // reconnu local, est celui que le navigateur a visé : une page d'une autre origine ne peut pas l'égaler.
   if (origin !== undefined && origin !== `http://${req.headers.host!.toLowerCase()}`) {

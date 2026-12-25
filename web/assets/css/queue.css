@@ -85,7 +85,7 @@
   height: 16px;
 }
 
-.group__header .group__rerun,
+.group__header .btn--rerun,
 .group__header .btn--trash {
   align-self: center;
 }

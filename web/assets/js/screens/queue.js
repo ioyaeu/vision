@@ -1,12 +1,13 @@
 // File des travaux : avancement, filtre, recherche, liste groupée par document, chargée au fil du défilement.
 import { confirmDeletion } from "../confirm-delete.js";
-import { badge, clear, h, trashButton } from "../dom.js";
+import { badge, clear, h, rerunButton, trashButton } from "../dom.js";
 import { attemptTarget } from "../lib/attempts.js";
 import { declaresAssembly } from "../lib/blocks.js";
 import { documentCounts, pruneSelection, selectionState, sumCounts, toggleAll } from "../lib/deletion.js";
 import { formatDuration, formatNumber } from "../lib/format.js";
-import { displayState, estimateRemainingMs, groupByDocument, queriesFor, shouldRefresh } from "../lib/jobs.js";
+import { displayState, estimateRemainingMs, groupByDocument, queriesFor, queueHash, shouldRefresh } from "../lib/jobs.js";
 import { errorMessage } from "../lib/messages.js";
+import { commonTarget } from "../lib/models.js";
 import { createAutoLoader, firstWindow, matchesFilter, mergeTail, olderWindow, staleRunning, summaryOf } from "../lib/paging.js";
 import { openRerunDialog } from "../rerun-dialog.js";
 
@@ -30,7 +31,13 @@ export function mount(root, ctx, route) {
   const { t, api } = ctx;
   const locale = ctx.locale;
   let filter = FILTERS.includes(route.query.get("filtre")) ? route.query.get("filtre") : "all";
+  // Le texte recherché ne vit que dans le champ : il n'est jamais écrit dans l'adresse (historique du navigateur).
+  // Une ancienne adresse qui le portait est encore lue, puis nettoyée.
   let search = (route.query.get("q") ?? "").replace(/\p{Cc}/gu, " ").slice(0, 200);
+  /** Document montré seul (lien « voir ce document dans la file ») : par son identifiant, jamais par son nom. */
+  let onlyDocument = /^[1-9]\d{0,14}$/.test(route.query.get("document") ?? "") ? Number(route.query.get("document")) : null;
+  /** Fournisseurs distants pour lesquels la transmission a été demandée explicitement sur cet écran. */
+  const consents = new Set();
   /** Lignes chargées : identifiant → { job, source } ; `sources` : une par requête du filtre. */
   let entries = new Map();
   let sources = [];
@@ -89,6 +96,15 @@ export function mount(root, ctx, route) {
   });
   const toolbar = h("div", { class: "queue__toolbar" }, segmented,
     h("div", { class: "queue__search" }, h("label", { for: "queue-search", class: "visually-hidden", text: t("queue.search") }), searchInput));
+  const onlyNotice = h("p", { class: "notice notice--info queue__only", hidden: onlyDocument === null },
+    h("span", { text: t("queue.only", { id: onlyDocument ?? "" }) }), " ",
+    h("button", { type: "button", class: "btn btn--small", text: t("queue.only.clear"), dataset: { key: "only-clear" }, onclick: () => {
+      onlyDocument = null;
+      onlyNotice.hidden = true;
+      syncHash();
+      restart();
+      searchInput.focus();
+    } }));
 
   // --- Sélection de documents et de pages : la barre d'actions n'apparaît qu'avec une sélection ---
   const selectAll = h("input", {
@@ -100,9 +116,8 @@ export function mount(root, ctx, route) {
     },
   });
   const selectedCount = h("p", { class: "queue__selected", "aria-live": "polite" });
-  const rerunSelection = h("button", {
-    type: "button", class: "btn btn--small", text: t("queue.rerun"), title: t("queue.rerun.selection.hint"), dataset: { key: "rerun-selection" },
-    onclick: () => rerunSelected(),
+  const rerunSelection = rerunButton({
+    label: t("queue.rerun"), title: t("queue.rerun.selection.hint"), key: "rerun-selection", onclick: () => rerunSelected(),
   });
   const deleteSelection = trashButton({
     title: t("queue.delete.selection"), ariaLabel: t("queue.delete.selection"), label: t("queue.delete.short"), key: "delete-selection",
@@ -123,16 +138,13 @@ export function mount(root, ctx, route) {
   const more = h("button", { type: "button", class: "btn", hidden: true, text: t("queue.more"), onclick: () => loadOlder().catch(() => {}) });
   const heading = h("h1", { class: "page-title", tabindex: "-1", text: t("queue.title") });
 
-  root.append(h("div", { class: "page queue" }, heading, progress, toolbar, alert, selection, status, empty, list,
+  root.append(h("div", { class: "page queue" }, heading, progress, toolbar, onlyNotice, alert, selection, status, empty, list,
     sentinel, h("div", { class: "queue__more" }, loading, more)));
 
   function syncHash() {
-    const query = new URLSearchParams();
-    if (filter !== "all") query.set("filtre", filter);
-    if (search.trim() !== "") query.set("q", search.trim());
-    const text = query.toString();
-    ctx.replaceHash(text ? `#/travaux?${text}` : "#/travaux");
+    ctx.replaceHash(queueHash(filter, onlyDocument));
   }
+  if (route.query.has("q")) syncHash();
 
   function setFilter(value) {
     filter = value;
@@ -183,7 +195,7 @@ export function mount(root, ctx, route) {
 
   /** Filtre ou recherche changés : tout repart du début. */
   function restart() {
-    sources = queriesFor(filter, search).map((query) => ({ query, total: 0, start: 0 }));
+    sources = queriesFor(filter, search, onlyDocument).map((query) => ({ query, total: 0, start: 0 }));
     entries = new Map();
     olderFailed = false;
     return reload(() => PAGE);
@@ -230,7 +242,7 @@ export function mount(root, ctx, route) {
     try {
       const [queueState, tails, running] = await Promise.all([
         api.queue().catch(() => null), fetchTails(() => PAGE),
-        filter === "active" ? [] : api.jobs({ state: "running", limit: 50, ...(search.trim() !== "" && { q: search.trim() }) }).then((result) => result.jobs ?? []).catch(() => []),
+        filter === "active" ? [] : api.jobs({ state: "running", limit: 50, ...(search.trim() !== "" && { q: search.trim() }), ...(onlyDocument !== null && { document: onlyDocument }) }).then((result) => result.jobs ?? []).catch(() => []),
       ]);
       if (destroyed || mine !== generation) return;
       queue = queueState;
@@ -363,7 +375,7 @@ export function mount(root, ctx, route) {
     if (hadFocus && !list.contains(document.activeElement)) list.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 
     const nothing = jobs.length === 0;
-    const unfiltered = filter === "all" && search.trim() === "";
+    const unfiltered = filter === "all" && search.trim() === "" && onlyDocument === null;
     empty.hidden = !nothing;
     if (nothing) {
       clear(empty).append(h("p", { text: t(unfiltered ? "queue.empty" : "queue.emptyFiltered") }),
@@ -461,13 +473,15 @@ export function mount(root, ctx, route) {
   }
 
   /** `send(target)` crée les essais et rend la réponse du service. */
-  async function rerun({ key, title, intro, names, target, send }) {
+  async function rerun({ key, title, intro, names, targets, send }) {
     if (busy) return;
     busy = true;
     renderSelection();
     const back = backTo(key);
     try {
-      const chosen = await openRerunDialog(ctx, { title, intro, names, target });
+      // La cible n'est proposée que si tous les éléments ont la même ; sinon la boîte demande de choisir.
+      const target = commonTarget(targets);
+      const chosen = await openRerunDialog(ctx, { title, intro, names, target, mixed: target === null && targets.length > 0, consents });
       if (destroyed || !chosen) return;
       const result = await send(chosen);
       if (destroyed) return;
@@ -490,7 +504,7 @@ export function mount(root, ctx, route) {
   function rerunDocument(group, title) {
     return rerun({
       key: `rerun-${group.documentId}`, title: t("rerun.title.document"), names: [title],
-      intro: t("rerun.intro.pages", { count: group.jobs.length }), target: attemptTarget(group.jobs[0]),
+      intro: t("rerun.intro.pages", { count: group.jobs.length }), targets: group.jobs.map(attemptTarget),
       send: (target) => api.rerunDocument(group.documentId, target),
     });
   }
@@ -498,14 +512,14 @@ export function mount(root, ctx, route) {
   function rerunSelected() {
     const documents = shownDocuments.filter((id) => selected.has(id));
     const pages = jobs.filter((job) => selectedPages.has(job.id) && !selected.has(job.documentId));
-    const first = jobs.find((job) => selected.has(job.documentId)) ?? pages[0];
-    if (!first) return undefined;
+    const concerned = [...jobs.filter((job) => selected.has(job.documentId)), ...pages];
+    if (concerned.length === 0) return undefined;
     const names = [
       ...groupByDocument(jobs).filter((group) => selected.has(group.documentId)).map((group) => group.name || t("queue.document", { id: group.documentId })),
       ...pages.map((job) => job.pageName),
     ];
     return rerun({
-      key: "rerun-selection", title: t("rerun.title.selection"), names, intro: t("rerun.intro.selection"), target: attemptTarget(first),
+      key: "rerun-selection", title: t("rerun.title.selection"), names, intro: t("rerun.intro.selection"), targets: concerned.map(attemptTarget),
       send: async (target) => {
         const ids = [...(await Promise.all(documents.map(jobIdsOf))).flat(), ...pages.map((job) => job.id)];
         if (ids.length > MAX_RERUN) throw Object.assign(new Error(t("rerun.tooMany", { count: ids.length, max: MAX_RERUN })), { code: "too_many" });
@@ -586,9 +600,9 @@ export function mount(root, ctx, route) {
           "aria-label": t("queue.blocks.label", { document: title }), dataset: { key: `blocks-${group.documentId}` },
         })
         : null,
-      h("button", {
-        type: "button", class: "btn btn--small group__rerun", text: t("queue.rerun"),
-        title: t("queue.rerun.hint"), "aria-label": t("queue.rerun.label", { name: title }), dataset: { key: `rerun-${id}` },
+      // Ligne dense : icône seule, le libellé complet est dans l'infobulle et le nom accessible.
+      rerunButton({
+        title: t("queue.rerun.label", { name: title }), ariaLabel: t("queue.rerun.label", { name: title }), key: `rerun-${id}`,
         onclick: () => rerunDocument(group, title),
       }),
       trashButton({

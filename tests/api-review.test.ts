@@ -184,7 +184,7 @@ describe("reconnaissance par empreinte", () => {
     assert.ok(!Number.isNaN(Date.parse(createdAt)));
     assert.deepEqual(rest, {
       sha256: sha(image(1)), documentId: a.documentId, documentName: "Premier", jobId: a.jobIds[0],
-      state: "done", reviews: 1, profileId: "fiche", usedModel: "faux-modele",
+      state: "done", reviews: 1, profileId: "fiche", provider: "ollama", usedModel: "faux-modele",
     });
     assert.equal(second.jobId, b.jobIds[0], "le travail le plus récent");
     assert.equal(second.state, "pending");
@@ -273,7 +273,7 @@ describe("travaux", () => {
     assert.equal(jpeg.status, 200);
     assert.deepEqual(jpeg.bytes, image(1, JPEG));
     assert.equal(jpeg.headers["content-type"], "image/jpeg");
-    assert.equal(jpeg.headers["cache-control"], "private, max-age=3600");
+    assert.equal(jpeg.headers["cache-control"], "no-store");
     assert.equal(jpeg.headers["x-content-type-options"], "nosniff");
     const webp = await call(`${url}/jobs/${jobIds[1]}/image`);
     assert.deepEqual(webp.bytes, WEBP);

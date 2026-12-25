@@ -3,6 +3,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { childEnv } from "./child-env.ts";
 import { ProviderError, abbreviate } from "./common.ts";
 
 export const APPLE_VISION = "apple-vision";
@@ -23,7 +24,7 @@ export function readWithAppleVision(image: Buffer, signal: AbortSignal): Promise
   }
   return new Promise((resolve, reject) => {
     // L'image passe par l'entrée standard : aucune copie de la page n'est écrite sur disque.
-    const child = execFile(override || BINARY, [], { signal, maxBuffer: MAX_OUTPUT_BYTES }, (error, stdout, stderr) => {
+    const child = execFile(override || BINARY, [], { signal, maxBuffer: MAX_OUTPUT_BYTES, env: childEnv() }, (error, stdout, stderr) => {
       if (!error) return resolve(stdout);
       const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
       reject(new ProviderError(

@@ -45,7 +45,9 @@
 #define EXIT_USAGE 2
 #define EXIT_NO_COMPONENT 3
 // Garde-fous : une image d'entrée de 512 Mo au plus, 100 000 fragments de texte au plus.
-#define MAX_INPUT_BYTES ((size_t)512 * 1024 * 1024)
+// Comme le service : au plus 256 Mio d'entrée (plafond de VISION_MAX_IMAGE_BYTES) et environ 100 Mpx décodés.
+#define MAX_INPUT_BYTES ((size_t)256 * 1024 * 1024)
+#define MAX_PIXELS ((size_t)100 * 1000 * 1000)
 #define MAX_FRAGMENTS 100000
 
 // --- Disposition en mémoire de SkBitmap, telle que compilée dans la bibliothèque ---
@@ -301,7 +303,8 @@ int main(int argc, char **argv) {
   CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
   if (!image) fail(EXIT_FAILED, "image illisible");
   size_t full_width = CGImageGetWidth(image), full_height = CGImageGetHeight(image);
-  if (full_width == 0 || full_height == 0 || full_width > 100000 || full_height > 100000) fail(EXIT_FAILED, "dimensions d'image refusées");
+  // Vérifié avant tout décodage : CGImageSource ne lit ici que l'en-tête.
+  if (full_width == 0 || full_height == 0 || full_width > MAX_PIXELS || full_height > MAX_PIXELS / full_width) fail(EXIT_FAILED, "image trop grande (plus de 100 millions de pixels)");
 
   // 2. Bibliothèque, chargée depuis le dossier où Chrome l'a téléchargée.
   if (!find_component()) {

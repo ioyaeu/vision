@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ProviderError, abbreviate } from "./common.ts";
+import { childEnv } from "./child-env.ts";
 
 export const SCREEN_AI = "screen-ai";
 
@@ -99,10 +100,13 @@ export function readWithScreenAi(image: Buffer, signal: AbortSignal, places: Scr
   // Le dossier est résolu ici et donné au programme, qui n'a pas à connaître le dépôt ni sa copie locale.
   const component = screenAiComponentDir(places);
   if (!override && existsSync(binary) && component === null) throw new ProviderError("provider", HOW_TO_GET);
-  const childEnv = component === null ? process.env : { ...process.env, VISION_SCREEN_AI_DIR: component };
+  // Environnement réduit : le programme ne reçoit que le dossier du composant, jamais une clé.
+  // Le dossier désigné par VISION_SCREEN_AI_DIR lui est donné tel quel, même sans bibliothèque (programme de remplacement).
+  const folder = component ?? env.VISION_SCREEN_AI_DIR;
+  const environment = childEnv(folder ? { VISION_SCREEN_AI_DIR: folder } : {});
   return new Promise((resolve, reject) => {
     // L'image passe par l'entrée standard : aucune copie de la page n'est écrite sur disque.
-    const child = execFile(override || binary, [], { signal, maxBuffer: MAX_OUTPUT_BYTES, env: childEnv }, (error, stdout, stderr) => {
+    const child = execFile(override || binary, [], { signal, maxBuffer: MAX_OUTPUT_BYTES, env: environment }, (error, stdout, stderr) => {
       if (!error) return resolve(stdout);
       const { code, signal: killed } = error as { code?: string | number; signal?: string | null };
       // Arrêt par un signal sans message : la bibliothèque de Chrome a planté (version incompatible).

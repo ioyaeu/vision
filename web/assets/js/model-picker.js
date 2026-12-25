@@ -4,7 +4,7 @@ import { clear, h } from "./dom.js";
 import { formatBytes, formatDuration } from "./lib/format.js";
 import { errorMessage } from "./lib/messages.js";
 import {
-  crossesToRemote, interpreterChoices, joinModel, medianFor, pickModel, providerChoices, toSelection, toTarget,
+  interpreterChoices, joinModel, medianFor, pickModel, providerChoices, remoteProviderOf, toSelection, toTarget,
 } from "./lib/models.js";
 
 // Valeur de l'option « Autre modèle… » : un nom de modèle ne contient pas d'espace.
@@ -116,7 +116,6 @@ export function createModelPicker(ctx, options = {}) {
   let presetId = "";
   let selection = null; // { provider, mode, model, reader, interpreter, withImage }
   let touched = { model: false, reader: false, interpreter: false };
-  let wasLocal = null;
   /** Listes de modèles par fournisseur : { status: "loading" | "ok" | "error", data, error }. */
   const lists = new Map();
 
@@ -190,10 +189,11 @@ export function createModelPicker(ctx, options = {}) {
   const listId = () => (isDouble() ? choice().doublePass.id : selection.provider);
   const preset = () => presets.find((item) => String(item.id) === presetId) ?? null;
 
-  function effectiveLocal() {
+  /** Fournisseur distant de la cible effective (montage choisi, sinon choix détaillé) ; null si elle est locale. */
+  function remoteProvider() {
     const chosen = preset();
-    if (chosen) return providers.find((provider) => provider.id === chosen.provider)?.local ?? null;
-    return choice()?.local ?? null;
+    if (chosen) return remoteProviderOf(chosen, providers);
+    return selection ? remoteProviderOf(toTarget(selection, providers), providers) : null;
   }
 
   function optionLabel(model) {
@@ -239,22 +239,16 @@ export function createModelPicker(ctx, options = {}) {
     onChange();
   }
 
-  /** Passage d'un fournisseur local à un distant : l'avertissement n'apparaît qu'à cette bascule. */
-  function trackLocality(byUser) {
-    const local = effectiveLocal();
-    if (byUser && crossesToRemote(wasLocal, local)) {
-      const name = preset()?.provider ?? selection.provider;
-      clear(warning).append(
-        h("p", { text: t("picker.remoteWarning", { provider: name }) }),
-        h("button", { type: "button", class: "btn btn--small", text: t("common.understood"), onclick: () => {
-          warning.hidden = true;
-          (preset() ? presetSelect : providerSelect).focus();
-        } }));
-      warning.hidden = false;
-    } else if (local !== false) {
-      warning.hidden = true;
-    }
-    if (local !== null) wasLocal = local;
+  /**
+   * Tant que la cible effective est distante, l'avertissement est affiché et nomme le fournisseur : à
+   * l'ouverture, après un choix de l'utilisateur, d'un profil ou d'un montage, comme après une cible
+   * appliquée par l'écran. Il ne se referme pas : il disparaît quand la cible redevient locale.
+   */
+  function renderRemoteNotice() {
+    const name = remoteProvider();
+    warning.hidden = name === null;
+    const text = name === null ? "" : t("picker.remoteWarning", { provider: name });
+    if (warning.textContent !== text) warning.textContent = text;
   }
 
   async function loadList(providerId, refresh = false) {
@@ -298,6 +292,7 @@ export function createModelPicker(ctx, options = {}) {
     providerHint.textContent = current ? t(current.local ? "picker.provider.local" : "picker.provider.remote") : "";
 
     const messages = [];
+    renderRemoteNotice();
     const entry = lists.get(listId());
     if (!entry) {
       loadList(listId());
@@ -329,6 +324,7 @@ export function createModelPicker(ctx, options = {}) {
     for (const message of [...new Set(messages)]) notes.append(h("p", { class: "field__help", text: message }));
     renderPair();
     applyDisabled();
+    renderRemoteNotice();
   }
 
   function renderPair() {
@@ -357,7 +353,6 @@ export function createModelPicker(ctx, options = {}) {
   presetSelect.addEventListener("change", () => {
     presetId = presetSelect.value;
     settle();
-    trackLocality(true);
     onChange();
   });
   providerSelect.addEventListener("change", () => {
@@ -368,7 +363,6 @@ export function createModelPicker(ctx, options = {}) {
     selection = toSelection({ provider: onlyDouble ? next.doublePass.id : next.id }, providers) ?? selection;
     touched = { model: false, reader: false, interpreter: false };
     settle();
-    trackLocality(true);
     onChange();
   });
 
@@ -393,7 +387,6 @@ export function createModelPicker(ctx, options = {}) {
       selection = first ? toSelection({ provider: first.doublePass?.id === first.id ? first.doublePass.id : first.id }, providers) : null;
     }
     settle();
-    trackLocality(false);
     onChange();
   }
   const ready = load();
@@ -415,14 +408,29 @@ export function createModelPicker(ctx, options = {}) {
       return toTarget(selection, providers);
     },
     describe,
-    /** Réglage d'un profil ou d'un montage à modifier : remplace le choix détaillé, sans avertissement. */
-    applyTarget(target) {
+    /** Fournisseur distant auquel la cible effective transmet ; null si elle est locale (ou pas encore connue). */
+    remoteProvider,
+    /**
+     * Réglage d'un profil, d'un montage à modifier, d'un essai à reprendre : remplace le choix détaillé.
+     * `exclusive` : le montage choisi est quitté, la cible appliquée devient la cible effective.
+     */
+    applyTarget(target, { exclusive = false } = {}) {
       const next = toSelection(target, providers);
       if (!next) return;
       selection = next;
+      if (exclusive) presetId = "";
       touched = { model: false, reader: false, interpreter: false };
       settle();
-      trackLocality(false);
+      onChange();
+    },
+    /** Choix en cours (montage et détail), à remettre plus tard par restoreState. */
+    state: () => ({ presetId, selection: selection && { ...selection }, touched: { ...touched } }),
+    restoreState(saved) {
+      if (!saved?.selection) return;
+      ({ presetId } = saved);
+      selection = { ...saved.selection };
+      touched = { ...saved.touched };
+      settle();
       onChange();
     },
     setDisabled(value) {

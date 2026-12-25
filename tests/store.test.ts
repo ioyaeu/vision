@@ -465,7 +465,7 @@ test("reconnaissance par empreinte : le travail le plus récent de chaque image 
   assert.ok(!Number.isNaN(Date.parse(createdAt)));
   assert.deepEqual(rest, {
     sha256: sha("b"), documentId: first.documentId, documentName: "Premier", jobId: first.jobIds[1],
-    state: "done", reviews: 1, profileId: "fiche", usedModel: "faux-modele",
+    state: "done", reviews: 1, profileId: "fiche", provider: "ollama", usedModel: "faux-modele",
   });
   const a = known.find((page) => page.sha256 === sha("a"))!;
   assert.equal(a.jobId, second.jobIds[0]);

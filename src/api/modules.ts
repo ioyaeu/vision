@@ -1,6 +1,6 @@
 // Ce que la ligne de commande et le service attendent des autres modules (voir types.ts).
 import type { FieldDiff } from "../store/diff.ts";
-import type { BlockStore, PresetStore, Profile, Provider, Runner, SecretStore, Store } from "../types.ts";
+import type { BlockStore, PresetStore, Profile, Provider, Runner, SecretStore, Store, Submission } from "../types.ts";
 
 /** La base locale offre en plus, si elle le peut, la différence après relecture. */
 export type ServiceStore = Store & {
@@ -10,8 +10,12 @@ export type ServiceStore = Store & {
   presets?: PresetStore;
   /** Blocs assemblés et transformations ; sans eux, ces routes répondent 404. */
   blocks?: BlockStore;
-  /** Ramasse les fichiers d'image que plus aucune page ne référence. */
+  /** Reprend les effacements d'image consignés et restés en échec ; nettoie le cache des images préparées. */
   sweepFiles?(): { removed: number; failed: number };
+  /** Document créé avec ce jeton de tentative ; null s'il n'y en a pas. */
+  findSubmission?(token: string): Submission | null;
+  /** Nombre d'images présentes que la base ne référence pas : comptées, jamais effacées. */
+  unknownFiles?(): number;
 };
 
 export interface Modules {

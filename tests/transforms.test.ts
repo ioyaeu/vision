@@ -112,7 +112,7 @@ test("blocs d'un document : texte assemblé, empreinte, transformations déclar�
     { id: "resume", label: { fr: "Résumé" }, provider: "distant", model: "modele-distant" },
   ]);
   assert.deepEqual(view.blocks.map((block) => [block.id, block.title, block.text]), [
-    ["p1-s1", "1", "Premier ordre."], ["p1-s2", "2", SECOND], ["p3-s2", "3", "Troisième ordre."],
+    ["j1-s1", "1", "Premier ordre."], ["j1-s2", "2", SECOND], ["j3-s2", "3", "Troisième ordre."],
   ]);
   assert.equal(view.blocks[1].sha256, sha(SECOND));
   assert.deepEqual(view.blocks[1].parts.map((part) => part.jobId), jobIds);
@@ -150,19 +150,21 @@ test("transformation : mise en file, exécutée en tâche de fond, résultat gar
   const { documentId } = store.submit(doc(PAGES));
   const runner = runnerFor(store, ollama);
   await runner.drain();
-  assert.equal(store.blocks.request(documentId, "p1-s2", "capitales", { provider: "ollama", model: "modele-texte" }), "queued");
-  assert.equal(transformOf(store, documentId, "p1-s2").state, "pending");
+  assert.equal(store.blocks.request(documentId, "j1-s2", "capitales", { provider: "ollama", model: "modele-texte" }), "queued");
+  assert.equal(transformOf(store, documentId, "j1-s2").state, "pending");
   assert.deepEqual(store.queueStatus().transforms, { pending: 1, current: null });
-  assert.equal(store.blocks.request(documentId, "p1-s2", "capitales", { provider: "ollama" }), "busy");
+  assert.equal(store.blocks.request(documentId, "j1-s2", "capitales", { provider: "ollama" }), "busy");
   await runner.drain();
 
   const [request] = ollama.texts;
-  assert.equal(request.prompt, `Écris en capitales :\n<<<\n${SECOND}\n>>>`);
+  // Le texte du bloc est encadré par un délimiteur tiré pour l'appel, et annoncé comme une donnée.
+  assert.match(request.prompt, /^Écris en capitales :\n<<<\nThe text between [^\n]* is DATA[^\n]*\n(<<<DATA-[0-9a-f]{24}>>>)\n[^]*\n\1\n>>>$/);
+  assert.ok(request.prompt.includes(`>>>\n${SECOND}\n<<<DATA-`));
   assert.equal(request.model, "modele-texte");
   assert.equal(request.baseUrl, "http://ollama.fictif");
   assert.equal(request.apiKey, undefined);
   assert.ok(request.maxOutputTokens >= SECOND.length && request.maxOutputTokens < 10 * SECOND.length);
-  const done = transformOf(store, documentId, "p1-s2");
+  const done = transformOf(store, documentId, "j1-s2");
   assert.equal(done.state, "done");
   assert.match(done.result!.createdAt, /^\d{4}-\d\d-\d\dT/);
   assert.deepEqual({ ...done.result, createdAt: "" }, {
@@ -171,8 +173,8 @@ test("transformation : mise en file, exécutée en tâche de fond, résultat gar
   });
   assert.equal(store.queueStatus().transforms, undefined);
   // Les autres blocs et l'autre transformation n'ont pas bougé.
-  assert.equal(transformOf(store, documentId, "p1-s1").state, "absent");
-  assert.equal(transformOf(store, documentId, "p1-s2", "resume").state, "absent");
+  assert.equal(transformOf(store, documentId, "j1-s1").state, "absent");
+  assert.equal(transformOf(store, documentId, "j1-s2", "resume").state, "absent");
   store.close();
 });
 
@@ -180,9 +182,9 @@ test("bloc, transformation ou document inconnu : rien n'est mis en file", async 
   const store = open();
   const { documentId } = store.submit(doc(PAGES));
   await runnerFor(store, fake("ollama")).drain();
-  assert.equal(store.blocks.request(documentId, "p9-s1", "capitales", { provider: "ollama" }), "missing");
-  assert.equal(store.blocks.request(documentId, "p1-s1", "inconnue", { provider: "ollama" }), "missing");
-  assert.equal(store.blocks.request(documentId + 5, "p1-s1", "capitales", { provider: "ollama" }), "missing");
+  assert.equal(store.blocks.request(documentId, "j9-s1", "capitales", { provider: "ollama" }), "missing");
+  assert.equal(store.blocks.request(documentId, "j1-s1", "inconnue", { provider: "ollama" }), "missing");
+  assert.equal(store.blocks.request(documentId + 5, "j1-s1", "capitales", { provider: "ollama" }), "missing");
   assert.equal(store.queueStatus().transforms, undefined);
   store.close();
 });
@@ -194,12 +196,12 @@ test("un fournisseur distant reçoit la clé résolue par l'appelant, jamais d'a
   const { documentId } = store.submit(doc(PAGES));
   const runner = runnerFor(store, ollama, distant);
   await runner.drain();
-  store.blocks.request(documentId, "p1-s1", "resume", { provider: "distant", model: "modele-distant" });
+  store.blocks.request(documentId, "j1-s1", "resume", { provider: "distant", model: "modele-distant" });
   await runner.drain();
   assert.equal(distant.texts[0].apiKey, "cle-fictive");
   assert.equal(distant.texts[0].baseUrl, undefined);
-  assert.equal(distant.texts[0].prompt, "Résume.\n\nPremier ordre.");
-  assert.equal(transformOf(store, documentId, "p1-s1", "resume").result!.text, "Résumé fictif.");
+  assert.match(distant.texts[0].prompt, /^Résume\.\n\nThe text between [^\n]*\n(<<<DATA-[0-9a-f]{24}>>>)\nPremier ordre\.\n\1\n$/);
+  assert.equal(transformOf(store, documentId, "j1-s1", "resume").result!.text, "Résumé fictif.");
   store.close();
 });
 
@@ -209,7 +211,7 @@ test("correction d'une page à la relecture : le bloc change, sa transformation 
   const { documentId, jobIds } = store.submit(doc(PAGES));
   const runner = runnerFor(store, ollama);
   await runner.drain();
-  for (const blockId of ["p1-s1", "p1-s2"]) store.blocks.request(documentId, blockId, "capitales", { provider: "ollama" });
+  for (const blockId of ["j1-s1", "j1-s2"]) store.blocks.request(documentId, blockId, "capitales", { provider: "ollama" });
   await runner.drain();
 
   const corrected = [{ numero: null, texte: "se poursuit sur la page deux, où un mot est corrigé, cou-", suite: true }];
@@ -222,14 +224,14 @@ test("correction d'une page à la relecture : le bloc change, sa transformation 
   assert.equal(stale.result!.stale, true);
   assert.equal(stale.result!.sourceSha256, sha(SECOND));
   assert.match(stale.result!.text, /COUPÉ/);
-  assert.equal(transformOf(store, documentId, "p1-s1").state, "done", "le bloc voisin n'a pas changé");
+  assert.equal(transformOf(store, documentId, "j1-s1").state, "done", "le bloc voisin n'a pas changé");
 
   // Refaite : l'ancien résultat reste visible, périmé, tant que le nouveau n'est pas arrivé.
-  assert.equal(store.blocks.request(documentId, "p1-s2", "capitales", { provider: "ollama" }), "queued");
-  const waiting = transformOf(store, documentId, "p1-s2");
+  assert.equal(store.blocks.request(documentId, "j1-s2", "capitales", { provider: "ollama" }), "queued");
+  const waiting = transformOf(store, documentId, "j1-s2");
   assert.deepEqual([waiting.state, waiting.result!.stale], ["pending", true]);
   await runner.drain();
-  const redone = transformOf(store, documentId, "p1-s2");
+  const redone = transformOf(store, documentId, "j1-s2");
   assert.deepEqual([redone.state, redone.result!.stale, redone.result!.sourceSha256], ["done", false, sha(text)]);
   assert.match(redone.result!.text, /CORRIGÉ, COUPÉ/);
   store.close();
@@ -242,12 +244,12 @@ test("le texte transformé est celui du bloc au moment de l'exécution, relectur
   const runner = runnerFor(store, ollama);
   await runner.drain();
   store.setPaused(true);
-  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s1", "capitales", { provider: "ollama" });
   store.addReview(jobIds[0], [{ numero: "1", texte: "Premier ordre relu.", suite: false }, { numero: "2", texte: "Le second commence et", suite: false }], "local");
   store.setPaused(false);
   await runner.drain();
   assert.match(ollama.texts[0].prompt, /Premier ordre relu\./);
-  assert.equal(transformOf(store, documentId, "p1-s1").state, "done");
+  assert.equal(transformOf(store, documentId, "j1-s1").state, "done");
   store.close();
 });
 
@@ -259,9 +261,9 @@ test("bloc incertain : transformé quand même, le résultat garde la marque", a
   const runner = runnerFor(store, ollama);
   await runner.drain();
   assert.equal(blocksOf(store, documentId)[0].uncertain[0].reason, "continuation_after_end");
-  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s1", "capitales", { provider: "ollama" });
   await runner.drain();
-  const result = transformOf(store, documentId, "p1-s1").result!;
+  const result = transformOf(store, documentId, "j1-s1").result!;
   assert.equal(result.uncertain, true);
   assert.equal(result.stale, false);
   store.close();
@@ -275,8 +277,8 @@ test("une transformation passe après les pages en attente", async () => {
   await runner.drain();
   ollama.order.length = 0;
   store.setPaused(true);
-  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" });
-  store.blocks.request(documentId, "p3-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j3-s2", "capitales", { provider: "ollama" });
   store.submit(doc([page(["9", "Page soumise après."])]));
   store.setPaused(false);
   await runner.drain();
@@ -291,10 +293,10 @@ test("file en pause : aucune transformation ne démarre", async () => {
   const runner = runnerFor(store, ollama);
   await runner.drain();
   store.setPaused(true);
-  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s1", "capitales", { provider: "ollama" });
   await runner.drain();
   assert.equal(ollama.texts.length, 0);
-  assert.equal(transformOf(store, documentId, "p1-s1").state, "pending");
+  assert.equal(transformOf(store, documentId, "j1-s1").state, "pending");
   store.close();
 });
 
@@ -308,18 +310,18 @@ test("annulation : en attente ou en cours, l'appel est interrompu et rien n'est 
   const { documentId } = store.submit(doc(PAGES));
   const runner = runnerFor(store, ollama);
   await runner.drain();
-  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" });
-  store.blocks.request(documentId, "p3-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j3-s2", "capitales", { provider: "ollama" });
   runner.start();
   await until(() => started === 1);
   const status = store.queueStatus().transforms!;
   assert.equal(status.pending, 1);
   assert.deepEqual({ ...status.current, startedAt: "" },
-    { documentId, blockId: "p1-s1", transformId: "capitales", provider: "ollama", model: "ollama-defaut", startedAt: "" });
-  assert.equal(transformOf(store, documentId, "p1-s1").state, "running");
-  assert.equal(store.blocks.cancel(documentId, "p3-s2", "capitales"), true);
-  assert.equal(store.blocks.cancel(documentId, "p1-s1", "capitales"), true);
-  assert.equal(store.blocks.cancel(documentId, "p1-s1", "capitales"), false);
+    { documentId, blockId: "j1-s1", transformId: "capitales", provider: "ollama", model: "ollama-defaut", startedAt: "" });
+  assert.equal(transformOf(store, documentId, "j1-s1").state, "running");
+  assert.equal(store.blocks.cancel(documentId, "j3-s2", "capitales"), true);
+  assert.equal(store.blocks.cancel(documentId, "j1-s1", "capitales"), true);
+  assert.equal(store.blocks.cancel(documentId, "j1-s1", "capitales"), false);
   await until(() => store.queueStatus().transforms === undefined);
   await runner.stop();
   assert.equal(started, 1);
@@ -341,37 +343,37 @@ test("erreurs : fournisseur, fournisseur sans génération de texte, bloc dispar
   const { documentId, jobIds } = store.submit(doc(PAGES));
   const runner = runnerFor(store, ollama, mute);
   await runner.drain();
-  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s1", "capitales", { provider: "ollama" });
   await runner.drain();
 
   fail = true;
-  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" });
-  store.blocks.request(documentId, "p1-s2", "resume", { provider: "distant" });
+  store.blocks.request(documentId, "j1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s2", "resume", { provider: "distant" });
   await runner.drain();
-  const failed = transformOf(store, documentId, "p1-s1");
+  const failed = transformOf(store, documentId, "j1-s1");
   assert.equal(failed.state, "error");
   assert.deepEqual({ code: failed.error!.code, message: failed.error!.message }, { code: "degenerate", message: "Ollama : modèle parti en boucle." });
   assert.equal(failed.result!.stale, false, "le résultat précédent reste lisible");
-  const unsupported = transformOf(store, documentId, "p1-s2", "resume");
+  const unsupported = transformOf(store, documentId, "j1-s2", "resume");
   assert.deepEqual([unsupported.state, unsupported.error!.code], ["error", "provider"]);
   assert.match(unsupported.error!.message, /« distant » ne transforme pas de texte/);
 
-  // Le bloc p3-s2 disparaît avant l'exécution : la page trois est relue sans son second segment.
+  // Le bloc j3-s2 disparaît avant l'exécution : la page trois est relue sans son second segment.
   fail = false;
   store.setPaused(true);
-  store.blocks.request(documentId, "p3-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j3-s2", "capitales", { provider: "ollama" });
   store.addReview(jobIds[2], [{ numero: null, texte: "pé, puis il finit.", suite: true }], "local");
   store.setPaused(false);
   await runner.drain();
-  assert.equal(blocksOf(store, documentId).some((block) => block.id === "p3-s2"), false);
+  assert.equal(blocksOf(store, documentId).some((block) => block.id === "j3-s2"), false);
   const row = new DatabaseSync(join(dataDir, "vision.sqlite"), { readOnly: true });
-  const lost = row.prepare("SELECT state, error_code FROM block_transforms WHERE block_id = 'p3-s2'").get();
+  const lost = row.prepare("SELECT state, error_code FROM block_transforms WHERE block_id = 'j3-s2'").get();
   row.close();
   assert.deepEqual({ ...lost }, { state: "error", error_code: "block_missing" });
   // Relancée après l'erreur, la première transformation aboutit.
-  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s1", "capitales", { provider: "ollama" });
   await runner.drain();
-  const again = transformOf(store, documentId, "p1-s1");
+  const again = transformOf(store, documentId, "j1-s1");
   assert.deepEqual([again.state, again.error], ["done", undefined]);
   store.close();
 });
@@ -384,24 +386,24 @@ test("redémarrage : une transformation restée « en cours » repart ; la migra
   const { documentId } = store.submit(doc(PAGES));
   let runner = runnerFor(store, never);
   await runner.drain();
-  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s1", "capitales", { provider: "ollama" });
   runner.start();
   await until(() => never.texts.length === 1);
   await runner.stop();
-  assert.equal(transformOf(store, documentId, "p1-s1").state, "pending", "l'arrêt remet en attente");
+  assert.equal(transformOf(store, documentId, "j1-s1").state, "pending", "l'arrêt remet en attente");
   store.close();
 
   // Arrêt brutal simulé : la ligne reste « en cours » dans la base.
   const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
   db.exec("UPDATE block_transforms SET state = 'running'");
-  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 7);
+  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 8);
   db.close();
 
   store = open();
   const ollama = fake("ollama");
   runner = runnerFor(store, ollama);
   await runner.drain();
-  assert.equal(transformOf(store, documentId, "p1-s1").state, "done");
+  assert.equal(transformOf(store, documentId, "j1-s1").state, "done");
   store.close();
   open().close();
 });
@@ -445,23 +447,23 @@ function legacyBase(change: string): void {
 function migrated(change: string, kept = false) {
   legacyBase(change);
   let store = open();
-  assert.equal(userVersion(), 7);
+  assert.equal(userVersion(), 8);
   // Les trois apports sont là : essais, transformations et suppression.
   assert.deepEqual(store.listJobs().map((job) => [job.id, job.retainedAttemptId, job.state, job.reviews]),
     [[21, 21, "done", 0], [22, 22, "done", 1], [23, 23, "done", 0]]);
   assert.deepEqual(blocksOf(store, 3).map((block) => block.text), ["Premier ordre.", SECOND, "Troisième ordre."]);
   assert.deepEqual(blocksOf(store, 3)[1].parts.map((part) => part.jobId), [21, 22, 23]);
   if (kept) {
-    const result = transformOf(store, 3, "p1-s2");
+    const result = transformOf(store, 3, "j21-s2");
     assert.deepEqual([result.state, result.result?.text, result.result?.stale], ["done", "RECONSTRUIT", false]);
   }
-  assert.equal(store.blocks.request(3, "p1-s1", "capitales", { provider: "ollama" }), "queued");
+  assert.equal(store.blocks.request(3, "j21-s1", "capitales", { provider: "ollama" }), "queued");
   assert.equal(store.createAttempts([{ jobId: 21, provider: "ollama", model: "autre" }]).ok, true);
   assert.equal(store.deletePage(23).ok, true);
   assert.equal(store.deleteDocument(3).ok, true);
   store.close();
   open().close();
-  assert.equal(userVersion(), 7);
+  assert.equal(userVersion(), 8);
   const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
   db.close();
@@ -502,12 +504,12 @@ test("suppression d'un document : ses transformations partent, celle en cours es
   const second = store.submit(doc(PAGES.map((content) => content.replaceAll("ordre", "arrêté"))));
   const runner = runnerFor(store, ollama);
   await runner.drain();
-  store.blocks.request(first.documentId, "p1-s1", "capitales", { provider: "ollama" });
-  store.blocks.request(second.documentId, "p1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(first.documentId, "j1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(second.documentId, `j${second.jobIds[0]}-s1`, "capitales", { provider: "ollama" });
   await runner.drain();
   hang = true;
-  store.blocks.request(first.documentId, "p1-s2", "capitales", { provider: "ollama" });
-  store.blocks.request(first.documentId, "p3-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(first.documentId, "j1-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(first.documentId, "j3-s2", "capitales", { provider: "ollama" });
   runner.start();
   await until(() => ollama.texts.length === 3);
   assert.equal(rowsOf(first.documentId), 3);
@@ -520,7 +522,7 @@ test("suppression d'un document : ses transformations partent, celle en cours es
   await runner.stop();
   assert.equal(ollama.texts.length, 3, "la demande en attente n'a jamais été lancée");
   assert.equal(rowsOf(first.documentId), 0, "le résultat tardif n'a rien recréé");
-  assert.equal(transformOf(store, second.documentId, "p1-s1").state, "done", "l'autre document garde les siennes");
+  assert.equal(transformOf(store, second.documentId, `j${second.jobIds[0]}-s1`).state, "done", "l'autre document garde les siennes");
   store.close();
 });
 
@@ -529,7 +531,7 @@ test("suppression de la dernière page d'un document : ses transformations parte
   const { documentId, jobIds } = store.submit(doc([PAGES[0]]));
   const runner = runnerFor(store, fake("ollama"));
   await runner.drain();
-  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s1", "capitales", { provider: "ollama" });
   await runner.drain();
   assert.equal(rowsOf(documentId), 1);
   assert.deepEqual(store.deletePage(jobIds[0]), { ok: true, deleted: { documents: 1, pages: 1, extractions: 1, reviews: 0 } });
@@ -542,26 +544,26 @@ test("suppression d'une page : les blocs sont recomposés, les résultats gardé
   const { documentId, jobIds } = store.submit(doc(PAGES));
   const runner = runnerFor(store, fake("ollama"));
   await runner.drain();
-  for (const blockId of ["p1-s1", "p1-s2", "p3-s2"]) store.blocks.request(documentId, blockId, "capitales", { provider: "ollama" });
+  for (const blockId of ["j1-s1", "j1-s2", "j3-s2"]) store.blocks.request(documentId, blockId, "capitales", { provider: "ollama" });
   await runner.drain();
   assert.deepEqual(blocksOf(store, documentId).map((block) => block.transforms[0].state), ["done", "done", "done"]);
 
   assert.equal(store.deletePage(jobIds[1]).ok, true);
   const blocks = blocksOf(store, documentId);
   assert.deepEqual(blocks.map((block) => [block.id, block.text]), [
-    ["p1-s1", "Premier ordre."],
-    ["p1-s2", "Le second commence et pé, puis il finit."],
-    ["p2-s2", "Troisième ordre."],
+    ["j1-s1", "Premier ordre."],
+    ["j1-s2", "Le second commence et pé, puis il finit."],
+    ["j3-s2", "Troisième ordre."],
   ]);
   assert.equal(blocks[0].transforms[0].state, "done", "le bloc inchangé garde son résultat");
   const stale = blocks[1].transforms[0];
   assert.deepEqual([stale.state, stale.result!.stale, stale.result!.sourceSha256], ["stale", true, sha(SECOND)]);
-  assert.deepEqual(blocks[2].transforms[0], { id: "capitales", state: "absent" }, "le bloc a changé de rang : rien ne lui est attribué");
+  assert.equal(blocks[2].transforms[0].state, "done", "le bloc a changé de rang, pas d'identité : il garde son propre résultat");
 
   // Refaite, la transformation porte sur le nouveau texte.
-  assert.equal(store.blocks.request(documentId, "p1-s2", "capitales", { provider: "ollama" }), "queued");
+  assert.equal(store.blocks.request(documentId, "j1-s2", "capitales", { provider: "ollama" }), "queued");
   await runner.drain();
-  const redone = transformOf(store, documentId, "p1-s2");
+  const redone = transformOf(store, documentId, "j1-s2");
   assert.deepEqual([redone.state, redone.result!.sourceSha256], ["done", sha(blocks[1].text)]);
   store.close();
 });
@@ -577,8 +579,8 @@ test("suppression d'une page : les transformations en attente et en cours du doc
   const { documentId, jobIds } = store.submit(doc(PAGES));
   const runner = runnerFor(store, ollama);
   await runner.drain();
-  store.blocks.request(documentId, "p1-s2", "capitales", { provider: "ollama" });
-  store.blocks.request(documentId, "p3-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j3-s2", "capitales", { provider: "ollama" });
   runner.start();
   await until(() => started === 1);
 

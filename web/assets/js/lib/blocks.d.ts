@@ -23,3 +23,5 @@ export function hasRunning(blocks: BlockLike[] | undefined): boolean;
 export function transformView(transform: unknown): TransformView;
 export function declaresAssembly(profiles: { id: string; assembly?: unknown }[] | undefined, profileId: string): boolean;
 export function labelOf(transform: { id?: string; label?: Record<string, string> }, locale: string): string;
+export interface TargetView { known: boolean; provider: string; model: string; remote: boolean; needsConsent: boolean }
+export function targetView(view: unknown, transformId: string, consents: ReadonlySet<string>): TargetView;

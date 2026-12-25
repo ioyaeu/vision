@@ -105,6 +105,32 @@ export function crossesToRemote(wasLocal, isLocal) {
   return wasLocal === true && isLocal === false;
 }
 
+/**
+ * Fournisseur distant auquel une cible ({ provider, … }) transmet les pages : son identifiant, ou null
+ * si le fournisseur est local. Un fournisseur inconnu de la liste n'est pas présumé local.
+ */
+export function remoteProviderOf(target, providers) {
+  if (!target || typeof target.provider !== "string") return null;
+  const provider = (Array.isArray(providers) ? providers : []).find((item) => item.id === target.provider);
+  return provider?.local === true ? null : target.provider;
+}
+
+/**
+ * Cible commune à tous les éléments d'une relance groupée : la cible si toutes sont identiques, sinon
+ * null (la boîte demande alors de choisir, elle ne présume pas celle du premier élément).
+ */
+export function commonTarget(targets) {
+  const list = (Array.isArray(targets) ? targets : []).filter(Boolean);
+  if (list.length === 0) return null;
+  const key = (target) => JSON.stringify([target.provider, target.model ?? null, target.reader ?? null, target.withImage === true]);
+  return list.every((target) => key(target) === key(list[0])) ? list[0] : null;
+}
+
+/** Vrai tant que la transmission à ce fournisseur distant n'a pas été demandée explicitement (`consents` : ceux déjà demandés). */
+export function needsConsent(remoteProvider, consents) {
+  return typeof remoteProvider === "string" && remoteProvider !== "" && !consents?.has?.(remoteProvider);
+}
+
 /** Durée médiane mesurée sur ce poste pour un modèle (GET /queue), ou null. */
 export function medianFor(medians, id) {
   if (medians === null || typeof medians !== "object" || !Object.hasOwn(medians, id)) return null;

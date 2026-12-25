@@ -17,7 +17,8 @@ function kindOf(name, property, types, required) {
   if (concrete.length !== 1) return concrete.length === 0 ? "text" : "json";
   switch (concrete[0]) {
     case "string":
-      return LONG_TEXT_NAMES.has(name) || property.maxLength >= LONG_TEXT_LENGTH ? "textarea" : "text";
+      // « text_… » : variante du texte d'un segment (réécriture, traduction), aussi longue que lui.
+      return LONG_TEXT_NAMES.has(name) || name.startsWith("text_") || property.maxLength >= LONG_TEXT_LENGTH ? "textarea" : "text";
     case "integer":
     case "number":
       return "number";

@@ -9,10 +9,12 @@
       "date": { "type": ["string", "null"] },
       "place": { "type": ["string", "null"] },
       "text": { "type": "string" },
+      "text_old": { "type": ["string", "null"] },
       "continues_previous": { "type": "boolean" },
+      "continues_next": { "type": "boolean" },
       "signature": { "type": ["string", "null"] }
     },
-    "required": ["number", "title", "date", "place", "text", "continues_previous", "signature"],
+    "required": ["number", "title", "date", "place", "text", "text_old", "continues_previous", "continues_next", "signature"],
     "additionalProperties": false
   }
 }

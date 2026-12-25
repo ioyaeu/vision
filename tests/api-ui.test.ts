@@ -51,8 +51,8 @@ after(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-const CSP = "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; " +
-  "object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const CSP = "default-src 'self'; img-src 'self' blob:; style-src 'self'; script-src 'self'; " +
+  "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 describe("fichiers de l'interface", () => {
   test("la racine sert la page avec la politique de sécurité", async () => {
@@ -144,7 +144,7 @@ describe("fichiers de l'interface", () => {
     const res = await call(`${url}/jobs`);
     assert.equal(res.headers["x-content-type-options"], "nosniff");
     assert.equal(res.headers["cache-control"], "no-store");
-    assert.equal(res.headers["content-security-policy"], undefined);
+    assert.equal(res.headers["content-security-policy"], "default-src 'none'");
   });
 });
 
@@ -202,7 +202,7 @@ describe("image d'une page", () => {
       assert.deepEqual(res.bytes, bytes);
       assert.equal(res.headers["content-type"], type);
       assert.equal(res.headers["content-length"], String(bytes.length));
-      assert.equal(res.headers["cache-control"], "private, max-age=3600");
+      assert.equal(res.headers["cache-control"], "no-store");
       assert.equal(res.headers["x-content-type-options"], "nosniff");
     }
   });

@@ -12,15 +12,27 @@ Le système SHALL réunir en un bloc les segments de pages successives d'un mêm
 - **THEN** les trois segments forment un seul bloc
 
 #### Scenario: Nouvel en-tête
-- **WHEN** un segment porte son propre en-tête
+- **WHEN** un segment porte un champ d'en-tête déclaré par le profil
 - **THEN** il ouvre un nouveau bloc
 
+#### Scenario: Suite qui porte la date et le lieu de fin
+- **WHEN** un ordre commence sur une page avec son numéro et se termine sur la suivante dans un segment « suite » qui porte une date et un lieu, suivi d'un nouvel ordre
+- **THEN** deux blocs sont formés, et le premier est titré avec son numéro, sa date et son lieu
+
+#### Scenario: Valeurs contradictoires
+- **WHEN** deux parties d'un même bloc donnent des valeurs différentes pour un même champ clé
+- **THEN** le bloc est marqué incertain et garde la première valeur
+
 ### Requirement: Identifiant attribué par le service
-L'identifiant d'un bloc MUST être calculé par le service à partir de l'ordre des pages et des indications « suite », et non recopié d'une réponse de modèle.
+L'identifiant d'un bloc MUST être calculé par le service à partir de la page qui l'ouvre (son travail) et du rang du segment dans cette page, et non recopié d'une réponse de modèle ni tiré du rang de la page dans le document.
 
 #### Scenario: Identifiant stable
 - **WHEN** l'assemblage d'un document est demandé deux fois sans modification
 - **THEN** les blocs et leurs identifiants sont les mêmes
+
+#### Scenario: Autre page supprimée
+- **WHEN** une page qui n'ouvre pas le bloc est supprimée du document
+- **THEN** l'identifiant du bloc ne change pas
 
 ### Requirement: Relecture prise en compte
 L'assemblage SHALL utiliser la dernière relecture d'une page quand elle existe, sinon la proposition de son essai retenu, et refléter toute correction ou tout changement d'essai retenu sans autre action.
@@ -59,9 +71,21 @@ Le système SHALL marquer un bloc comme incertain quand la continuité entre deu
 - **WHEN** une page dont l'essai retenu est terminé est relancée et que le nouvel essai attend, tourne ou échoue
 - **THEN** la page n'est pas manquante et le bloc garde le texte de l'essai retenu
 
-#### Scenario: Indication contradictoire
-- **WHEN** une page se dit « suite » alors que la précédente s'achevait sur une fin nette, ou l'inverse
-- **THEN** le bloc est marqué incertain
+#### Scenario: Indications concordantes
+- **WHEN** le dernier segment d'une page dit que son texte continue et que le premier segment de la page suivante se dit « suite »
+- **THEN** les deux segments forment un même bloc, sans incertitude, quelle que soit la ponctuation
+
+#### Scenario: Indications en désaccord
+- **WHEN** le dernier segment d'une page dit que son texte continue et que la page suivante ne se dit pas « suite », ou l'inverse
+- **THEN** le bloc est marqué incertain, avec un motif qui nomme les deux pages
+
+#### Scenario: Bloc inachevé
+- **WHEN** le dernier segment d'un bloc dit que son texte continue et qu'aucune page ne le suit
+- **THEN** le bloc est marqué « inachevé », motif distinct de celui d'une page manquante
+
+#### Scenario: Indication absente
+- **WHEN** une page a été lue avant que l'indication « continue à la page suivante » existe
+- **THEN** la continuité se juge sur la ponctuation et sur les champs de fin : une page qui se dit « suite » après une fin nette, ou une page qui ne se dit pas « suite » après une phrase coupée, marque le bloc incertain
 
 ### Requirement: Règles déclarées par le profil
 L'assemblage MUST être piloté par les règles du profil, sans champ propre à un profil dans le code.
@@ -70,12 +94,43 @@ L'assemblage MUST être piloté par les règles du profil, sans champ propre à 
 - **WHEN** un profil ne déclare aucune règle d'assemblage
 - **THEN** ses documents ne proposent pas de blocs assemblés
 
+#### Scenario: Règle qui nomme un champ inconnu
+- **WHEN** une règle d'assemblage nomme un champ absent du schéma ou d'un autre type que celui attendu
+- **THEN** le service refuse de démarrer, avec une erreur qui nomme le profil et la règle
+
+### Requirement: Textes assemblés en parallèle
+Le système SHALL assembler, avec la même jointure que le texte principal, les autres champs de texte que le profil déclare, et présenter chacun comme un texte reconstruit.
+
+#### Scenario: Réécriture produite à la lecture
+- **WHEN** chaque segment porte le texte lu et sa réécriture en orthographe ancienne
+- **THEN** le bloc présente les deux textes, un mot coupé en fin de page étant recollé dans l'un comme dans l'autre, et le second est signalé comme reconstruit à l'écran et dans les exports
+
+#### Scenario: Partie sans le texte supplémentaire
+- **WHEN** une partie d'un bloc n'a pas le champ supplémentaire
+- **THEN** le texte supplémentaire du bloc est signalé incomplet, la page en cause est nommée et le trou est marqué dans le texte
+
 ### Requirement: Transformation d'un bloc
 Un profil SHALL pouvoir déclarer une transformation du texte assemblé par un modèle, dont le résultat est conservé à côté du texte lu et marqué comme produit par transformation.
 
-#### Scenario: Réécriture en orthographe ancienne
+#### Scenario: Réécriture d'un bloc
 - **WHEN** le profil déclare une réécriture et qu'un bloc est assemblé
 - **THEN** le bloc présente le texte lu et le texte réécrit, le second étant signalé comme reconstruit
+
+#### Scenario: Profil sans transformation
+- **WHEN** le profil ne déclare aucune transformation et qu'aucun résultat n'est gardé pour le document
+- **THEN** l'écran des blocs ne montre aucune colonne de transformation
+
+#### Scenario: Transformation retirée du profil
+- **WHEN** le profil ne déclare plus une transformation dont un résultat est gardé
+- **THEN** ce résultat reste consultable, marqué comme d'une ancienne version du profil, et la transformation ne peut plus être lancée
+
+#### Scenario: Cible annoncée
+- **WHEN** l'écran des blocs propose une transformation
+- **THEN** il dit où partira le texte (fournisseur, modèle, local ou distant), et le premier lancement vers un fournisseur distant demande un geste qui le nomme
+
+#### Scenario: Résultat jamais réattribué
+- **WHEN** une page est supprimée ou qu'une relecture ajoute un segment avant celui qui ouvre un bloc
+- **THEN** aucun bloc ne reçoit le résultat d'un autre : le résultat suit son segment, ou n'est plus montré
 
 #### Scenario: Bloc corrigé
 - **WHEN** le texte lu d'un bloc change après une relecture
@@ -91,4 +146,8 @@ Un profil SHALL pouvoir déclarer une transformation du texte assemblé par un m
 
 #### Scenario: Page supprimée
 - **WHEN** une page du document est supprimée
-- **THEN** les transformations en attente ou en cours du document sont annulées, et les résultats gardés restent, périmés si le texte a changé
+- **THEN** les transformations en attente ou en cours du document sont annulées, les résultats des blocs que cette page ouvrait sont effacés, et les autres restent, périmés si le texte a changé
+
+#### Scenario: Export après suppression
+- **WHEN** l'export est demandé après la suppression d'une page
+- **THEN** il ne contient ni le texte de cette page ni une transformation qui en venait

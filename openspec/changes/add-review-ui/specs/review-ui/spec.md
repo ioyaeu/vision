@@ -38,6 +38,22 @@ L'interface SHALL afficher l'image de la page à côté d'un formulaire pré-rem
 - **WHEN** le relecteur zoome, déplace ou fait pivoter l'image
 - **THEN** le formulaire reste visible et utilisable
 
+#### Scenario: Service injoignable pendant la relecture
+- **WHEN** un rafraîchissement échoue alors qu'une saisie est en cours
+- **THEN** le formulaire et la saisie restent en place, un bandeau annonce que le service est injoignable et la lecture est réessayée
+
+#### Scenario: Frappe pendant l'envoi
+- **WHEN** le relecteur modifie un champ pendant l'envoi d'un enregistrement
+- **THEN** seul ce qui a été envoyé est marqué enregistré, et la modification reste à enregistrer
+
+#### Scenario: Page relue rouverte
+- **WHEN** une page relue dont une fiche avait été retirée est rouverte
+- **THEN** chaque fiche restante retrouve sa propre proposition d'origine, la fiche retirée figure seule parmi les fiches retirées, et une fiche ajoutée n'a rien à rétablir
+
+#### Scenario: Rotation pendant une détection
+- **WHEN** l'image est tournée pendant qu'une détection du cadre est en cours
+- **THEN** le cadre calculé pour l'ancienne orientation n'est pas appliqué
+
 ### Requirement: Formulaire tiré du profil
 Le formulaire MUST être construit à partir du schéma du profil du travail, sans champ propre à un profil dans le code de l'interface.
 
@@ -63,9 +79,17 @@ La relecture SHALL pouvoir se faire entièrement au clavier.
 ### Requirement: Soumission d'un document
 L'interface SHALL permettre de soumettre des images en choisissant le profil, le fournisseur et le modèle.
 
-#### Scenario: Bascule vers un fournisseur distant
-- **WHEN** l'utilisateur passe d'un fournisseur local à un fournisseur distant
-- **THEN** l'interface indique une fois que les images lui seront transmises
+#### Scenario: Cible distante
+- **WHEN** la cible effective est un fournisseur distant, qu'elle vienne de l'état initial, d'un profil, d'un montage, d'un choix de l'utilisateur ou d'une cible appliquée par l'écran
+- **THEN** l'interface l'annonce et nomme le fournisseur tant que la cible reste distante
+
+#### Scenario: Geste explicite
+- **WHEN** un envoi partirait vers un fournisseur distant pour lequel la transmission n'a pas encore été demandée sur cet écran
+- **THEN** le bouton d'envoi nomme ce fournisseur, et c'est ce clic qui vaut demande
+
+#### Scenario: Relance groupée de cibles différentes
+- **WHEN** les éléments d'une relance groupée n'ont pas tous la même cible
+- **THEN** aucune cible n'est présumée : la boîte demande de la choisir et de le confirmer
 
 #### Scenario: Dossier volumineux
 - **WHEN** un dossier de plusieurs centaines d'images est choisi
@@ -78,6 +102,14 @@ L'interface SHALL permettre de soumettre des images en choisissant le profil, le
 #### Scenario: Envoi interrompu
 - **WHEN** l'envoi d'un dossier est coupé puis repris
 - **THEN** seules les pages manquantes sont envoyées
+
+#### Scenario: Reprise après un échec de création
+- **WHEN** la création du document a échoué ou que sa réponse s'est perdue, puis que l'envoi est repris
+- **THEN** seul le document créé par cette tentative est repris ; à défaut un nouveau document est créé, et jamais un ancien document aux mêmes images ne reçoit les pages
+
+#### Scenario: Ajout à un document existant
+- **WHEN** l'utilisateur choisit d'ajouter les pages à un document reconnu
+- **THEN** l'écran montre le profil et la cible de ce document à la place du choix en cours
 
 ### Requirement: Identité des documents
 L'interface SHALL reconnaître une image déjà traitée, quel que soit son nom de fichier.
@@ -103,6 +135,10 @@ L'interface SHALL filtrer les travaux par nom de document, référence, nom de p
 #### Scenario: Recherche par référence
 - **WHEN** une référence est saisie
 - **THEN** seuls les documents qui la portent sont listés
+
+#### Scenario: Rien dans l'adresse ni dans le titre
+- **WHEN** une recherche est saisie ou qu'un document est ouvert
+- **THEN** ni le texte recherché ni un nom de document ou de page n'apparaît dans l'adresse ou dans le titre de l'onglet ; un document se désigne par son identifiant
 
 ### Requirement: Thèmes et lisibilité
 L'interface SHALL exister en thèmes clair et sombre, suivre par défaut le réglage du système, et garder un contraste de texte d'au moins 4,5 pour 1.

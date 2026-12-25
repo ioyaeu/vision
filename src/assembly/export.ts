@@ -9,10 +9,14 @@ const REASONS: Record<UncertaintyReason, string> = {
   no_continuation_after_break: "la page ne se dit pas « suite » alors que le texte précédent s'arrêtait au milieu d'une phrase",
   continuation_without_start: "la page se dit « suite » mais aucun texte ne la précède",
   continuation_with_heading: "le segment se dit « suite » et porte pourtant un en-tête",
+  continuation_mismatch: "les deux pages se contredisent : l'une dit que le texte continue, l'autre que non",
+  unfinished: "le dernier segment dit que le texte continue, et aucune page ne le suit",
+  conflicting_key: "deux parties du bloc donnent des valeurs différentes pour un même champ ; la première est gardée",
 };
 const RULE = "=".repeat(60);
 
-const describe = (uncertainty: Uncertainty) => `${REASONS[uncertainty.reason]} (${uncertainty.name})`;
+const describe = (uncertainty: Uncertainty) =>
+  `${REASONS[uncertainty.reason]} (${uncertainty.previous ? `${uncertainty.previous.name}, puis ${uncertainty.name}` : uncertainty.name})`;
 /** Pages du bloc, sans doublon, dans l'ordre. */
 const pagesOf = (block: DocumentBlock) =>
   [...new Map(block.parts.map((part) => [part.jobId, { pageIndex: part.pageIndex, name: part.name, jobId: part.jobId }])).values()];
@@ -37,9 +41,17 @@ export function exportText(view: DocumentBlocks): string {
     lines.push(`Pages : ${pagesOf(block).map((page) => page.name).join(", ")}`);
     for (const uncertainty of block.uncertain) lines.push(`INCERTAIN : ${describe(uncertainty)}`);
     lines.push("", "[Texte lu]", block.text, "");
+    for (const { field, label } of view.extraTextFields ?? []) {
+      const extra = block.extraTexts?.[field];
+      if (!extra) continue;
+      lines.push(`[${label.fr ?? field} — TEXTE RECONSTRUIT par le modèle à la lecture de la page : ce n'est pas le texte lu, l'image reste la référence]`);
+      if (!extra.complete) lines.push(`[INCOMPLET : ce texte manque pour ${extra.missing.map((page) => page.name).join(", ")} ; « […] » marque le trou]`);
+      lines.push(extra.text, "");
+    }
     for (const { declared, result } of resultsOf(view, block)) {
       const origin = [result.provider, result.model, result.createdAt.slice(0, 10)].join(", ");
       lines.push(`[${declared.label.fr} — RECONSTRUCTION par un modèle (${origin}) : ce n'est pas le texte lu, l'image reste la référence]`);
+      if (declared.retired) lines.push("[Transformation d'une ancienne version du profil : elle n'est plus déclarée]");
       if (result.stale) lines.push("[PÉRIMÉ : le texte lu a changé depuis cette transformation]");
       if (result.uncertain) lines.push("[Résultat tiré d'un bloc incertain]");
       lines.push(result.text, "");
@@ -59,8 +71,15 @@ export function exportJson(view: DocumentBlocks): unknown {
       uncertain: block.uncertain.map((uncertainty) => ({ ...uncertainty, message: REASONS[uncertainty.reason] })),
       pages: pagesOf(block),
       text: block.text,
+      ...(view.extraTextFields && {
+        extraTexts: view.extraTextFields.flatMap(({ field, label }) => {
+          const extra = block.extraTexts?.[field];
+          // Toujours « reconstruit » : un texte supplémentaire n'est jamais le texte lu.
+          return extra ? [{ field, label, text: extra.text, reconstructed: true, complete: extra.complete, missingPages: extra.missing }] : [];
+        }),
+      }),
       transforms: resultsOf(view, block).map(({ declared, result }) => ({
-        id: declared.id, label: declared.label, text: result.text,
+        id: declared.id, label: declared.label, text: result.text, ...(declared.retired && { retired: true }),
         // Toujours vrai : un résultat de transformation n'est jamais le texte lu.
         reconstructed: true, stale: result.stale, uncertain: result.uncertain,
         provider: result.provider, model: result.model, createdAt: result.createdAt,

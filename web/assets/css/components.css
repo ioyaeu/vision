@@ -532,6 +532,49 @@
   color: var(--danger-text);
 }
 
+.icon--rerun {
+  -webkit-mask-image: url("../img/rerun.png");
+  mask-image: url("../img/rerun.png");
+}
+
+/* Relance : deux flèches en cercle. Neutre au repos, couleur d'accent au survol et au focus clavier :
+   l'action n'efface rien, le rouge reste à la corbeille. */
+.btn--rerun,
+.card .btn--rerun {
+  gap: var(--space-1);
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.btn--rerun:hover:not(:disabled),
+.card .btn--rerun:hover:not(:disabled),
+.btn--rerun:focus-visible {
+  background: var(--hover);
+  color: var(--accent-text, var(--accent));
+}
+
+/* Bandeau d'un service injoignable pendant une relecture : discret, au-dessus du formulaire. */
+.review__connection {
+  margin: 0 0 var(--space-2);
+}
+
+/* Cible d'une transformation : où part le texte. */
+.block__target {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-small, 0.875rem);
+}
+
+.block__target--remote {
+  color: var(--warning-text, var(--text));
+  font-weight: 600;
+}
+
+.rerun__mixed .check {
+  margin-top: var(--space-2);
+}
+
 .btn:not(.btn--primary) .kbd {
   background: var(--hover);
 }

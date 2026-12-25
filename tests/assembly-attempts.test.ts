@@ -105,10 +105,10 @@ test("changer d'essai retenu recompose le bloc et périme sa transformation ; la
   const { documentId, jobIds } = store.submit(doc());
   const runner = runnerFor(store, provider);
   await runner.drain();
-  store.blocks.request(documentId, "p1-s2", "capitales", { provider: "ollama" });
-  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s1", "capitales", { provider: "ollama" });
   await runner.drain();
-  assert.equal(transformOf(store, documentId, "p1-s2").state, "done");
+  assert.equal(transformOf(store, documentId, "j1-s2").state, "done");
 
   // Page non relue : l'essai qui se termine devient l'essai retenu, et le texte du bloc change.
   const second = rerun(store, jobIds[1]!, "m2");
@@ -119,18 +119,18 @@ test("changer d'essai retenu recompose le bloc et périme sa transformation ; la
   assert.deepEqual(block.parts.map((part) => part.jobId), jobIds, "le travail, pas l'essai");
   assert.deepEqual(block.uncertain.map((u) => u.jobId), []);
   assert.deepEqual([block.transforms[0]!.state, block.transforms[0]!.result?.stale], ["stale", true]);
-  assert.equal(transformOf(store, documentId, "p1-s1").state, "done", "les autres blocs ne bougent pas");
+  assert.equal(transformOf(store, documentId, "j1-s1").state, "done", "les autres blocs ne bougent pas");
 
   // Retenir de nouveau le premier essai : même texte qu'à la transformation, elle redevient à jour.
   assert.deepEqual(store.retainAttempt(jobIds[1]!, jobIds[1]!), { ok: true });
   block = blocksOf(store, documentId)[1]!;
   assert.deepEqual([block.text, block.transforms[0]!.state], [SECOND, "done"]);
   assert.deepEqual(store.retainAttempt(jobIds[1]!, second), { ok: true });
-  assert.equal(transformOf(store, documentId, "p1-s2").state, "stale");
+  assert.equal(transformOf(store, documentId, "j1-s2").state, "stale");
 
   // La relecture de la page passe avant la proposition de l'essai retenu, quel qu'il soit.
   assert.equal(store.addReview(jobIds[1]!, JSON.parse(PAGES[1]!), "bob").ok, true);
-  assert.equal(transformOf(store, documentId, "p1-s2").state, "done");
+  assert.equal(transformOf(store, documentId, "j1-s2").state, "done");
   store.retainAttempt(jobIds[1]!, jobIds[1]!);
   assert.equal(blocksOf(store, documentId)[1]!.text, SECOND);
   store.close();
@@ -150,7 +150,7 @@ test("essai retenu en erreur ou annulé : page manquante ; une relance à côté
   // Page 2 : essai retenu en erreur. Le bloc qui la traverse est incertain, la page en cause est citée.
   let blocks = blocksOf(store, documentId);
   assert.deepEqual(store.blocks.list(documentId)!.progress, { done: 2, total: 3 });
-  assert.deepEqual(blocks.map((block) => block.id), ["p1-s1", "p1-s2", "p3-s2"]);
+  assert.deepEqual(blocks.map((block) => block.id), ["j1-s1", "j1-s2", "j3-s2"]);
   assert.deepEqual(blocks[1]!.uncertain.map((u) => [u.reason, u.jobId]), [["missing_page", jobIds[1]]]);
   assert.deepEqual(blocks[1]!.parts.map((part) => part.jobId), [jobIds[0], jobIds[2]]);
 
@@ -189,8 +189,8 @@ test("file : les essais de pages passent avant les transformations, même demand
   const runner = runnerFor(store, provider);
   await runner.drain();
   order.length = 0;
-  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" });
-  store.blocks.request(documentId, "p1-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s2", "capitales", { provider: "ollama" });
   rerun(store, jobIds[1]!, "m2");
   rerun(store, jobIds[2]!, "m2");
   // Tant qu'un essai attend, aucune transformation n'est prise, quel que soit l'appelant.
@@ -200,7 +200,7 @@ test("file : les essais de pages passent avant les transformations, même demand
   await runner.drain();
   assert.deepEqual(order, ["page:m2", "page:m2", "texte:m1", "texte:m1"]);
   // La transformation a lu le bloc tel que les essais retenus le donnent au moment où elle est prise.
-  const kept = transformOf(store, documentId, "p1-s2");
+  const kept = transformOf(store, documentId, "j1-s2");
   assert.deepEqual([kept.state, kept.result?.stale], ["done", false]);
   assert.match(kept.result!.text, /SE POURSUIT SUR LA PAGE DEUX PUIS IL FINIT\./);
   assert.equal(store.queueStatus().transforms, undefined);
@@ -214,13 +214,13 @@ test("file : essai en cours ou transformation en cours dans l'état ; un essai s
   const runner = runnerFor(store, provider);
   await runner.drain();
   order.length = 0;
-  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama", model: "lent" });
-  store.blocks.request(documentId, "p3-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s1", "capitales", { provider: "ollama", model: "lent" });
+  store.blocks.request(documentId, "j3-s2", "capitales", { provider: "ollama" });
   runner.start();
   await until(() => store.queueStatus().transforms?.current != null);
   let status = store.queueStatus();
   assert.equal(status.current, null);
-  assert.deepEqual([status.transforms!.current!.blockId, status.transforms!.current!.model, status.transforms!.pending], ["p1-s1", "lent", 1]);
+  assert.deepEqual([status.transforms!.current!.blockId, status.transforms!.current!.model, status.transforms!.pending], ["j1-s1", "lent", 1]);
   const attempt = rerun(store, jobIds[0]!, "lent");
   release();
   await until(() => store.queueStatus().current !== null);
@@ -228,7 +228,7 @@ test("file : essai en cours ou transformation en cours dans l'état ; un essai s
   assert.deepEqual([status.current!.jobId, status.current!.attemptId, status.current!.model], [jobIds[0], attempt, "lent"]);
   assert.deepEqual(status.transforms, { pending: 1, current: null }, "la seconde transformation attend l'essai");
   release();
-  await until(() => transformOf(store, documentId, "p3-s2").state === "done");
+  await until(() => transformOf(store, documentId, "j3-s2").state === "done");
   await runner.stop();
   assert.deepEqual(order, ["texte:lent", "page:lent", "texte:m1"]);
   store.close();
@@ -244,18 +244,18 @@ test("pause, annulation et reprise après arrêt valent pour les essais comme po
   // Pause : ni essai ni transformation ne démarre.
   store.setPaused(true);
   const paused = rerun(store, jobIds[0]!, "m2");
-  store.blocks.request(documentId, "p3-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j3-s2", "capitales", { provider: "ollama" });
   first.order.length = 0;
   await runner.drain();
   assert.deepEqual(first.order, []);
-  assert.deepEqual([store.getAttempt(jobIds[0]!, paused)!.state, transformOf(store, documentId, "p3-s2").state], ["pending", "pending"]);
+  assert.deepEqual([store.getAttempt(jobIds[0]!, paused)!.state, transformOf(store, documentId, "j3-s2").state], ["pending", "pending"]);
   // Annulation en attente, des deux côtés.
   assert.equal(store.cancelAttempt(jobIds[0]!, paused), true);
-  assert.equal(store.blocks.cancel(documentId, "p3-s2", "capitales"), true);
+  assert.equal(store.blocks.cancel(documentId, "j3-s2", "capitales"), true);
   store.setPaused(false);
   await runner.drain();
   assert.deepEqual(first.order, []);
-  assert.deepEqual([store.getAttempt(jobIds[0]!, paused)!.state, transformOf(store, documentId, "p3-s2").state], ["cancelled", "absent"]);
+  assert.deepEqual([store.getAttempt(jobIds[0]!, paused)!.state, transformOf(store, documentId, "j3-s2").state], ["cancelled", "absent"]);
 
   // Annulation en cours : l'appel est interrompu, rien n'est écrit.
   const slow = rerun(store, jobIds[0]!, "lent");
@@ -263,19 +263,19 @@ test("pause, annulation et reprise après arrêt valent pour les essais comme po
   await until(() => store.queueStatus().current !== null);
   assert.equal(store.cancelAttempt(jobIds[0]!, slow), true);
   await until(() => store.queueStatus().current === null);
-  store.blocks.request(documentId, "p3-s2", "capitales", { provider: "ollama", model: "lent" });
+  store.blocks.request(documentId, "j3-s2", "capitales", { provider: "ollama", model: "lent" });
   await until(() => store.queueStatus().transforms?.current != null);
-  assert.equal(store.blocks.cancel(documentId, "p3-s2", "capitales"), true);
+  assert.equal(store.blocks.cancel(documentId, "j3-s2", "capitales"), true);
   await until(() => store.queueStatus().transforms === undefined);
-  assert.deepEqual([store.getAttempt(jobIds[0]!, slow)!.state, transformOf(store, documentId, "p3-s2").state], ["cancelled", "absent"]);
+  assert.deepEqual([store.getAttempt(jobIds[0]!, slow)!.state, transformOf(store, documentId, "j3-s2").state], ["cancelled", "absent"]);
   assert.equal(store.getJob(jobIds[0]!)!.retainedAttemptId, jobIds[0]);
 
   // Arrêt pendant un essai, une transformation en attente derrière : les deux repartent au redémarrage.
   const resumed = rerun(store, jobIds[0]!, "lent");
-  store.blocks.request(documentId, "p3-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j3-s2", "capitales", { provider: "ollama" });
   await until(() => store.getAttempt(jobIds[0]!, resumed)!.state === "running");
   await runner.stop();
-  assert.deepEqual([store.getAttempt(jobIds[0]!, resumed)!.state, transformOf(store, documentId, "p3-s2").state], ["pending", "pending"]);
+  assert.deepEqual([store.getAttempt(jobIds[0]!, resumed)!.state, transformOf(store, documentId, "j3-s2").state], ["pending", "pending"]);
   store.close();
 
   store = open();
@@ -285,7 +285,7 @@ test("pause, annulation et reprise après arrêt valent pour les essais comme po
   await until(() => store.getAttempt(jobIds[0]!, resumed)!.state === "running");
   assert.deepEqual(store.queueStatus().transforms, { pending: 1, current: null });
   second.release();
-  await until(() => transformOf(store, documentId, "p3-s2").state === "done");
+  await until(() => transformOf(store, documentId, "j3-s2").state === "done");
   await runner.stop();
   assert.deepEqual(second.order, ["page:lent", "texte:m1"]);
   assert.equal(store.getAttempt(jobIds[0]!, resumed)!.state, "done");
@@ -300,25 +300,25 @@ test("supprimer l'essai retenu change la proposition : le bloc est recomposé, s
   await runner.drain();
   const second = rerun(store, jobIds[1]!, "m2");
   await runner.drain();
-  store.blocks.request(documentId, "p1-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s2", "capitales", { provider: "ollama" });
   await runner.drain();
-  assert.deepEqual([blocksOf(store, documentId)[1]!.text, transformOf(store, documentId, "p1-s2").state], [SECOND_M2, "done"]);
+  assert.deepEqual([blocksOf(store, documentId)[1]!.text, transformOf(store, documentId, "j1-s2").state], [SECOND_M2, "done"]);
 
   // Supprimer un essai non retenu ne change rien au bloc.
   const third = rerun(store, jobIds[1]!, "casse");
   await runner.drain();
   assert.equal(store.deleteAttempt(jobIds[1]!, third).ok, true);
-  assert.equal(transformOf(store, documentId, "p1-s2").state, "done");
+  assert.equal(transformOf(store, documentId, "j1-s2").state, "done");
 
   // Demande en attente au moment de la suppression : elle n'est pas annulée, elle lira le nouveau texte.
-  store.blocks.request(documentId, "p3-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j3-s2", "capitales", { provider: "ollama" });
   assert.deepEqual(store.deleteAttempt(jobIds[1]!, second), { ok: true, retainedAttemptId: jobIds[1] });
   const block = blocksOf(store, documentId)[1]!;
   assert.deepEqual([block.text, block.transforms[0]!.state, block.transforms[0]!.result?.stale], [SECOND, "stale", true]);
   assert.deepEqual(block.parts.map((part) => part.jobId), jobIds);
-  assert.equal(transformOf(store, documentId, "p3-s2").state, "pending");
+  assert.equal(transformOf(store, documentId, "j3-s2").state, "pending");
   await runner.drain();
-  assert.equal(transformOf(store, documentId, "p3-s2").state, "done");
+  assert.equal(transformOf(store, documentId, "j3-s2").state, "done");
 
   // L'essai retenu supprimé laisse la place à un essai en erreur : la page manque à l'assemblage.
   const { jobIds: [lone] } = store.submit(doc([PAGES[0]!]));
@@ -338,12 +338,12 @@ test("supprimer une page aux essais multiples annule les transformations qui att
   await runner.drain();
   rerun(store, jobIds[2]!, "m2");
   await runner.drain();
-  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s1", "capitales", { provider: "ollama" });
   await runner.drain();
-  store.blocks.request(documentId, "p1-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "j1-s2", "capitales", { provider: "ollama" });
   assert.equal(store.deletePage(jobIds[2]!).ok, true);
   assert.deepEqual(blocksOf(store, documentId).map((block) => [block.id, block.transforms[0]!.state]),
-    [["p1-s1", "done"], ["p1-s2", "absent"]]);
+    [["j1-s1", "done"], ["j1-s2", "absent"]]);
   assert.equal(store.queueStatus().transforms, undefined);
   // Le document entier : plus aucune transformation.
   assert.equal(store.deleteDocument(documentId).ok, true);

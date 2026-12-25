@@ -213,7 +213,7 @@ describe("clés enregistrées", () => {
     assert.deepEqual([tested.status, tested.body.ok, tested.body.code], [200, false, "auth"]);
     assert.match(tested.body.message, /\bVISION_GEMINI_API_KEY\b/);
     assert.match(tested.body.message, /Réglages/);
-    const models = await s.req("GET", "/providers/gemini/models?refresh=1");
+    const models = await s.req("POST", "/providers/gemini/models");
     assert.deepEqual([models.status, models.body.error.code], [502, "provider_missing_key"]);
     assert.match(models.body.error.message, /\bVISION_GEMINI_API_KEY\b/);
     assert.equal(gemini.calls.length, 0, "aucune requête ne part");
@@ -242,7 +242,7 @@ describe("clés enregistrées", () => {
     await s.req("GET", "/settings/providers");
     const tested = await s.req("POST", "/settings/providers/gemini/test");
     assert.deepEqual([tested.status, tested.body.ok, tested.body.code], [200, false, "quota"]);
-    const models = await s.req("GET", "/providers/gemini/models?refresh=1");
+    const models = await s.req("POST", "/providers/gemini/models");
     assert.equal(models.status, 502);
     // Erreurs provoquées autour de la clé : corps illisible, trop gros, mauvais type.
     await call(`${s.url}/settings/providers/gemini/key`, { method: "PUT", raw: `{"key":"${KEY}"`, headers: { "content-type": "application/json" } }).then((r) => s.replies.push(r));
@@ -292,7 +292,7 @@ describe("clés enregistrées", () => {
     assert.equal(key.envAlso, true);
     assert.equal("lastFour" in key, false);
     assert.equal(s.settings.resolveKey("gemini"), undefined);
-    const models = await s.req("GET", "/providers/gemini/models?refresh=1");
+    const models = await s.req("POST", "/providers/gemini/models");
     assert.deepEqual([models.status, models.body.error.code], [502, "provider_missing_key"]);
     assert.match(models.body.error.message, /illisible/);
     assert.match(key.updatedAt, /^\d{4}/);
@@ -396,7 +396,10 @@ describe("modèles disponibles", () => {
     let installed = ["qwen3-vl:4b", "bonsai-2:9b", "relais"];
     const ollama = await fake(ollamaServer(() => installed));
     const s = await start({ ollamaUrl: ollama.url });
-    const first = await s.req("GET", "/providers/ollama/models");
+    // Une lecture ne déclenche jamais d'appel : tant que rien n'a été demandé, il n'y a pas de liste.
+    const empty = await s.req("GET", "/providers/ollama/models");
+    assert.deepEqual([empty.status, empty.body, ollama.calls.length], [200, { fetchedAt: null }, 0]);
+    const first = await s.req("POST", "/providers/ollama/models");
     assert.equal(first.status, 200);
     // Lecture directe : modèles de vision seulement ; le modèle relayé n'est pas proposé.
     assert.deepEqual(first.body.models, [{ id: "qwen3-vl:4b", local: true, vision: true, thinking: false, sizeBytes: 3 * GB, family: "qwen3vl" }]);
@@ -409,7 +412,7 @@ describe("modèles disponibles", () => {
     assert.equal(ollama.calls.length, calls, "aucun appel : la liste vient de la mémoire");
 
     await sleep(2);
-    const fresh = await s.req("GET", "/providers/ollama/models?refresh=1");
+    const fresh = await s.req("POST", "/providers/ollama/models");
     assert.deepEqual(fresh.body.models.map((model: any) => model.id), ["qwen3-vl:4b", "gemma3:4b"]);
     assert.notEqual(fresh.body.fetchedAt, first.body.fetchedAt);
   });
@@ -417,7 +420,7 @@ describe("modèles disponibles", () => {
   test("double passe : lecteurs et interprètes, dont les modèles sans vision", async () => {
     const ollama = await fake(ollamaServer(() => ["qwen3-vl:4b", "bonsai-2:9b"]));
     const s = await start({ ollamaUrl: ollama.url });
-    const res = await s.req("GET", "/providers/ollama-ocr/models");
+    const res = await s.req("POST", "/providers/ollama-ocr/models");
     assert.equal(res.status, 200);
     // Les lecteurs du système (Apple Vision, Screen AI) s'ajoutent en tête sur un poste où ils sont disponibles.
     assert.deepEqual(res.body.readers.map((model: any) => model.id).filter((id: string) => id !== "apple-vision" && id !== "screen-ai"), ["qwen3-vl:4b"]);
@@ -430,30 +433,33 @@ describe("modèles disponibles", () => {
     const gemini = await fake(geminiCatalog([KEY]));
     const s = await start({ baseUrls: { gemini: gemini.url } });
     await s.req("PUT", "/settings/providers/gemini/key", { key: KEY });
-    const res = await s.req("GET", "/providers/gemini/models");
+    const res = await s.req("POST", "/providers/gemini/models");
     assert.deepEqual(res.body.models, [
       { id: "gemini-2.5-flash", local: false, vision: true, thinking: false },
       { id: "gemini-2.5-pro", local: false, vision: true, thinking: true },
     ]);
     // Changer la clé vide la mémoire : la liste suivante est demandée avec la nouvelle clé.
     await s.req("PUT", "/settings/providers/gemini/key", { key: OTHER_KEY });
-    const refused = await s.req("GET", "/providers/gemini/models");
+    assert.deepEqual((await s.req("GET", "/providers/gemini/models")).body, { fetchedAt: null }, "la mémoire est vidée");
+    const refused = await s.req("POST", "/providers/gemini/models");
     assert.deepEqual([refused.status, refused.body.error.code], [502, "provider_auth"]);
     assert.equal(s.replies.some((reply) => reply.text.includes(KEY) || reply.text.includes(OTHER_KEY)), false);
   });
 
   test("erreurs : code stable et message, sans clé", async () => {
     const s = await start({ ollamaUrl: await closedUrl(), baseUrls: { gemini: await closedUrl() } });
-    const down = await s.req("GET", "/providers/ollama/models");
+    const down = await s.req("POST", "/providers/ollama/models");
     assert.deepEqual([down.status, down.body.error.code], [502, "provider_unreachable"]);
     assert.ok(down.body.error.message.length > 0);
-    const noKey = await s.req("GET", "/providers/gemini/models");
+    const noKey = await s.req("POST", "/providers/gemini/models");
     assert.deepEqual([noKey.status, noKey.body.error.code], [502, "provider_missing_key"]);
     await s.req("PUT", "/settings/providers/gemini/key", { key: KEY });
-    const unreachable = await s.req("GET", "/providers/gemini/models");
+    const unreachable = await s.req("POST", "/providers/gemini/models");
     assert.deepEqual([unreachable.status, unreachable.body.error.code], [502, "provider_unreachable"]);
     assert.equal((await s.req("GET", "/providers/inconnu/models")).status, 404);
-    assert.equal((await s.req("GET", "/providers/gemini/models?refresh=oui")).status, 400);
+    assert.equal((await s.req("POST", "/providers/inconnu/models")).status, 404);
+    // « refresh » n'existe plus sur la lecture : elle ne rafraîchit jamais.
+    assert.deepEqual((await s.req("GET", "/providers/gemini/models?refresh=1")).body, { fetchedAt: null });
     assert.equal(s.replies.some((reply) => reply.text.includes(KEY)), false);
     assert.deepEqual(s.logs, [], "une panne de fournisseur n'est pas une erreur interne");
   });

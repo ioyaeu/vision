@@ -26,22 +26,33 @@ function readCached(file: string): Buffer | null {
 }
 
 export function createPreparedCache(dir: string, prepareImage: PrepareImage) {
+  /** Calculs en cours, par fichier de cache : des demandes simultanées de la même image n'en lancent qu'un. */
+  const running = new Map<string, Promise<Buffer>>();
+
   /** `readOriginal` n'est appelé que si l'image préparée n'est pas déjà en cache. */
   return async function prepared(sha256: string, preparation: PagePreparation, readOriginal: () => Buffer): Promise<Buffer> {
     if (!SHA256.test(sha256)) throw Object.assign(new Error("empreinte d'image invalide"), { code: "ENOENT" });
     const file = join(dir, `${sha256}.${preparationKey(preparation)}`);
     const cached = readCached(file);
     if (cached) return cached;
+    const pending = running.get(file);
+    if (pending) return pending;
+    const work = compute(file, preparation, readOriginal).finally(() => running.delete(file));
+    running.set(file, work);
+    return work;
+  };
+
+  async function compute(file: string, preparation: PagePreparation, readOriginal: () => Buffer): Promise<Buffer> {
     const bytes = await prepareImage(readOriginal(), preparation);
     try {
-      mkdirSync(dir, { recursive: true });
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
       // Écriture puis renommage : une lecture concurrente ne voit jamais un fichier partiel.
       const temporary = `${file}.${process.pid}.tmp`;
-      writeFileSync(temporary, bytes);
+      writeFileSync(temporary, bytes, { mode: 0o600 });
       renameSync(temporary, file);
     } catch {
       // Disque plein ou dossier en lecture seule : l'image est rendue, elle sera recalculée la prochaine fois.
     }
     return bytes;
-  };
+  }
 }

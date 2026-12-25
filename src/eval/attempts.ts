@@ -2,7 +2,7 @@
 // dernière relecture. Les règles (appariement des personnes, état d'une valeur) sont celles de l'évaluation.
 import { isObject } from "../shared/guards.ts";
 import type { JsonSchema } from "../types.ts";
-import { fieldStatus, matchPersons, nameFieldsOf, personShape, personsOf } from "./compare.ts";
+import { fieldStatus, matchPersons, nameFieldsOf, nameKey, personShape, personsOf } from "./compare.ts";
 import type { FieldStatus, PersonShape } from "./compare.ts";
 import type { Person } from "./jsonl.ts";
 
@@ -74,4 +74,51 @@ export function compareAttempts(schema: JsonSchema, attempts: { id: number; data
     };
   });
   return { fields: shape.fields, persons };
+}
+
+/** Fiches d'une donnée telles que le formulaire de relecture les compte : les objets de la liste, ou l'objet seul. */
+const recordsOf = (data: unknown): Person[] => (Array.isArray(data) ? data.filter(isObject) : isObject(data) ? [data] : []);
+
+/**
+ * Appariement des fiches d'une relecture aux fiches de la proposition dont elle part, pour rouvrir le
+ * formulaire : `pairs` donne [rang dans la relecture, rang dans la proposition]. Dans l'ordre : fiches
+ * restées identiques ; puis les règles de la comparaison (même clé de nom, puis nom à une lettre près) ;
+ * puis ce qui reste, par rang. Une fiche relue sans paire a été ajoutée ; une fiche proposée sans paire
+ * a été retirée.
+ */
+export function matchReview(schema: JsonSchema, proposal: unknown, review: unknown): { pairs: [review: number, proposal: number][] } {
+  const proposed = recordsOf(proposal);
+  const reviewed = recordsOf(review);
+  const shape = shapeFor(schema, [review, proposal]);
+  const pairs: [number, number][] = [];
+  let freeReviewed = reviewed.map((_record, index) => index);
+  let freeProposed = proposed.map((_record, index) => index);
+  const take = (found: [number, number][]) => {
+    pairs.push(...found);
+    freeReviewed = freeReviewed.filter((index) => !found.some(([taken]) => taken === index));
+    freeProposed = freeProposed.filter((index) => !found.some(([, taken]) => taken === index));
+  };
+
+  // 1. Fiches que la relecture n'a pas touchées.
+  const same: [number, number][] = [];
+  const used = new Set<number>();
+  for (const index of freeReviewed) {
+    const twin = freeProposed.find((candidate) => !used.has(candidate)
+      && shape.fields.every((field) => ["same", "both_empty"].includes(fieldStatus(field, reviewed[index]![field], proposed[candidate]![field]))));
+    if (twin === undefined) continue;
+    used.add(twin);
+    same.push([index, twin]);
+  }
+  take(same);
+  // 2. Par le nom, quand le profil en a un : identique, puis à une lettre près.
+  if (shape.nameFields.length > 0) {
+    const named = (indexes: number[], records: Person[]) => indexes.filter((index) => nameKey(records[index]!, shape) !== "");
+    const left = named(freeReviewed, reviewed);
+    const right = named(freeProposed, proposed);
+    const { pairs: byName } = matchPersons(left.map((index) => reviewed[index]!), right.map((index) => proposed[index]!), shape);
+    take(byName.map(([a, b]) => [left[a]!, right[b]!] as [number, number]));
+  }
+  // 3. Le reste, par rang.
+  take(freeReviewed.slice(0, freeProposed.length).map((index, rank) => [index, freeProposed[rank]!] as [number, number]));
+  return { pairs: pairs.sort((a, b) => a[0] - b[0]) };
 }

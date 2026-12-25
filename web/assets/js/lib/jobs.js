@@ -32,9 +32,23 @@ const FILTERS = {
 };
 
 /** Paramètres des requêtes « GET /jobs » d'un filtre ; « en cours » réunit deux états. */
-export function queriesFor(filter, search) {
+export function queriesFor(filter, search, documentId = null) {
   const q = String(search ?? "").trim();
-  return (FILTERS[filter] ?? FILTERS.all).map((query) => (q === "" ? { ...query } : { ...query, q }));
+  return (FILTERS[filter] ?? FILTERS.all).map((query) => ({
+    ...query, ...(q !== "" && { q }), ...(documentId !== null && documentId !== undefined && { document: documentId }),
+  }));
+}
+
+/**
+ * Adresse de la file pour un filtre et, s'il y en a un, le document montré seul (par son identifiant).
+ * Le texte recherché n'y figure jamais : l'adresse reste dans l'historique du navigateur.
+ */
+export function queueHash(filter, documentId) {
+  const query = new URLSearchParams();
+  if (filter && filter !== "all") query.set("filtre", filter);
+  if (documentId !== null && documentId !== undefined) query.set("document", String(documentId));
+  const text = query.toString();
+  return text ? `#/travaux?${text}` : "#/travaux";
 }
 
 /** Travaux groupés par document, le document le plus récent en haut, les pages dans l'ordre. */

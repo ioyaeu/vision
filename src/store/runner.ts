@@ -2,6 +2,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { ImageError, isIdentity } from "../images/index.ts";
 import { renderPrompt, renderTransformPrompt, validateData } from "../profiles/index.ts";
+import { createFence } from "../shared/fence.ts";
 import type { Profile, Provider, Runner } from "../types.ts";
 import type { LocalStore, Task, TransformTask } from "./store.ts";
 import { PROVIDER_ERROR_CODES } from "../shared/errors.ts";
@@ -106,7 +107,8 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
     const result = await provider.extract({
       image,
       mime: task.mime,
-      prompt: renderPrompt(profile, task.context),
+      // Ce qui vient de la page précédente est encadré comme une donnée, par un délimiteur propre à l'appel.
+      prompt: renderPrompt(profile, task.context, { fence: createFence() }),
       schema: profile.schema,
       model: requestedModel(task, profile, provider),
       baseUrl: provider.local ? deps.ollamaUrl : undefined,
@@ -171,7 +173,8 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
       throw new ProviderError("provider", `Le fournisseur « ${provider.id} » ne transforme pas de texte : choisissez-en un autre pour cette transformation.`);
     }
     const result = await provider.generateText({
-      prompt: renderTransformPrompt(declared, task.text),
+      // Le texte du bloc vient du document : il est encadré comme une donnée, jamais lu comme une consigne.
+      prompt: renderTransformPrompt(declared, task.text, { fence: createFence() }),
       maxOutputTokens: textCeiling(task.text),
       model: task.model,
       baseUrl: provider.local ? deps.ollamaUrl : undefined,

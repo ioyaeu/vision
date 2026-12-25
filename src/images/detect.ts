@@ -28,7 +28,7 @@
 //
 // Le cadre vise la feuille, pas le bloc de texte. Rien n'est redressé : seul un rectangle droit
 // est proposé.
-import { ImageError, assertBuffer, loadSharp, unreadable } from "./sharp.ts";
+import { ImageError, assertBuffer, loadSharp, unreadable, SHARP_LIMITS, assertPixelLimit } from "./sharp.ts";
 import { assertRotation } from "./prepare.ts";
 import type { Box, Rotation } from "./prepare.ts";
 
@@ -91,10 +91,11 @@ export async function detectPage(image: Buffer, options: DetectOptions = {}): Pr
   }
   assertRotation(rotation);
 
+  assertPixelLimit(image);
   const sharp = await loadSharp();
   let pixels: Buffer, width: number, height: number;
   try {
-    let pipeline = sharp(image).autoOrient();
+    let pipeline = sharp(image, SHARP_LIMITS).autoOrient();
     if (rotation !== 0) pipeline = pipeline.rotate(rotation);
     const { data, info } = await pipeline
       .resize({ width: WORK_SIZE, height: WORK_SIZE, fit: "inside", withoutEnlargement: true })

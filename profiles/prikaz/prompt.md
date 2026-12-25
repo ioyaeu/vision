@@ -12,25 +12,65 @@ WHAT IS NOT PART OF THE TEXT:
 - Do NOT include the printed page number, running headers or footers, printer's marks, stamps or handwritten annotations.
 
 SEGMENTS:
-- An order usually begins with a heading such as "Приказ № 7", often followed by a date and a place, then its text, and sometimes ends with a signature.
+- An order usually begins with a heading such as "Приказ № 7", sometimes followed by a title, then its text, and sometimes ends with a signature.
+- In this collection the DATE and the PLACE of an order are most often printed at the END of its text, each on its own line (for example "4 октября 1928 г." and then "Нью Йорк."); sometimes they are printed under the heading instead.
 - Create one segment for each order that begins on this page.
-- If the page begins in the MIDDLE of an order (its heading is on an earlier page), the text before the first heading of the page is the first segment, with "continues_previous": true and "number", "title", "date", "place" set to null.
+- If the page begins in the MIDDLE of an order (its heading is on an earlier page), the text before the first heading of the page is the first segment, with "continues_previous": true and "number" and "title" set to null. Such a segment very often contains the END of the order: its last lines, its date and its place.
 - A text that belongs to no order (title page, foreword, table) is a segment of its own, with "number": null and "continues_previous": false.
 - A page with no text at all returns an empty list: [].
 
+WHERE AN ORDER STOPS ON THE PAGE - on one page, the text of an order can be:
+- a WHOLE order: it begins and ends on this page ("continues_previous": false, "continues_next": false);
+- a BEGINNING only: it begins on this page and goes on to the next page ("continues_previous": false, "continues_next": true);
+- a MIDDLE: it began on an earlier page and still goes on to the next page ("continues_previous": true, "continues_next": true);
+- an END: it began on an earlier page and ends on this page ("continues_previous": true, "continues_next": false).
+A page can hold the end of one order, then whole orders, then the beginning of another.
+
 FIELDS OF A SEGMENT:
-- "number": the number of the order as printed (for example "№ 7"), in modern spelling; null when the segment has no heading of its own.
-- "title": the title or subject printed under the heading, if any; otherwise null.
-- "date": the date of the order as printed, not reformatted; otherwise null.
-- "place": the place printed with the date, as printed; otherwise null.
-- "text": the text of the segment ON THIS PAGE ONLY, in modern Russian orthography, WITHOUT the heading, date, place and signature already given in the other fields. Never empty.
+- "number": the number of the order as printed (for example "№ 7"), in modern spelling; null when the segment has no heading of its own (always null when "continues_previous" is true).
+- "title": the title or subject printed under the heading, if any; otherwise null (always null when "continues_previous" is true).
+- "date": the date of the order. It belongs to the segment in which its line is printed ON THIS PAGE, including a segment with "continues_previous": true. Write it as DD/MM/YYYY when the day, the month and the year are all readable ("4 октября 1928 г." becomes "04/10/1928"); otherwise write it as printed. null when the date line is not in this segment on this page.
+- "place": the place printed with the date, in the same segment as the date. Write it in its usual French form when there is one ("Нью Йорк" becomes "New York", "Константинополь" becomes "Constantinople", "Белград" becomes "Belgrade"); otherwise transliterate it into Latin letters. null when the place line is not in this segment on this page.
+- "date" and "place" are filled ONLY on a segment whose order ENDS on this page ("continues_next": false). An order that begins on this page and whose end is on a later page has "date": null and "place": null, unless they are printed under its heading.
+- "text": the text of the segment ON THIS PAGE ONLY, in modern Russian orthography, WITHOUT the heading, the title and the signature already given in the other fields. The lines of the date and of the place are part of the printed text: they remain in "text", as printed, in addition to being copied into "date" and "place". Never empty.
+- "text_old": the SAME text as "text", rewritten word for word in the PRE-REFORM (pre-revolutionary) Russian orthography in which the collection is printed. Write "text" first, then rewrite it. Same words, in the same order, with the same punctuation, capital letters, figures, abbreviations and paragraph breaks: only the spelling changes, following the RULES OF THE PRE-REFORM ORTHOGRAPHY below. A word cut by a hyphen at the end of the page stays cut at the same place in both texts. The date and place lines are in "text_old" too. You may look at the image for a spelling that is visible on the page, but "text_old" must remain the faithful rewriting of "text": never add, drop or move a word. Never empty, never null.
 - "continues_previous": true ONLY for the FIRST segment of the page, and only when the page begins in the middle of an order started on an earlier page. false for every other segment, and false for a first segment that has its own heading.
+- "continues_next": true ONLY for the LAST segment of the page, and only when the text of that order is not finished on this page. A segment whose text ends with its date and place lines, or with a signature, is finished: false. A segment that stops at the bottom of the page in the middle of a sentence, or on a word cut by a hyphen, continues: true. false for every segment that is not the last one of the page.
 - "signature": the signature that closes the order on this page (function and name, as printed, in modern spelling); null if the order is not signed on this page.
+
+RULES OF THE PRE-REFORM ORTHOGRAPHY (for "text_old" only; "text" stays in modern orthography):
+
+1. Final ъ. Every word that ends in a hard consonant takes a final ъ: домъ, отрядъ, товарищъ, врачъ, ножъ, изъ, безъ, отъ, въ, къ, съ, надъ, подъ, объ, былъ, шёлъ. A word ending in a vowel, in й or in ь takes no ъ. In a hyphenated word, each part ending in a hard consonant takes it (изъ-за, контръ-адмиралъ).
+
+2. і instead of и before a vowel and before й: Россія, исторія, собраніе, отдѣленіе, русскій, синій, пріѣздъ, іюнь, іюль, Марія. Keep и when it ends the first part of a compound word (пятиугольникъ, ниоткуда). Write міръ for "world, universe, community" and миръ for "peace".
+
+3. ѣ (yat) where etymology requires it; elsewhere keep е.
+   a) Roots (and all words derived from them): бѣгъ, бѣда, бѣдный, бѣлый, вѣдать, вѣжливый, вѣкъ, вѣнокъ, вѣра, вѣрный, вѣсъ, вѣсть, вѣтеръ, вѣтвь, вѣчный, вѣшать, гнѣвъ, гнѣздо, грѣхъ, дѣва, дѣдъ, дѣлать, дѣло, дѣлить, дѣти, дѣйствіе, ѣда, ѣсть ("to eat"; but есть "is"), ѣхать, ѣздить, желѣзо, завѣтъ, звѣзда, звѣрь, здѣсь, зрѣніе, зрѣлый, калѣка, клѣтка, колѣно, крѣпкій, лѣвый, лѣзть, лѣкарь, лѣнь, лѣсъ, лѣто, мѣдь, мѣлъ, мѣна, мѣра, мѣсто, мѣсяцъ, мѣшать, мѣшокъ, нѣжный, нѣмой, нѣмецъ, обѣдъ, обѣтъ, орѣхъ, отвѣтъ, пѣна, пѣсня, пѣть, пѣшій, плѣнъ, побѣда, полѣно, привѣтъ, прѣсный, рѣдкій, рѣзать, рѣка, рѣчь, рѣшать, свѣжій, свѣтъ, сѣверъ, сѣмя, сѣно, сѣрый, сѣсть, сѣть, сѣять, слѣдъ, слѣпой, смѣлый, смѣна, смѣхъ, снѣгъ, совѣтъ, спѣхъ, стѣна, стрѣла, тѣло, тѣнь, тѣсный, успѣхъ, хлѣбъ, цвѣтъ, цѣль, цѣлый, цѣна, цѣпь, человѣкъ.
+   b) Words: гдѣ, вездѣ, здѣсь, нигдѣ, внѣ, возлѣ, подлѣ, кромѣ, послѣ, развѣ, нынѣ, вполнѣ, вмѣстѣ, двѣ, обѣ, двѣнадцать, двѣсти, нѣтъ, нѣкто, нѣчто, нѣкоторый, нѣсколько, нѣкогда ("once"; the negative не- and ни- keep е and и).
+   c) Endings: dative and prepositional singular of nouns in -ѣ (въ отрядѣ, о службѣ, къ рѣкѣ, въ лагерѣ; but -іи stays: въ Россіи); мнѣ, тебѣ, себѣ; тѣ, всѣ, тѣхъ, всѣхъ, тѣмъ, всѣмъ, тѣми, всѣми; кѣмъ, чѣмъ, никѣмъ, ничѣмъ; comparatives and superlatives in -ѣе, -ѣй, -ѣйшій (скорѣе, сильнѣйшій); verbs in -ѣть and their forms (имѣть, имѣю, имѣлъ, видѣть, велѣть, смотрѣть, хотѣть, умѣть, успѣть; but тереть, умереть, переть keep е).
+   d) Names: Алексѣй, Сергѣй, Матвѣй, Елисѣй, Вѣна, Днѣпръ, Днѣстръ, Нѣманъ; апрѣль.
+   Never write ѣ where the modern е is pronounced ё or alternates with ё, except in: звѣзды, гнѣзда, сѣдла, цвѣлъ, обрѣлъ, пріобрѣлъ.
+
+4. Adjectives, participles, ordinal numbers and pronouns declined like adjectives:
+   - genitive (and animate accusative) singular masculine and neuter: unstressed -ого becomes -аго and unstressed -его becomes -яго (добраго, новаго, перваго, русскаго, старшаго, бывшаго, синяго, лѣтняго). A STRESSED ending stays -ого (молодого, большого, другого, такого, какого). The pronouns его, моего, твоего, своего, нашего, вашего, того, этого, одного, самого, всего, чьего do not change.
+   - nominative and accusative plural: -ые becomes -ыя and -ие becomes -ія when the adjective qualifies FEMININE or NEUTER nouns (новыя правила, русскія пѣсни, старшія сёстры); with masculine nouns write -ые, -іе (новые отряды, русскіе скауты).
+
+5. Pronouns: the genitive of она is ея (у нея, отъ нея, ея отрядъ); its accusative stays её. "They" for feminine nouns is онѣ. The feminine plural of одинъ is однѣ, однѣхъ, однѣмъ, однѣми.
+
+6. Prefixes ending in з/с:
+   - без-, чрез-, через- are ALWAYS written with з: безполезный, безсильный, безконечный, безпорядокъ, черезчуръ.
+   - из-, воз-, вз-, раз-, роз-, низ- keep з before a following с (разсказъ, возстаніе, изслѣдованіе, разстояніе, возстановить) and before voiced consonants; they are written with с only before к, п, т, х, ф, ц, ч, ш, щ (исключеніе, воспитаніе, расписаніе, восходъ).
+
+7. ѳ instead of ф in words of Greek origin that had the letter theta: Ѳёдоръ, Ѳеодоръ, Ѳома, Аѳанасій, Тимоѳей, Марѳа, Меѳодій, Аѳины, Виѳлеемъ, ариѳметика, каѳедра, каѳолическій, миѳъ, орѳографія, риѳма, эѳиръ. All other words keep ф (фактъ, форма, флагъ, Филиппъ).
+
+8. ѵ instead of и only in мѵро and its derivatives (мѵропомазаніе) and in сѵнодъ. When in doubt, keep и.
+
+9. Everything else is spelled as in the modern text. Keep ё and е exactly as given.
 
 {{#previous}}
 CONTEXT - DATA READ ON THE PREVIOUS PAGE:
 {{previous}}
-Use it only to recognise whether this page continues the last order of the previous page, and to keep names consistent. Do NOT copy any of it into your answer: output only what is visible on the CURRENT image.
+Use it only to recognise whether this page continues the last order of the previous page (its last segment says so with "continues_next": true), and to keep names consistent. Do NOT copy any of it into your answer: output only what is visible on the CURRENT image.
 {{/previous}}
 {{#previous_tail}}
 END OF THE PREVIOUS PAGE (context only):
@@ -38,8 +78,9 @@ END OF THE PREVIOUS PAGE (context only):
 This is how the text of the previous page ends. Use it ONLY to understand how the current page begins: a sentence or a word may have been cut at the page break and continue at the top of this page. If it does, the first segment has "continues_previous": true. Do NOT copy this reminder into your answer: transcribe only what is visible on the current image, starting at its first word, even if that word completes one from the reminder.
 {{/previous_tail}}
 
-OUTPUT: a JSON array of segments and nothing else. Example of the expected shape (invented content):
+OUTPUT: a JSON array of segments and nothing else. Example of the expected shape (invented content): a page that holds the end of one order, a whole order, then the beginning of another.
 [
-  { "number": null, "title": null, "date": null, "place": null, "text": "…и собраться к девяти часам утра.", "continues_previous": true, "signature": "Начальник отряда Н. Петров" },
-  { "number": "№ 12", "title": null, "date": "5 июня 1925 г.", "place": "Лагерь", "text": "Объявляю благодарность всем участникам похода.", "continues_previous": false, "signature": null }
+  { "number": null, "title": null, "date": "05/06/1925", "place": "Belgrade", "text": "…и собраться к девяти часам утра.\n5 июня 1925 г.\nБелград.", "text_old": "…и собраться къ девяти часамъ утра.\n5 іюня 1925 г.\nБѣлградъ.", "continues_previous": true, "continues_next": false, "signature": "Начальник отряда Н. Петров" },
+  { "number": "№ 12", "title": null, "date": "12/06/1925", "place": "Belgrade", "text": "Объявляю благодарность всем участникам похода.\n12 июня 1925 г.\nБелград.", "text_old": "Объявляю благодарность всѣмъ участникамъ похода.\n12 іюня 1925 г.\nБѣлградъ.", "continues_previous": false, "continues_next": false, "signature": null },
+  { "number": "№ 13", "title": "О летнем лагере", "date": null, "place": null, "text": "Летний лагерь открывается в июле. Всем руководителям надлежит представить списки и под-", "text_old": "Лѣтній лагерь открывается въ іюлѣ. Всѣмъ руководителямъ надлежитъ представить списки и под-", "continues_previous": false, "continues_next": true, "signature": null }
 ]

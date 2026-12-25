@@ -98,6 +98,8 @@ export const api = {
   documents: (params) => get("documents", params),
   createDocument: (body) => post("documents", body),
   addPages: (id, pages) => post(`documents/${id}/pages`, { pages }),
+  /** Document créé par une tentative de soumission (jeton envoyé à la création) ; 404 s'il n'y en a pas. */
+  submission: (token) => get(`submissions/${segment(token)}`),
   // Blocs assemblés d'un document et transformations d'un bloc.
   blocks: (id, signal) => get(`documents/${id}/blocks`, undefined, signal),
   startTransform: (id, blockId, transformId) => post(`documents/${id}/blocks/${segment(blockId)}/transforms/${segment(transformId)}`),
@@ -116,7 +118,17 @@ export const api = {
   saveKey: (id, key) => put(`settings/providers/${segment(id)}/key`, { key }),
   deleteKey: (id) => remove(`settings/providers/${segment(id)}/key`),
   testProvider: (id) => post(`settings/providers/${segment(id)}/test`),
-  models: (id, refresh = false) => get(`providers/${segment(id)}/models`, refresh ? { refresh: 1 } : undefined),
+  /**
+   * Modèles d'un fournisseur. La lecture ne rend que la liste gardée par le service et n'appelle jamais
+   * le fournisseur ; sans liste gardée, ou sur demande (`refresh`), une écriture la fait rafraîchir.
+   */
+  async models(id, refresh = false) {
+    if (!refresh) {
+      const known = await get(`providers/${segment(id)}/models`);
+      if (known?.fetchedAt) return known;
+    }
+    return post(`providers/${segment(id)}/models`);
+  },
   presets: () => get("presets").then((result) => result.presets ?? []),
   createPreset: (preset) => post("presets", preset),
   updatePreset: (id, preset) => put(`presets/${segment(id)}`, preset),

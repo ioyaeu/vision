@@ -1,6 +1,6 @@
 // Blocs assemblés d'un document : texte lu à gauche, transformations à côté, incertains d'abord.
 import { badge, clear, h } from "../dom.js";
-import { blockPages, countUncertain, hasRunning, labelOf, sortBlocks, transformView } from "../lib/blocks.js";
+import { blockPages, countUncertain, hasRunning, labelOf, sortBlocks, targetView, transformView } from "../lib/blocks.js";
 import { formatDateTime } from "../lib/format.js";
 import { errorMessage } from "../lib/messages.js";
 
@@ -15,6 +15,8 @@ export function mount(root, ctx, route) {
   let destroyed = false;
   let generation = 0;
   let lastSnapshot = "";
+  /** Fournisseurs distants pour lesquels la transmission du texte a été demandée explicitement sur cet écran. */
+  const consents = new Set();
 
   ctx.setTitle(t("blocks.title"));
 
@@ -67,7 +69,6 @@ export function mount(root, ctx, route) {
 
     const focused = document.activeElement?.dataset?.key;
     heading.textContent = view.name;
-    ctx.setTitle(`${t("blocks.title")} · ${view.name}`);
     const blocks = sortBlocks(view.blocks);
     const uncertain = countUncertain(blocks);
     summary.textContent = [
@@ -101,6 +102,8 @@ export function mount(root, ctx, route) {
     const reasons = isUncertain
       ? h("ul", { class: "notice block__reasons" }, block.uncertain.map((uncertainty) => h("li", {},
         t.has(`blocks.reason.${uncertainty.reason}`) ? t(`blocks.reason.${uncertainty.reason}`) : uncertainty.reason, " ",
+        // Motif qui oppose deux pages : la première est nommée aussi.
+        uncertainty.previous ? [h("a", { class: "link", href: `#/travaux/${uncertainty.previous.jobId}`, text: uncertainty.previous.name, dir: "auto", dataset: { key: `why-${block.id}-${uncertainty.reason}-${uncertainty.previous.jobId}-before` } }), " → "] : null,
         h("a", { class: "link", href: `#/travaux/${uncertainty.jobId}`, text: uncertainty.name, dir: "auto", dataset: { key: `why-${block.id}-${uncertainty.reason}-${uncertainty.jobId}` } }))))
       : null;
 
@@ -119,9 +122,29 @@ export function mount(root, ctx, route) {
       h("section", { class: "block__column" },
         h("h3", { class: "block__heading", text: t("blocks.read") }),
         block.text === "" ? h("p", { class: "block__hint", text: t("blocks.noText") }) : read),
+      (view.extraTextFields ?? []).map((extra) => renderExtraText(block, extra)),
       view.transforms.map((declared) => renderTransform(block, title, declared)));
 
     return h("section", { class: `card block${isUncertain ? " block--uncertain" : ""}`, "aria-label": title }, header, reasons, columns);
+  }
+
+  /** Texte supplémentaire du bloc (réécriture produite à la lecture des pages) : toujours dit reconstruit. */
+  function renderExtraText(block, extra) {
+    const found = block.extraTexts?.[extra.field];
+    const column = h("section", { class: "block__column block__column--transform" },
+      h("div", { class: "block__head" }, h("h3", { class: "block__heading", text: labelOf({ id: extra.field, label: extra.label }, locale) })),
+      h("p", { class: "block__hint", text: t("blocks.extra.reconstructed") }));
+    if (!found || found.text === "") {
+      column.append(h("p", { class: "block__hint", text: t("blocks.extra.none") }));
+      return column;
+    }
+    if (!found.complete) {
+      column.append(h("p", { class: "notice block__note block__note--warning" }, t("blocks.extra.incomplete"), " ",
+        found.missing.map((page, index) => [index > 0 ? ", " : null,
+          h("a", { class: "link", href: `#/travaux/${page.jobId}`, text: page.name, dir: "auto", dataset: { key: `extra-${block.id}-${extra.field}-${page.jobId}` } })])));
+    }
+    column.append(h("p", { class: "block__text block__text--reconstructed", dir: "auto", text: found.text }));
+    return column;
   }
 
   function renderTransform(block, title, declared) {
@@ -146,20 +169,34 @@ export function mount(root, ctx, route) {
       if (shown.uncertain) column.append(h("p", { class: "notice block__note block__note--warning", text: t("blocks.resultUncertain") }));
       column.append(h("p", { class: `block__text block__text--reconstructed${shown.stale ? " is-stale" : ""}`, dir: "auto", text: shown.text }));
     }
+    if (declared.retired) {
+      // Le profil ne déclare plus cette transformation : son résultat reste lisible, rien ne se relance.
+      column.append(h("p", { class: "notice block__note", text: t("blocks.retired") }));
+      return column;
+    }
+    // Où part le texte : la cible résolue par le service, dite avant tout lancement.
+    const target = targetView(view, declared.id, consents);
+    column.append(h("p", { class: `block__target${target.remote ? " block__target--remote" : ""}`, dir: "auto", dataset: { key: `target-${block.id}-${declared.id}` } },
+      !target.known ? t("blocks.target.none")
+        : t(target.remote ? "blocks.target.remote" : "blocks.target.local", { provider: target.provider, model: target.model })));
     if (block.text !== "") {
+      // Premier lancement vers un fournisseur distant sur cet écran : le bouton le nomme, le clic vaut demande explicite.
+      const transmits = shown.action !== "cancel" && target.needsConsent;
       column.append(h("div", { class: "block__actions" }, h("button", {
         type: "button", class: `btn btn--small${shown.action === "run" ? " btn--primary" : ""}`,
-        text: t(`blocks.action.${shown.action}`),
-        "aria-label": t(`blocks.action.${shown.action}.label`, { transform: label, block: title }),
+        text: transmits ? t("blocks.action.transmit", { provider: target.provider }) : t(`blocks.action.${shown.action}`),
+        "aria-label": transmits ? t("blocks.action.transmit.label", { provider: target.provider, transform: label, block: title })
+          : t(`blocks.action.${shown.action}.label`, { transform: label, block: title }),
         dataset: { key: `act-${block.id}-${declared.id}` },
-        onclick: (event) => act(event.currentTarget, shown.action, block.id, declared.id),
+        onclick: (event) => act(event.currentTarget, shown.action, block.id, declared.id, transmits ? target.provider : null),
       })));
     }
     return column;
   }
 
-  async function act(button, action, blockId, transformId) {
+  async function act(button, action, blockId, transformId, consentFor = null) {
     button.disabled = true;
+    if (consentFor !== null) consents.add(consentFor);
     try {
       if (action === "cancel") await api.cancelTransform(documentId, blockId, transformId);
       else await api.startTransform(documentId, blockId, transformId);

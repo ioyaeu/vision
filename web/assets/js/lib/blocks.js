@@ -65,3 +65,18 @@ export function labelOf(transform, locale) {
   }
   return String(transform?.id ?? "");
 }
+
+/**
+ * Où part le texte d'un bloc pour une transformation, d'après la cible résolue par le service
+ * (`view.transformTargets`). `needsConsent` : la cible est distante et la transmission à ce fournisseur
+ * n'a pas encore été demandée explicitement sur cet écran (`consents`).
+ */
+export function targetView(view, transformId, consents) {
+  const target = view?.transformTargets?.[transformId];
+  if (!target || typeof target.provider !== "string") return { known: false, provider: "", model: "", remote: false, needsConsent: false };
+  const remote = target.local !== true;
+  return {
+    known: true, provider: target.provider, model: typeof target.model === "string" ? target.model : "", remote,
+    needsConsent: remote && !consents?.has?.(target.provider),
+  };
+}

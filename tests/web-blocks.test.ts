@@ -9,8 +9,8 @@ const FLAG = { reason: "missing_page", pageIndex: 1, jobId: 12, name: "page-2.pn
 
 describe("liste des blocs", () => {
   test("incertains d'abord, chaque groupe dans l'ordre du document", () => {
-    const sorted = sortBlocks([block("p1-s1"), block("p1-s2", [FLAG]), block("p2-s2"), block("p3-s1", [FLAG])]);
-    assert.deepEqual(sorted.map((item: { id: string }) => item.id), ["p1-s2", "p3-s1", "p1-s1", "p2-s2"]);
+    const sorted = sortBlocks([block("j1-s1"), block("j1-s2", [FLAG]), block("j2-s2"), block("j3-s1", [FLAG])]);
+    assert.deepEqual(sorted.map((item: { id: string }) => item.id), ["j1-s2", "j3-s1", "j1-s1", "j2-s2"]);
     assert.equal(countUncertain(sorted), 2);
     assert.deepEqual(sortBlocks(undefined), []);
   });

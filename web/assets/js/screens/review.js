@@ -1,6 +1,6 @@
 // Relecture d'une page : image à gauche, formulaire tiré du profil à droite.
 import { confirmDeletion } from "../confirm-delete.js";
-import { badge, clear, h, isEditable, trashButton } from "../dom.js";
+import { badge, clear, h, isApplePlatform, isEditable, rerunButton as createRerunButton, trashButton } from "../dom.js";
 import { attemptModel, attemptTarget, attemptsSignature, comparisonRows, displayValue, hasActiveAttempt, STATUS_MARKS, tally } from "../lib/attempts.js";
 import { pageCounts } from "../lib/deletion.js";
 import { samePreparation } from "../lib/crop.js";
@@ -49,6 +49,9 @@ export function mount(root, ctx, route) {
   let displayed = null;
   let comparing = false;
   let busy = false;
+  let loadedOnce = false;
+  /** Fournisseurs distants pour lesquels la transmission a été demandée explicitement sur cet écran. */
+  const consents = new Set();
   /** Champs dont le texte JSON est illisible : l'enregistrement attend leur correction. */
   const unreadable = new Set();
 
@@ -58,9 +61,7 @@ export function mount(root, ctx, route) {
   const subtitle = h("p", { class: "review__meta" });
   const previous = h("button", { type: "button", class: "btn", disabled: true, text: t("review.previous"), title: t("review.previous.hint"), onclick: () => go(-1) });
   const next = h("button", { type: "button", class: "btn", disabled: true, text: t("review.next"), title: t("review.next.hint"), onclick: () => go(1) });
-  const rerunButton = h("button", {
-    type: "button", class: "btn", text: t("review.rerun"), title: t("review.rerun.hint"), disabled: true, onclick: () => rerunPage(),
-  });
+  const rerunButton = createRerunButton({ label: t("review.rerun"), title: t("review.rerun.hint"), disabled: true, onclick: () => rerunPage() });
   const removeButton = trashButton({ title: t("review.delete.hint"), ariaLabel: t("review.delete"), onclick: () => removePage() });
   removeButton.classList.add("review__delete");
   removeButton.disabled = true;
@@ -81,7 +82,9 @@ export function mount(root, ctx, route) {
     attemptsNotice, attemptsList, h("div", { class: "attempts__foot" }, compareToggle));
   const formView = h("div", { class: "review__view" }, h("p", { class: "review__loading", text: t("common.loading") }));
   const compareView = h("div", { class: "review__view review__compare", hidden: true });
-  const pane = h("section", { class: "review__form", "aria-label": t("review.form") }, attemptsBox, formView, compareView);
+  // Service injoignable pendant un rafraîchissement : un bandeau discret, le formulaire et la saisie restent.
+  const connection = h("p", { class: "notice notice--warning review__connection", role: "status", hidden: true, dataset: { key: "connection" } });
+  const pane = h("section", { class: "review__form", "aria-label": t("review.form") }, connection, attemptsBox, formView, compareView);
   root.append(h("div", { class: "review" }, bar, h("div", { class: "review__panes" }, viewerSlot, pane)));
 
   function go(delta) {
@@ -129,7 +132,7 @@ export function mount(root, ctx, route) {
     busy = true;
     try {
       const retained = job.attempts?.find((attempt) => attempt.retained) ?? job;
-      const target = await openRerunDialog(ctx, { title: t("rerun.title.page"), names: [job.pageName], intro: t("rerun.intro.page"), target: attemptTarget(retained) });
+      const target = await openRerunDialog(ctx, { title: t("rerun.title.page"), names: [job.pageName], intro: t("rerun.intro.page"), target: attemptTarget(retained), consents });
       if (destroyed || !target) return;
       await api.rerunJob(id, target);
       if (destroyed) return;
@@ -208,7 +211,12 @@ export function mount(root, ctx, route) {
       if (!shown && (attempt.state === "done" || attempt.state === "error" || attempt.state === "cancelled")) actions.append(button("show", () => showAttempt(attempt.id)));
       if (attempt.state === "done" && !attempt.retained) actions.append(button("retain", () => retainAttempt(attempt)));
       if (attempt.state === "pending" || attempt.state === "running") actions.append(button("cancel", () => attemptAction(() => api.cancelAttempt(id, attempt.id))));
-      if (attempt.state === "error" || attempt.state === "cancelled") actions.append(button("retry", () => attemptAction(() => api.retryAttempt(id, attempt.id))));
+      if (attempt.state === "error" || attempt.state === "cancelled") {
+        actions.append(createRerunButton({
+          title: t("attempts.retry.title"), ariaLabel: t("attempts.retry.label", { target: label }), key: `retry-${attempt.id}`,
+          onclick: () => attemptAction(() => api.retryAttempt(id, attempt.id)),
+        }));
+      }
       // Le dernier essai d'une page ne se supprime pas : on supprime alors la page.
       if (attempts.length > 1) {
         actions.append(trashButton({
@@ -415,26 +423,34 @@ export function mount(root, ctx, route) {
   function onVisibility() {
     // Onglet masqué ou fermé : la préparation en attente est enregistrée sans délai.
     if (document.visibilityState === "hidden") flushPreparation();
-    if (document.visibilityState === "visible" && hasActiveAttempt(job)) load(false);
+    if (document.visibilityState === "visible" && (hasActiveAttempt(job) || !connection.hidden)) load(false);
   }
   document.addEventListener("visibilitychange", onVisibility);
 
   const signatureOf = (loaded) => `${attemptsSignature(loaded)}:${loaded.state}:${loaded.reviews?.length ?? 0}`;
 
-  /** `force` : le formulaire est redessiné même si une saisie est en cours (elle vient d'être abandonnée). */
-  async function load(first = true, force = false) {
+  /**
+   * `force` : le formulaire est redessiné même si une saisie est en cours (elle vient d'être abandonnée).
+   * Un échec ne touche jamais au formulaire ni à la saisie : il s'annonce dans un bandeau, et la lecture
+   * est réessayée tant que le service ne répond pas.
+   */
+  async function load(_first = true, force = false) {
     clearTimeout(timer);
+    // Premier chargement abouti : visionneuse et pages voisines ne sont créées qu'une fois.
+    const first = !loadedOnce;
     try {
       const [loaded, profiles] = await Promise.all([api.job(id), ctx.profiles()]);
       if (destroyed) return;
+      loadedOnce = true;
+      connection.hidden = true;
       // Essai à montrer : celui choisi par « Voir » s'il existe encore, sinon l'essai retenu.
       if (viewing !== null && !loaded.attempts?.some((attempt) => attempt.id === viewing && !attempt.retained)) viewing = null;
       const seen = viewing === null ? null : await api.attempt(id, viewing).catch(() => null);
       if (destroyed) return;
       if (viewing !== null && !seen) viewing = null;
       const wanted = seen
-        ? { attemptId: seen.id, state: seen.state, retained: false, extraction: seen.extraction, errors: seen.errors }
-        : { attemptId: loaded.retainedAttemptId ?? loaded.id, state: loaded.state, retained: true, extraction: loaded.extraction, errors: loaded.errors };
+        ? { attemptId: seen.id, state: seen.state, retained: false, extraction: seen.extraction, errors: seen.errors, reviewMatch: seen.reviewMatch }
+        : { attemptId: loaded.retainedAttemptId ?? loaded.id, state: loaded.state, retained: true, extraction: loaded.extraction, errors: loaded.errors, reviewMatch: loaded.reviewMatch };
       const fresh = signatureOf(loaded);
       const changed = fresh !== signature;
       signature = fresh;
@@ -479,16 +495,23 @@ export function mount(root, ctx, route) {
       }
     } catch (error) {
       if (destroyed) return;
-      clear(pane).append(h("p", { class: "notice notice--error", role: "alert", text: errorMessage(t, error) }),
-        h("a", { class: "btn", href: "#/travaux", text: t("review.back") }));
-      title.focus();
+      // Coupure ou erreur passagère : nouvel essai. Page introuvable : elle a été supprimée, inutile d'insister.
+      const gone = error?.status === 404;
+      connection.textContent = gone ? errorMessage(t, error) : t("review.unreachable", { reason: errorMessage(t, error) });
+      connection.hidden = false;
+      if (!loadedOnce) {
+        // Rien n'a encore été affiché : l'attente se dit à la place du formulaire, avec le retour à la file.
+        clear(formView).append(h("p", { class: "review__loading", text: t(gone ? "error.not_found" : "common.loading") }),
+          h("a", { class: "btn", href: "#/travaux", text: t("review.back") }));
+      }
+      if (!gone) timer = setTimeout(() => load(false), REFRESH_MS);
     }
   }
 
   function renderHeader() {
     const name = job.documentName || t("queue.document", { id: job.documentId });
     title.textContent = name;
-    ctx.setTitle(`${job.pageName} · ${name}`);
+    // Le titre de l'onglet ne porte ni nom de document ni nom de page : il reste dans l'historique du navigateur.
     clear(subtitle);
     const pages = siblings.slice().sort((a, b) => a.pageIndex - b.pageIndex || a.id - b.id);
     const position = pages.findIndex((item) => item.id === id);
@@ -554,18 +577,30 @@ export function mount(root, ctx, route) {
     form = buildForm(profile.schema, profile.labels ?? {}, locale);
     const reviews = Array.isArray(job.reviews) ? job.reviews : [];
     const last = reviews.at(-1);
-    state = new FormState(form, extraction.data, last ? last.data : extraction.data);
+    // Page déjà relue : le service apparie les fiches de la relecture à celles de la proposition, par identité.
+    state = new FormState(form, extraction.data, last ? last.data : extraction.data, last ? source.reviewMatch?.pairs ?? null : null);
 
     /** Références des champs affichés : fiche → nom → { control, decorate, setError }. */
     const refs = new Map();
     const alert = h("div", { class: "notice notice--error", role: "alert", tabindex: "-1", hidden: true });
     const records = h("div", { class: "records" });
     const summary = h("p", { class: "savebar__summary", "aria-live": "polite" });
-    // Enregistrer reste sur la page ; « et continuer » passe à la page suivante à relire.
-    const saveButton = h("button", { type: "button", class: "btn btn--primary", dataset: { key: "save" }, onclick: () => save(false) },
-      h("span", { text: t("review.save") }), h("kbd", { class: "kbd", text: t("review.save.shortcut") }));
-    const continueButton = h("button", { type: "button", class: "btn", dataset: { key: "save-continue" }, onclick: () => save(true) },
-      h("span", { text: t("review.save.continue") }), h("kbd", { class: "kbd", text: t("review.save.continue.shortcut") }));
+    // Enregistrer reste sur la page ; « et continuer » passe à la page suivante à relire. Le raccourci
+    // n'est pas écrit dans le bouton : il est dans l'infobulle (celui de la plateforme) et annoncé aux
+    // lecteurs d'écran par la description du bouton, pas par son nom.
+    const platform = isApplePlatform() ? "mac" : "other";
+    const shortcutButton = (key, label, shortcut, keys, primary, onclick) => {
+      const hint = h("span", { class: "visually-hidden", id: `shortcut-${key}`, text: t("review.shortcut", { shortcut }) });
+      const button = h("button", {
+        type: "button", class: `btn${primary ? " btn--primary" : ""}`, text: label, title: t("review.save.hint", { label, shortcut }),
+        "aria-keyshortcuts": keys, "aria-describedby": hint.id, dataset: { key }, onclick,
+      });
+      return { button, hint };
+    };
+    const saveControl = shortcutButton("save", t("review.save"), t(`review.save.shortcut.${platform}`), "Control+Enter Meta+Enter Control+S Meta+S", true, () => save(false));
+    const continueControl = shortcutButton("save-continue", t("review.save.continue"), t(`review.save.continue.shortcut.${platform}`), "Shift+Control+Enter Shift+Meta+Enter", false, () => save(true));
+    const saveButton = saveControl.button;
+    const continueButton = continueControl.button;
     const saveStatus = h("p", { class: "savebar__status", role: "status", "aria-live": "polite" });
 
     // Aide du champ en cours de saisie : dans une zone fixe au bas du volet, elle ne recouvre aucun champ.
@@ -818,15 +853,17 @@ export function mount(root, ctx, route) {
       saveStatus.textContent = "";
       for (const fields of refs.values()) for (const ref of fields.values()) ref.setError(null);
       const sent = state;
+      // Instantané pris à l'envoi : c'est lui, et lui seul, qui sera marqué enregistré.
+      const data = sent.toData();
       try {
         if (!source.retained) {
           await api.retain(id, source.attemptId);
           source = { ...source, retained: true };
           viewing = null;
         }
-        const updated = await api.review(id, sent.toData());
-        // Ce qui vient d'être enregistré devient le point de départ : plus rien à perdre en quittant la page.
-        sent.markSaved();
+        const updated = await api.review(id, data);
+        // Ce qui vient d'être enregistré devient le point de départ ; une frappe faite pendant l'envoi reste à enregistrer.
+        sent.markSaved(data);
         if (destroyed) return;
         if (!thenContinue) {
           // On reste sur la page, focus et saisie inchangés ; la confirmation est annoncée sans déranger.
@@ -876,7 +913,7 @@ export function mount(root, ctx, route) {
     clear(formView).append(
       h("div", { class: "review__scroll" }, info, alert, records, details),
       h("div", { class: "review__foot" }, helpbar, h("div", { class: "savebar" }, h("div", { class: "savebar__text" }, summary, saveStatus),
-        h("div", { class: "savebar__actions" }, continueButton, saveButton))));
+        h("div", { class: "savebar__actions" }, continueButton, continueControl.hint, saveButton, saveControl.hint))));
     if (focusFirst) {
       const firstRecord = state.records[0];
       const target = firstRecord ? refs.get(firstRecord.id)?.values().next().value?.control : null;

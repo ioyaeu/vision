@@ -8,20 +8,30 @@ export class FormState {
   #form;
   #nextId = 1;
   #initial;
+  #checkboxes;
 
   /**
    * @param form      description rendue par buildForm
    * @param proposal  données proposées par le modèle
    * @param current   données de départ (dernière relecture) ; à défaut, la proposition
+   * @param pairs     appariement des fiches de départ aux fiches proposées, rendu par le service :
+   *                  [rang dans `current`, rang dans `proposal`] ; à défaut, les fiches se suivent par rang
    */
-  constructor(form, proposal, current = proposal) {
+  constructor(form, proposal, current = proposal, pairs = null) {
     this.#form = form;
+    this.#checkboxes = new Set(form.fields.filter((field) => field.kind === "checkbox").map((field) => field.name));
     this.multiple = form.multiple;
     const proposed = this.#list(proposal);
     const start = this.#list(current);
-    this.records = start.map((values, index) => this.#record(proposed[index] ?? null, values));
-    // Fiches proposées que la relecture de départ ne contient plus.
-    this.removed = proposed.slice(start.length).map((origin) => this.#record(origin, origin));
+    const usable = Array.isArray(pairs)
+      ? pairs.filter((pair) => Array.isArray(pair) && Number.isInteger(pair[0]) && Number.isInteger(pair[1]) && pair[0] >= 0 && pair[0] < start.length && pair[1] >= 0 && pair[1] < proposed.length)
+      : start.slice(0, proposed.length).map((_values, index) => [index, index]);
+    const originOf = new Map(usable.map(([reviewed, origin]) => [reviewed, origin]));
+    // Une fiche de départ sans paire a été ajoutée : elle n'a pas d'origine, rien à rétablir.
+    this.records = start.map((values, index) => this.#record(originOf.has(index) ? proposed[originOf.get(index)] : null, values, originOf.get(index) ?? null));
+    // Fiches proposées que la relecture de départ ne contient plus : chacune figure seule parmi les fiches retirées.
+    const kept = new Set(originOf.values());
+    this.removed = proposed.flatMap((origin, rank) => (kept.has(rank) ? [] : [this.#record(origin, origin, rank)]));
     if (!this.multiple && this.records.length === 0) this.records.push(this.#record(null, null));
     this.#initial = JSON.stringify(this.toData());
   }
@@ -31,9 +41,11 @@ export class FormState {
     return isObject(data) ? [data] : [];
   }
 
-  #record(origin, values) {
+  /** `rank` : rang de la fiche dans la proposition ; null pour une fiche ajoutée. */
+  #record(origin, values, rank = null) {
     return {
       id: this.#nextId++,
+      rank: origin === null ? null : rank ?? this.#nextId - 1,
       origin: origin === null ? null : structuredClone(origin),
       values: { ...emptyRecord(this.#form), ...structuredClone(values ?? {}) },
     };
@@ -53,14 +65,24 @@ export class FormState {
     this.#find(id).values[name] = value;
   }
 
+  /**
+   * Valeur d'origine d'un champ. Une case à cocher absente de la proposition (page lue avant que le
+   * profil ait ce champ) vaut « décochée » : la rouvrir n'est pas une modification.
+   */
+  #originValue(record, name) {
+    const value = record.origin?.[name];
+    if (value === undefined && record.origin !== null && this.#checkboxes.has(name)) return false;
+    return value;
+  }
+
   /** Valeur proposée par le modèle ; null pour une fiche ajoutée. */
   original(id, name) {
-    return normalizeValue(this.#find(id).origin?.[name]);
+    return normalizeValue(this.#originValue(this.#find(id), name));
   }
 
   isModified(id, name) {
     const record = this.#find(id);
-    return !same(record.values[name], record.origin?.[name]);
+    return !same(record.values[name], this.#originValue(record, name));
   }
 
   /** Remet la proposition du modèle et la rend. */
@@ -90,9 +112,11 @@ export class FormState {
     if (!record) throw new Error(`Fiche inconnue : ${id}`);
     this.removed = this.removed.filter((item) => item !== record);
     record.values = { ...emptyRecord(this.#form), ...structuredClone(record.origin) };
-    // À sa place d'origine, autant que possible : avant la première fiche plus récente.
-    const index = this.records.findIndex((item) => item.id > record.id);
-    this.records.splice(index === -1 ? this.records.length : index, 0, record);
+    // À sa place d'origine, autant que possible : avant la première fiche proposée après elle, sinon
+    // après la dernière fiche proposée (les fiches ajoutées restent à la fin).
+    const next = this.records.findIndex((item) => item.rank !== null && item.rank > record.rank);
+    const last = this.records.findLastIndex((item) => item.rank !== null);
+    this.records.splice(next === -1 ? last + 1 : next, 0, record);
     return record;
   }
 
@@ -105,9 +129,12 @@ export class FormState {
     return count;
   }
 
-  /** Les valeurs en cours viennent d'être enregistrées : elles deviennent le point de départ. */
-  markSaved() {
-    this.#initial = JSON.stringify(this.toData());
+  /**
+   * Ce qui vient d'être enregistré devient le point de départ. `data` : les données envoyées, telles que
+   * toData() les a rendues à l'envoi ; une saisie faite pendant l'envoi reste donc « non enregistrée ».
+   */
+  markSaved(data = this.toData()) {
+    this.#initial = JSON.stringify(data);
   }
 
   /** Vrai si quelque chose a changé depuis l'ouverture de l'écran ou le dernier enregistrement. */

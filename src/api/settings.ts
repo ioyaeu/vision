@@ -48,6 +48,8 @@ export interface ProviderSettings {
   deleteKey(providerId: string): ProviderStatus | false;
   test(providerId: string, signal?: AbortSignal): Promise<ConnectionResult>;
   models(providerId: string, refresh?: boolean): Promise<ModelList>;
+  /** Liste gardée en mémoire, sans jamais appeler le fournisseur ; null s'il n'y en a pas encore. */
+  cachedModels(providerId: string): ModelList | null;
   /** Clé à donner au fournisseur pour une extraction ; undefined si aucune n'est lisible. */
   resolveKey(providerId: string): string | undefined;
 }
@@ -203,6 +205,8 @@ export function createProviderSettings(deps: ProviderSettingsDeps): ProviderSett
       const result = await testConnection(provider.doublePassOf ?? provider.id, { ...options, signal });
       return result.ok ? result : { ...result, message: scrub(result.message, options.apiKey) };
     },
+
+    cachedModels: (providerId) => cache.get(find(providerId).id) ?? null,
 
     async models(providerId, refresh = false) {
       const provider = find(providerId);
