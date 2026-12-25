@@ -23,6 +23,9 @@ export async function startService(config: Config, modules: Modules, options: Se
   try {
     const profiles = modules.loadProfiles(PROFILES_DIR);
     store = modules.openStore(config.dataDir, { profiles });
+    // Fichiers laissés par une suppression interrompue ou un effacement refusé ; un échec est déjà journalisé.
+    const swept = store.sweepFiles?.();
+    if (swept && swept.removed > 0) console.log(`vision : ${swept.removed} fichier(s) d'image sans page effacé(s).`);
     const { getProvider, listProviders, DEFAULT_PROVIDER } = modules;
     // Clé maître chargée au démarrage (VISION_SECRET_KEY, sinon secret.key du dossier de données) :
     // une variable invalide empêche de démarrer, une clé changée rend seulement les clés enregistrées illisibles.

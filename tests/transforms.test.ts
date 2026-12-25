@@ -393,7 +393,7 @@ test("redémarrage : une transformation restée « en cours » repart ; la migra
   // Arrêt brutal simulé : la ligne reste « en cours » dans la base.
   const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
   db.exec("UPDATE block_transforms SET state = 'running'");
-  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 5);
+  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 6);
   db.close();
 
   store = open();
@@ -405,16 +405,149 @@ test("redémarrage : une transformation restée « en cours » repart ; la migra
   open().close();
 });
 
-test("base de la version précédente : la table des transformations est ajoutée sans rien perdre", async () => {
+// Migrations : la version 5 est la suppression (table « deletions »), la version 6 les transformations.
+const userVersion = () => {
+  const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
+  const { user_version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
+  db.close();
+  return user_version;
+};
+async function migrated(downgrade: string) {
   let store = open();
-  const { documentId } = store.submit(doc(PAGES));
+  const { documentId, jobIds } = store.submit(doc(PAGES));
   await runnerFor(store, fake("ollama")).drain();
   store.close();
   const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
-  db.exec("DROP TABLE block_transforms; PRAGMA user_version = 4");
+  db.exec(downgrade);
   db.close();
   store = open();
+  assert.equal(userVersion(), 6);
+  // Les deux apports sont là : transformations et suppression.
   assert.equal(blocksOf(store, documentId).length, 3);
   assert.equal(store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" }), "queued");
+  assert.equal(store.deletePage(jobIds[2]).ok, true);
+  assert.equal(store.deleteDocument(documentId).ok, true);
+  store.close();
+  open().close();
+  assert.equal(userVersion(), 6);
+}
+const OLD_TRIGGER = `DROP TRIGGER extractions_no_delete; DROP TABLE deletions;
+  CREATE TRIGGER extractions_no_delete BEFORE DELETE ON extractions BEGIN SELECT RAISE(ABORT, 'proposition immuable'); END;`;
+
+test("base à l'ancien schéma (version 4) : suppression puis transformations sont ajoutées sans rien perdre", () =>
+  migrated(`DROP TABLE block_transforms; ${OLD_TRIGGER} PRAGMA user_version = 4`));
+
+test("base en version 5 « suppression », sans transformations : passe en version 6", () =>
+  migrated("DROP TABLE block_transforms; PRAGMA user_version = 5"));
+
+test("base d'essai en version 5 « transformations », sans suppression : l'ouverture la complète", () =>
+  migrated(`${OLD_TRIGGER} PRAGMA user_version = 5`));
+
+const rowsOf = (documentId: number) => {
+  const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
+  const { n } = db.prepare("SELECT COUNT(*) AS n FROM block_transforms WHERE document_id = ?").get(documentId) as { n: number };
+  db.close();
+  return n;
+};
+
+test("suppression d'un document : ses transformations partent, celle en cours est interrompue, les autres restent", async () => {
+  const store = open();
+  let hang = false;
+  let aborted = 0;
+  const ollama = fake("ollama", (request) => (!hang ? request.prompt.toUpperCase() : new Promise((_resolve, reject) => {
+    request.signal!.addEventListener("abort", () => { aborted++; reject(Object.assign(new Error("interrompu"), { code: "aborted" })); });
+  })));
+  const first = store.submit(doc(PAGES));
+  const second = store.submit(doc(PAGES.map((content) => content.replaceAll("ordre", "arrêté"))));
+  const runner = runnerFor(store, ollama);
+  await runner.drain();
+  store.blocks.request(first.documentId, "p1-s1", "capitales", { provider: "ollama" });
+  store.blocks.request(second.documentId, "p1-s1", "capitales", { provider: "ollama" });
+  await runner.drain();
+  hang = true;
+  store.blocks.request(first.documentId, "p1-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(first.documentId, "p3-s2", "capitales", { provider: "ollama" });
+  runner.start();
+  await until(() => ollama.texts.length === 3);
+  assert.equal(rowsOf(first.documentId), 3);
+
+  assert.equal(store.deleteDocument(first.documentId).ok, true);
+  assert.equal(aborted, 1, "l'appel en cours est interrompu");
+  assert.equal(rowsOf(first.documentId), 0);
+  assert.equal(store.blocks.list(first.documentId), null);
+  await until(() => store.queueStatus().transforms === undefined);
+  await runner.stop();
+  assert.equal(ollama.texts.length, 3, "la demande en attente n'a jamais été lancée");
+  assert.equal(rowsOf(first.documentId), 0, "le résultat tardif n'a rien recréé");
+  assert.equal(transformOf(store, second.documentId, "p1-s1").state, "done", "l'autre document garde les siennes");
+  store.close();
+});
+
+test("suppression de la dernière page d'un document : ses transformations partent avec lui", async () => {
+  const store = open();
+  const { documentId, jobIds } = store.submit(doc([PAGES[0]]));
+  const runner = runnerFor(store, fake("ollama"));
+  await runner.drain();
+  store.blocks.request(documentId, "p1-s1", "capitales", { provider: "ollama" });
+  await runner.drain();
+  assert.equal(rowsOf(documentId), 1);
+  assert.deepEqual(store.deletePage(jobIds[0]), { ok: true, deleted: { documents: 1, pages: 1, extractions: 1, reviews: 0 } });
+  assert.equal(rowsOf(documentId), 0);
+  store.close();
+});
+
+test("suppression d'une page : les blocs sont recomposés, les résultats gardés deviennent périmés par leur empreinte", async () => {
+  const store = open();
+  const { documentId, jobIds } = store.submit(doc(PAGES));
+  const runner = runnerFor(store, fake("ollama"));
+  await runner.drain();
+  for (const blockId of ["p1-s1", "p1-s2", "p3-s2"]) store.blocks.request(documentId, blockId, "capitales", { provider: "ollama" });
+  await runner.drain();
+  assert.deepEqual(blocksOf(store, documentId).map((block) => block.transforms[0].state), ["done", "done", "done"]);
+
+  assert.equal(store.deletePage(jobIds[1]).ok, true);
+  const blocks = blocksOf(store, documentId);
+  assert.deepEqual(blocks.map((block) => [block.id, block.text]), [
+    ["p1-s1", "Premier ordre."],
+    ["p1-s2", "Le second commence et pé, puis il finit."],
+    ["p2-s2", "Troisième ordre."],
+  ]);
+  assert.equal(blocks[0].transforms[0].state, "done", "le bloc inchangé garde son résultat");
+  const stale = blocks[1].transforms[0];
+  assert.deepEqual([stale.state, stale.result!.stale, stale.result!.sourceSha256], ["stale", true, sha(SECOND)]);
+  assert.deepEqual(blocks[2].transforms[0], { id: "capitales", state: "absent" }, "le bloc a changé de rang : rien ne lui est attribué");
+
+  // Refaite, la transformation porte sur le nouveau texte.
+  assert.equal(store.blocks.request(documentId, "p1-s2", "capitales", { provider: "ollama" }), "queued");
+  await runner.drain();
+  const redone = transformOf(store, documentId, "p1-s2");
+  assert.deepEqual([redone.state, redone.result!.sourceSha256], ["done", sha(blocks[1].text)]);
+  store.close();
+});
+
+test("suppression d'une page : les transformations en attente et en cours du document sont abandonnées", async () => {
+  const store = open();
+  let started = 0;
+  let aborted = 0;
+  const ollama = fake("ollama", (request) => new Promise((_resolve, reject) => {
+    started++;
+    request.signal!.addEventListener("abort", () => { aborted++; reject(Object.assign(new Error("interrompu"), { code: "aborted" })); });
+  }));
+  const { documentId, jobIds } = store.submit(doc(PAGES));
+  const runner = runnerFor(store, ollama);
+  await runner.drain();
+  store.blocks.request(documentId, "p1-s2", "capitales", { provider: "ollama" });
+  store.blocks.request(documentId, "p3-s2", "capitales", { provider: "ollama" });
+  runner.start();
+  await until(() => started === 1);
+
+  assert.equal(store.deletePage(jobIds[1]).ok, true);
+  assert.equal(aborted, 1);
+  await until(() => store.queueStatus().transforms === undefined);
+  await runner.stop();
+  assert.equal(started, 1, "la demande en attente visait un rang qui n'existe plus : elle n'est pas lancée");
+  assert.deepEqual(blocksOf(store, documentId).map((block) => block.transforms[0]), [
+    { id: "capitales", state: "absent" }, { id: "capitales", state: "absent" }, { id: "capitales", state: "absent" },
+  ]);
   store.close();
 });

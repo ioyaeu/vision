@@ -55,13 +55,17 @@ export function createGeminiProvider(options: CloudOptions = {}): Provider {
           },
         ];
         const json = { responseMimeType: "application/json" };
+        const free = { contents, generationConfig: json };
         return {
           path: `/v1beta/models/${encodeURIComponent(model)}:generateContent`,
           // En en-tête plutôt que dans l'adresse, qui finit dans les journaux.
           headers: { "x-goog-api-key": key },
-          body: { contents, generationConfig: { ...json, responseJsonSchema: toGeminiSchema(request.schema) } },
+          // Schéma imposé sauf demande contraire : la sortie contrainte peut faire négliger des règles fines de la consigne.
+          body: request.enforceSchema === false
+            ? free
+            : { contents, generationConfig: { ...json, responseJsonSchema: toGeminiSchema(request.schema) } },
           // Certains modèles refusent le schéma ; la réponse est validée ensuite de toute façon.
-          withoutSchema: { contents, generationConfig: json },
+          withoutSchema: free,
         };
       },
       // Texte seul. Le plafond porte une marge : les jetons de réflexion y sont tenus pour comptés.

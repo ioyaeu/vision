@@ -1,6 +1,7 @@
 // Base SQLite et stockage des images. Seul accès aux données par node:sqlite
 // (api/lock.ts s'en sert aussi, pour le verrou du service).
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { assemble } from "../assembly/index.ts";
@@ -8,10 +9,11 @@ import type { AssemblyPage } from "../assembly/index.ts";
 import { isIdentity, parsePreparation, prepare } from "../images/index.ts";
 import { pageContext, validateData } from "../profiles/index.ts";
 import type {
-  BlockStore, BlockTransform, DocumentBlocks, DocumentSummary, Extraction, ExtractionContext, Job, JobContext, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
+  BlockStore, BlockTransform, DeleteManyResult, DeleteOptions, DeleteResult, Deleted, DocumentBlocks, DocumentDetail, DocumentSummary, Extraction, ExtractionContext, Job, JobContext, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
   NewPage, NewPreset, PagePreparation, Preset, PresetResult, PresetStore, Profile, PromptContext, QueueStatus,
   SecretStore, Store,
 } from "../types.ts";
+import { removeImageFiles, storedHashes } from "./cleanup.ts";
 import { createDataDir } from "./data-dir.ts";
 import { diffData, type FieldDiff } from "./diff.ts";
 import { readImage, saveImage } from "./images.ts";
@@ -109,7 +111,17 @@ const PREPARATION_COLUMNS: [table: string, column: string, type: string][] = [
   ["extractions", "rotation", "INTEGER NOT NULL DEFAULT 0"], ["extractions", "crop", "TEXT"],
 ];
 // Version 4 : provenance du contexte de la page précédente joint à chaque extraction (JSON, sans donnée).
-// Version 5 : transformations de blocs. Une ligne par (document, bloc, transformation) : la demande en
+// Version 5 : suppression de documents. Une proposition reste immuable : son effacement n'est admis que
+// pour un travail déclaré dans « deletions », table que seule la suppression remplit et vide, dans sa
+// propre transaction. Hors de là elle est vide, et tout DELETE sur « extractions » est refusé.
+const DELETION_GUARD = `
+CREATE TABLE IF NOT EXISTS deletions (job_id INTEGER PRIMARY KEY);
+DROP TRIGGER IF EXISTS extractions_no_delete;
+CREATE TRIGGER extractions_no_delete BEFORE DELETE ON extractions
+  WHEN NOT EXISTS (SELECT 1 FROM deletions WHERE job_id = OLD.job_id)
+  BEGIN SELECT RAISE(ABORT, 'proposition immuable'); END;
+`;
+// Version 6 : transformations de blocs. Une ligne par (document, bloc, transformation) : la demande en
 // cours et le dernier résultat, gardé avec l'empreinte du texte dont il vient tant qu'il n'est pas remplacé.
 const TRANSFORM_TABLES = `
 CREATE TABLE IF NOT EXISTS block_transforms (
@@ -136,7 +148,7 @@ CREATE TABLE IF NOT EXISTS block_transforms (
 );
 CREATE INDEX IF NOT EXISTS block_transforms_state ON block_transforms (state, requested_at, id);
 `;
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -270,6 +282,11 @@ export interface Queue {
 }
 
 export type LocalStore = Store & {
+  /**
+   * Efface les fichiers d'image que plus aucune page ne référence (suppression interrompue, effacement
+   * refusé) ; appelé au démarrage du service. Rend le nombre de fichiers effacés et d'échecs.
+   */
+  sweepFiles(): { removed: number; failed: number };
   queue: Queue;
   blocks: BlockStore;
   secrets: SecretStore;
@@ -281,6 +298,8 @@ export interface StoreDeps {
   profiles: Map<string, Profile>;
   /** Traitement d'image, à la place de sharp (essais : bibliothèque absente, nombre de calculs). */
   prepareImage?: PrepareImage;
+  /** Journal des incidents (fichier impossible à effacer), sans nom de page ni donnée. */
+  logError?: (message: string) => void;
 }
 
 // sharp n'est chargé qu'au premier appel : une base sans page préparée ne le demande jamais.
@@ -289,7 +308,9 @@ const prepareWithSharp: PrepareImage = async (image, preparation) => (await prep
 export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   createDataDir(dataDir);
   const imageDir = join(dataDir, "store");
-  const prepared = createPreparedCache(join(dataDir, "prepared"), deps.prepareImage ?? prepareWithSharp);
+  const preparedDir = join(dataDir, "prepared");
+  const prepared = createPreparedCache(preparedDir, deps.prepareImage ?? prepareWithSharp);
+  const logError = deps.logError ?? console.error;
   const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
   db.exec("PRAGMA busy_timeout = 5000");
   enableWal(db);
@@ -363,13 +384,25 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       db.exec("PRAGMA user_version = 4");
     });
   }
+  if (version() < 5) {
+    transaction(() => {
+      if (version() >= 5) return;
+      db.exec(DELETION_GUARD);
+      db.exec("PRAGMA user_version = 5");
+    });
+  }
   if (version() < SCHEMA_VERSION) {
     transaction(() => {
       if (version() >= SCHEMA_VERSION) return;
+      // Une base d'essai a pu recevoir les transformations sous le numéro 5, sans la garde de suppression :
+      // les deux sont écrites en « si absent » et rejouées ici.
+      db.exec(DELETION_GUARD);
       db.exec(TRANSFORM_TABLES);
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
   }
+  // Une déclaration de suppression ne survit jamais à sa transaction ; une ligne posée à la main est retirée.
+  if (get("SELECT 1 FROM deletions LIMIT 1")) run("DELETE FROM deletions");
 
   // Change l'état d'un travail seulement s'il est dans l'un des états attendus.
   const move = (jobId: number, to: JobState, ...from: JobState[]): boolean =>
@@ -450,7 +483,27 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   const savePages = (pages: NewPage[]) => pages.map((page) => ({
     name: page.name, mime: page.mime, sourceUrl: page.sourceUrl, preparation: page.preparation,
     sha256: saveImage(imageDir, page.bytes),
+    restore: () => void saveImage(imageDir, page.bytes),
   }));
+  // Sous le verrou d'écriture, une fois les pages inscrites : une suppression faite entre l'écriture de
+  // l'image et cette transaction (autre processus) a pu effacer un fichier alors sans référence.
+  function ensureImages(pages: ReturnType<typeof savePages>): void {
+    for (const page of pages) if (!existsSync(join(imageDir, page.sha256))) page.restore();
+  }
+
+  // Un identifiant supprimé n'est jamais réattribué : un onglet resté ouvert sur un travail supprimé ne
+  // doit pas écrire dans un autre. SQLite reprendrait sinon le plus grand identifiant libéré.
+  const setting = (key: string) => get<{ value: string }>("SELECT value FROM settings WHERE key = ?", key)?.value;
+  function nextId(table: "documents" | "jobs"): number {
+    const { id } = get<{ id: number }>(`SELECT COALESCE(MAX(id), 0) AS id FROM ${table}`)!;
+    return Math.max(id, Number(setting(`last_id.${table}`) ?? 0)) + 1;
+  }
+  function keepIds(): void {
+    for (const table of ["documents", "jobs"] as const) {
+      run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        `last_id.${table}`, String(nextId(table) - 1));
+    }
+  }
 
   function insertPage(documentId: number, index: number, page: ReturnType<typeof savePages>[number]): number {
     const pageId = insert(
@@ -458,7 +511,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       documentId, index, page.name, page.sha256, page.mime, page.sourceUrl ?? null,
       page.preparation?.rotation ?? 0, cropColumn(page.preparation));
-    return insert("INSERT INTO jobs (page_id, state, created_at) VALUES (?, 'pending', ?)", pageId, now());
+    return insert("INSERT INTO jobs (id, page_id, state, created_at) VALUES (?, ?, 'pending', ?)", nextId("jobs"), pageId, now());
   }
 
   function submit(document: NewDocument) {
@@ -469,11 +522,13 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     const pages = savePages(document.pages);
     const submitted = transaction(() => {
       const documentId = insert(
-        `INSERT INTO documents (profile_id, profile_version, provider, model, author, created_at, name, reference)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        document.profileId, document.profileVersion, document.provider, document.model ?? null,
+        `INSERT INTO documents (id, profile_id, profile_version, provider, model, author, created_at, name, reference)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        nextId("documents"), document.profileId, document.profileVersion, document.provider, document.model ?? null,
         document.author, now(), document.name?.trim() || null, document.reference?.trim() || null);
-      return { documentId, jobIds: pages.map((page, index) => insertPage(documentId, index, page)) };
+      const jobIds = pages.map((page, index) => insertPage(documentId, index, page));
+      ensureImages(pages);
+      return { documentId, jobIds };
     });
     notify();
     return submitted;
@@ -489,7 +544,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       if (!exists()) return null;
       let next = get<{ next: number }>(
         "SELECT COALESCE(MAX(page_index), -1) + 1 AS next FROM pages WHERE document_id = ?", documentId)!.next;
-      return pages.map((page) => {
+      const ids = pages.map((page) => {
         // Même image déjà dans ce document (lot renvoyé après une coupure) : son travail, pas une nouvelle page.
         const known = get<{ id: number }>(
           `SELECT j.id FROM pages p JOIN jobs j ON j.page_id = p.id
@@ -498,6 +553,8 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         created++;
         return insertPage(documentId, next++, page);
       });
+      ensureImages(pages);
+      return ids;
     });
     if (created > 0) notify();
     return jobIds && { jobIds };
@@ -525,32 +582,200 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   const asFilter = (filter: JobState | JobFilter = {}): JobFilter =>
     typeof filter === "string" ? { state: filter } : filter;
 
+  interface DocumentRow {
+    id: number; name: string; reference: string | null; profile_id: string; provider: string; model: string | null;
+    created_at: string; total: number; done: number; reviewed: number;
+  }
+  const countPages = (condition = "") =>
+    `(SELECT COUNT(*) FROM pages p JOIN jobs j ON j.page_id = p.id WHERE p.document_id = d.id ${condition})`;
+  const SELECT_DOCUMENTS =
+    `SELECT d.id, ${DOCUMENT_NAME} AS name, d.reference, d.profile_id, d.provider, d.model, d.created_at,
+            ${countPages()} AS total, ${countPages("AND j.state = 'done'")} AS done, ${countPages(`AND ${HAS_REVIEW}`)} AS reviewed
+     FROM documents d`;
+  const toDocument = (row: DocumentRow): DocumentSummary => ({
+    id: row.id,
+    name: row.name,
+    ...(row.reference !== null && { reference: row.reference }),
+    profileId: row.profile_id,
+    provider: row.provider,
+    ...(row.model !== null && { model: row.model }),
+    createdAt: row.created_at,
+    progress: { done: row.done, total: row.total },
+    reviewed: row.reviewed,
+  });
+
   function listDocuments(filter: { q?: string } = {}, { limit = -1, offset = 0 }: ListRange = {}) {
     const q = filter.q ? fold(filter.q) : null;
     const where = q === null ? "" : `WHERE instr(fold(${DOCUMENT_NAME}), ?) OR instr(fold(d.reference), ?)`;
     const params = q === null ? [] : [q, q];
-    const count = (condition = "") =>
-      `(SELECT COUNT(*) FROM pages p JOIN jobs j ON j.page_id = p.id WHERE p.document_id = d.id ${condition})`;
-    const rows = all<{
-      id: number; name: string; reference: string | null; profile_id: string; provider: string; model: string | null;
-      created_at: string; total: number; done: number; reviewed: number;
-    }>(
-      `SELECT d.id, ${DOCUMENT_NAME} AS name, d.reference, d.profile_id, d.provider, d.model, d.created_at,
-              ${count()} AS total, ${count("AND j.state = 'done'")} AS done, ${count(`AND ${HAS_REVIEW}`)} AS reviewed
-       FROM documents d ${where} ORDER BY d.id DESC LIMIT ? OFFSET ?`, ...params, limit, offset);
-    const documents: DocumentSummary[] = rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      ...(row.reference !== null && { reference: row.reference }),
-      profileId: row.profile_id,
-      provider: row.provider,
-      ...(row.model !== null && { model: row.model }),
-      createdAt: row.created_at,
-      progress: { done: row.done, total: row.total },
-      reviewed: row.reviewed,
-    }));
+    const rows = all<DocumentRow>(`${SELECT_DOCUMENTS} ${where} ORDER BY d.id DESC LIMIT ? OFFSET ?`, ...params, limit, offset);
     const { total } = get<{ total: number }>(`SELECT COUNT(*) AS total FROM documents d ${where}`, ...params)!;
-    return { documents, total };
+    return { documents: rows.map(toDocument), total };
+  }
+
+  // --- Suppression ---
+
+  /** Travaux (donc pages) visés, avec ce que chacun emporte. */
+  interface Doomed { job_id: number; page_id: number; document_id: number; page_index: number; sha256: string; extractions: number; reviews: number }
+  const SELECT_DOOMED = `
+    SELECT j.id AS job_id, p.id AS page_id, p.document_id, p.page_index, p.sha256,
+           (SELECT COUNT(*) FROM extractions e WHERE e.job_id = j.id) AS extractions,
+           (SELECT COUNT(*) FROM reviews r WHERE r.job_id = j.id) AS reviews
+    FROM jobs j JOIN pages p ON p.id = j.page_id`;
+
+  function getDocument(id: number): DocumentDetail | null {
+    const row = get<DocumentRow>(`${SELECT_DOCUMENTS} WHERE d.id = ?`, id);
+    if (!row) return null;
+    const doomed = all<Doomed>(`${SELECT_DOOMED} WHERE p.document_id = ?`, id);
+    return {
+      ...toDocument(row),
+      counts: {
+        pages: doomed.length,
+        extractions: doomed.reduce((sum, page) => sum + page.extractions, 0),
+        reviews: doomed.reduce((sum, page) => sum + page.reviews, 0),
+      },
+    };
+  }
+
+  function reviewsByDocument(doomed: Doomed[]): { id: number; reviews: number }[] {
+    const byDocument = new Map<number, number>();
+    for (const page of doomed) if (page.reviews > 0) byDocument.set(page.document_id, (byDocument.get(page.document_id) ?? 0) + page.reviews);
+    return [...byDocument].map(([id, reviews]) => ({ id, reviews }));
+  }
+
+  /**
+   * Seul chemin par lequel une proposition disparaît. À appeler dans une transaction : les travaux sont
+   * déclarés dans « deletions », effacés avec tout ce qui en dépend, puis la déclaration est retirée.
+   * Un échec en route annule tout, déclaration comprise.
+   */
+  function erase(doomed: Doomed[]): void {
+    keepIds();
+    const declare = db.prepare("INSERT INTO deletions (job_id) VALUES (?)");
+    for (const { job_id } of doomed) declare.run(job_id);
+    const declared = "(SELECT job_id FROM deletions)";
+    run(`DELETE FROM reviews WHERE job_id IN ${declared}`);
+    run(`DELETE FROM extractions WHERE job_id IN ${declared}`);
+    run(`DELETE FROM job_errors WHERE job_id IN ${declared}`);
+    run(`DELETE FROM jobs WHERE id IN ${declared}`);
+    const removePage = db.prepare("DELETE FROM pages WHERE id = ?");
+    for (const { page_id } of doomed) removePage.run(page_id);
+    run("DELETE FROM deletions");
+  }
+
+  const countOf = (doomed: Doomed[], documents: number): Deleted => ({
+    documents,
+    pages: doomed.length,
+    extractions: doomed.reduce((sum, page) => sum + page.extractions, 0),
+    reviews: doomed.reduce((sum, page) => sum + page.reviews, 0),
+  });
+
+  /**
+   * Images et cache des empreintes que plus aucune page ne référence (`null` : tout ce qui est sur le
+   * disque). Sous le verrou d'écriture, pour qu'aucune soumission ne s'intercale entre la vérification
+   * et l'effacement. Ne lève jamais : un fichier resté sera ramassé au prochain démarrage.
+   */
+  function removeUnreferenced(hashes: Iterable<string> | null): { removed: number; failed: number } {
+    try {
+      const result = transaction(() => {
+        const referenced = db.prepare("SELECT 1 FROM pages WHERE sha256 = ? LIMIT 1");
+        const candidates = [...new Set(hashes ?? storedHashes(imageDir, preparedDir))];
+        return removeImageFiles(imageDir, preparedDir, candidates.filter((sha256) => referenced.get(sha256) === undefined));
+      });
+      if (result.failed > 0) {
+        logError(`Suppression : ${result.failed} fichier(s) d'image n'ont pas pu être effacés (${[...result.codes].join(", ")}) ; ils le seront à un prochain démarrage du service.`);
+      }
+      return { removed: result.removed, failed: result.failed };
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      logError(`Suppression : fichiers d'image non vérifiés (${typeof code === "string" ? code : "erreur interne"}) ; ils le seront à un prochain démarrage du service.`);
+      return { removed: 0, failed: 0 };
+    }
+  }
+
+  // Transformations de blocs d'un document. Les deux rendent celles qui étaient en cours : leur appel
+  // est interrompu une fois la transaction validée.
+  const runningTransforms = (documentId: number) =>
+    all<{ id: number }>("SELECT id FROM block_transforms WHERE document_id = ? AND state = 'running'", documentId).map((row) => row.id);
+  function eraseTransforms(documentId: number): number[] {
+    const running = runningTransforms(documentId);
+    run("DELETE FROM block_transforms WHERE document_id = ?", documentId);
+    return running;
+  }
+  function cancelTransforms(documentId: number): number[] {
+    const running = runningTransforms(documentId);
+    run("UPDATE block_transforms SET state = 'cancelled' WHERE document_id = ? AND state IN ('pending', 'running')", documentId);
+    return running;
+  }
+
+  /** Après la transaction : l'appel en cours d'un travail supprimé est interrompu, puis les fichiers partent. */
+  function afterErase(doomed: Doomed[], stopped: number[]): void {
+    // Le travail n'existe plus : le résultat tardif de l'appel, s'il arrive, ne trouve rien à compléter.
+    for (const { job_id } of doomed) active.get(job_id)?.controller.abort();
+    for (const id of stopped) activeTransforms.get(id)?.controller.abort();
+    removeUnreferenced(doomed.map((page) => page.sha256));
+  }
+
+  function deleteDocuments(requested: number[], options: DeleteOptions = {}): DeleteManyResult {
+    const ids = [...new Set(requested)];
+    let doomed: Doomed[] = [];
+    const stopped: number[] = [];
+    const result = transaction((): DeleteManyResult => {
+      const exists = db.prepare("SELECT 1 FROM documents WHERE id = ?");
+      const missing = ids.filter((id) => exists.get(id) === undefined);
+      if (missing.length > 0) return { ok: false, reason: "missing", missing };
+      const pagesOf = db.prepare(`${SELECT_DOOMED} WHERE p.document_id = ? ORDER BY p.page_index`);
+      const perDocument = ids.map((id) => ({ id, pages: pagesOf.all(id) as unknown as Doomed[] }));
+      const found = perDocument.flatMap((document) => document.pages);
+      const reviewed = reviewsByDocument(found);
+      if (options.unlessReviewed && reviewed.length > 0) {
+        return { ok: false, reason: "has_reviews", reviews: reviewed.reduce((sum, document) => sum + document.reviews, 0), documents: reviewed };
+      }
+      erase(found);
+      const removeDocument = db.prepare("DELETE FROM documents WHERE id = ?");
+      for (const id of ids) {
+        stopped.push(...eraseTransforms(id));
+        removeDocument.run(id);
+      }
+      doomed = found;
+      return {
+        ok: true,
+        deleted: countOf(found, ids.length),
+        documents: perDocument.map((document) => ({ id: document.id, deleted: countOf(document.pages, 1) })),
+      };
+    });
+    if (result.ok) afterErase(doomed, stopped);
+    return result;
+  }
+
+  function deleteDocument(id: number, options?: DeleteOptions): DeleteResult {
+    const result = deleteDocuments([id], options);
+    return result.ok ? { ok: true, deleted: result.deleted } : result;
+  }
+
+  function deletePage(jobId: number, options: DeleteOptions = {}): DeleteResult {
+    let doomed: Doomed[] = [];
+    let stopped: number[] = [];
+    const result = transaction((): DeleteResult => {
+      const page = get<Doomed>(`${SELECT_DOOMED} WHERE j.id = ?`, jobId);
+      if (!page) return { ok: false, reason: "missing", missing: [jobId] };
+      if (options.unlessReviewed && page.reviews > 0) {
+        return { ok: false, reason: "has_reviews", reviews: page.reviews, documents: reviewsByDocument([page]) };
+      }
+      erase([page]);
+      // Les pages suivantes remontent d'un rang, en deux temps : l'unicité (document, rang) est vérifiée
+      // ligne à ligne, et l'ordre de mise à jour n'est pas garanti.
+      run("UPDATE pages SET page_index = -page_index WHERE document_id = ? AND page_index > ?", page.document_id, page.page_index);
+      run("UPDATE pages SET page_index = -page_index - 1 WHERE document_id = ? AND page_index < 0", page.document_id);
+      const emptied = get("SELECT 1 FROM pages WHERE document_id = ? LIMIT 1", page.document_id) === undefined;
+      // Les blocs sont désignés par le rang de leur page : une demande en attente ou en cours viserait
+      // un autre texte. Un résultat gardé reste, et son empreinte le dit périmé si le texte a changé.
+      stopped = emptied ? eraseTransforms(page.document_id) : cancelTransforms(page.document_id);
+      if (emptied) run("DELETE FROM documents WHERE id = ?", page.document_id);
+      doomed = [page];
+      return { ok: true, deleted: countOf(doomed, emptied ? 1 : 0) };
+    });
+    if (result.ok) afterErase(doomed, stopped);
+    return result;
   }
 
   function lookupPages(hashes: string[]): KnownPage[] {
@@ -949,6 +1174,11 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     readPreparedImage,
     nextToReview,
     listDocuments,
+    getDocument,
+    deleteDocument,
+    deleteDocuments,
+    deletePage,
+    sweepFiles: () => removeUnreferenced(null),
     lookupPages,
     queueStatus,
     setPaused,

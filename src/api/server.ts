@@ -7,7 +7,7 @@ import { exportJson, exportText } from "../assembly/export.ts";
 import { ImageError, detectPage, parsePreparation } from "../images/index.ts";
 import { joinModel, splitModel } from "../shared/passes.ts";
 import type {
-  BlockStore, DocumentBlock, DocumentBlocks, Job, JobFilter, JobState, ListRange, NewPage, NewPreset, PagePreparation,
+  BlockStore, DeleteManyResult, DeleteOptions, DeleteResult, DocumentBlock, DocumentBlocks, Job, JobFilter, JobState, ListRange, NewPage, NewPreset, PagePreparation,
   PresetResult, PresetStore, Profile, Provider,
 } from "../types.ts";
 import { integer, WEB_DIR } from "./config.ts";
@@ -50,6 +50,8 @@ const MAX_SETTINGS_BYTES = 16 * 1024;
 const MAX_PRESET_NAME = 100;
 const MAX_LIMIT = 1000;
 const MAX_OFFSET = 1_000_000_000;
+const MAX_DELETE = 500;
+const MAX_DELETE_BYTES = 16 * 1024;
 const JOB_STATES: JobState[] = ["pending", "running", "done", "error", "cancelled"];
 
 class HttpError extends Error {
@@ -398,6 +400,53 @@ function changeState(action: "cancel" | "retry", refusal: string): Handler {
   };
 }
 
+// --- Suppression de documents et de pages ---
+
+/** Garde-fou contre la perte de travail : sans « reviews=delete », ce qui porte une relecture n'est pas supprimé. */
+function deleteOptions(query: URLSearchParams): DeleteOptions {
+  const reviews = query.get("reviews");
+  if (reviews !== null && reviews !== "delete") throw invalid("« reviews » ne vaut que « delete ».");
+  return { unlessReviewed: reviews !== "delete" };
+}
+
+/** Rend le résultat d'une suppression aboutie ; lève 404 ou 409 pour un refus, où rien n'a été supprimé. */
+function deletedOr<T extends DeleteResult | DeleteManyResult>(result: T, missing: string): Extract<T, { ok: true }> {
+  if (result.ok) return result as Extract<T, { ok: true }>;
+  if (result.reason === "missing") throw new HttpError(404, "not_found", missing, { missing: result.missing });
+  throw new HttpError(409, "has_reviews",
+    `Suppression refusée : ${result.reviews} relecture(s) seraient perdues. Pour les supprimer aussi, ajoutez « reviews=delete ».`,
+    { reviews: result.reviews, documents: result.documents });
+}
+
+const deleteDocument: Handler = ({ deps, query, params }) => {
+  const options = deleteOptions(query);
+  const missing = `Document introuvable : ${params[0]}`;
+  if (!ID.test(params[0])) throw notFound(missing);
+  return [200, { deleted: deletedOr(deps.store.deleteDocument(Number(params[0]), options), missing).deleted }];
+};
+
+const deletePage: Handler = ({ deps, query, params }) => {
+  const options = deleteOptions(query);
+  const missing = `Travail introuvable : ${params[0]}`;
+  if (!ID.test(params[0])) throw notFound(missing);
+  return [200, { deleted: deletedOr(deps.store.deletePage(Number(params[0]), options), missing).deleted }];
+};
+
+const deleteDocuments: Handler = async ({ deps, req, query }) => {
+  const options = deleteOptions(query);
+  const body = await readJson(req, MAX_DELETE_BYTES);
+  if (!isObject(body) || Array.isArray(body)) throw invalid("Un objet JSON est attendu.");
+  const unknown = Object.keys(body).find((key) => key !== "ids");
+  if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
+  const { ids } = body;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_DELETE ||
+      !ids.every((id) => typeof id === "number" && Number.isSafeInteger(id) && id >= 1)) {
+    throw invalid(`« ids » doit lister de 1 à ${MAX_DELETE} identifiants de document.`);
+  }
+  const { deleted, documents } = deletedOr(deps.store.deleteDocuments(ids as number[], options), "Document introuvable : rien n'a été supprimé.");
+  return [200, { deleted, documents }];
+};
+
 // --- Réglages : clés, test de connexion, modèles, montages ---
 
 function settingsOf(deps: ApiDeps): ProviderSettings {
@@ -622,6 +671,15 @@ const routes: [RegExp, Record<string, Handler>][] = [
     },
     POST: submitDocument,
   }],
+  [/^\/documents\/delete$/, { POST: deleteDocuments }],
+  [/^\/documents\/([^/]+)$/, {
+    GET: ({ deps, params }) => {
+      const document = ID.test(params[0]) ? deps.store.getDocument(Number(params[0])) : null;
+      if (!document) throw notFound(`Document introuvable : ${params[0]}`);
+      return [200, withPasses(deps, document)];
+    },
+    DELETE: deleteDocument,
+  }],
   [/^\/documents\/([^/]+)\/pages$/, { POST: addPages }],
   [/^\/documents\/([^/]+)\/blocks$/, { GET: (context) => [200, findBlocks(context)] }],
   [/^\/documents\/([^/]+)\/blocks\.(txt|json)$/, { GET: exportBlocks }],
@@ -638,7 +696,7 @@ const routes: [RegExp, Record<string, Handler>][] = [
       return [200, { jobs: deps.store.listJobs(filter, range).map((job) => withPasses(deps, job)), total: deps.store.countJobs(filter) }];
     },
   }],
-  [/^\/jobs\/([^/]+)$/, { GET: (context) => [200, jobView(context.deps, findJob(context).id)] }],
+  [/^\/jobs\/([^/]+)$/, { GET: (context) => [200, jobView(context.deps, findJob(context).id)], DELETE: deletePage }],
   [/^\/jobs\/([^/]+)\/extraction$/, {
     GET: (context) => {
       const { extraction } = findJob(context);

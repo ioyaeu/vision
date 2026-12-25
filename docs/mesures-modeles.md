@@ -138,3 +138,20 @@ Les deux lecteurs sont donc proches sur ces pages ; Screen AI est six fois plus 
 pas de macOS. La bibliothèque et ses modèles appartiennent à Google et ne sont pas distribués avec
 ce projet.
 
+## Gemini : le modèle compte plus que le schéma
+
+Une même page (allemand et anglais), dont la relecture donne la nationalité « Apatride », rejouée
+par le service le 25/12/2026 :
+
+| Modèle | Schéma imposé | Essais | Nationalité rendue |
+| --- | --- | --- | --- |
+| `gemini-2.5-flash-lite` | oui | 4 | « Russe » 3 fois, « Allemande » 1 fois |
+| `gemini-2.5-flash-lite` | non | 5 | « Russe » 5 fois |
+| `gemini-2.5-flash` | oui | 2 | « Apatride » 2 fois |
+| `gemini-3-flash-preview` | oui | 2 | « Apatride » 2 fois |
+
+Les deux modèles plus grands donnent aussi la bonne situation familiale (vide) et les deux langues,
+en 2 à 11 secondes. Imposer ou non le schéma JSON ne change rien ici ; le réglage `freeOutput` d'un
+profil permet de ne pas l'imposer à un fournisseur, mais rien ne le justifie pour l'instant. Une
+seule page : à confirmer sur d'autres.
+

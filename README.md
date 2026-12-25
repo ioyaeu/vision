@@ -230,6 +230,9 @@ elle a changé depuis, un bandeau le dit.
 | `PUT /presets/:id`, `DELETE /presets/:id` | modifie (ou renomme) et supprime un montage |
 | `POST /documents` | soumet un document ; `name` et `reference` facultatifs ; chaque page peut porter `preparation` |
 | `GET /documents[?q=&limit=&offset=]` | documents, le plus récent d'abord : avancement, pages relues ; `total` avant pagination |
+| `GET /documents/:id` | un document, avec `counts` : ce que sa suppression emporterait (`pages`, `extractions`, `reviews`), sans aucune donnée |
+| `DELETE /documents/:id[?reviews=delete]` | supprime définitivement le document : pages, travaux, erreurs, propositions, relectures et images ; rend `{"deleted": {"documents", "pages", "extractions", "reviews"}}` |
+| `POST /documents/delete[?reviews=delete]` | suppression groupée, tout ou rien : `{"ids": [...]}` (500 au plus) ; rend `{"deleted": {...}, "documents": [{"id", "deleted": {...}}]}` |
 | `POST /documents/:id/pages` | ajoute des pages à la suite : `{"pages": [...]}` ; une image déjà dans le document rend son travail existant (et garde sa préparation) |
 | `GET /documents/:id/blocks` | blocs assemblés du document, recalculés à chaque appel : `blocks` (identifiant, titre, texte, `sha256`, `parts` avec la page de provenance, `uncertain` avec le motif et la page en cause, `transforms` avec leur état) et `transforms` (celles que déclare le profil) ; `404 no_assembly` si le profil ne déclare pas d'assemblage |
 | `GET /documents/:id/blocks.txt`, `GET /documents/:id/blocks.json` | export des blocs : texte lu et transformations qui ont un résultat, chacune marquée comme reconstruction, et comme périmée ou tirée d'un bloc incertain quand c'est le cas |
@@ -238,6 +241,7 @@ elle a changé depuis, un bandeau le dit.
 | `POST /pages/lookup` | `{"sha256": [...]}` (1000 au plus) : pages déjà connues par l'empreinte de leur image, sans donnée extraite |
 | `GET /jobs` | résumé des travaux et `total` ; filtres `state`, `reviewed=true\|false`, `document=<id>`, `q=<texte>` ; `limit` (1 à 1000) et `offset` facultatifs |
 | `GET /jobs/:id` | état, avancement, extraction, relectures, différence ; `preparation` de la page et, dans `extraction`, celle avec laquelle elle a été lue et `context`, la provenance du contexte de la page précédente (`{"data": "review" \| "extraction" \| null, "tail": "review" \| "extraction" \| "transcription" \| null}`, sans aucune donnée) |
+| `DELETE /jobs/:id[?reviews=delete]` | supprime définitivement une seule page ; les suivantes remontent d'un rang, un document vidé de sa dernière page est supprimé ; même réponse que pour un document |
 | `GET /jobs/:id/extraction` | proposition du modèle |
 | `GET /jobs/:id/image[?prepared=1]` | image de la page, octets d'origine ; avec `prepared=1`, l'image tournée et recadrée telle qu'elle part au modèle |
 | `PUT /jobs/:id/preparation` | remplace la préparation : `{"rotation"?: 0\|90\|180\|270, "crop"?: {"x", "y", "width", "height"} \| null}` ; rend le travail, ne relance rien |
@@ -253,6 +257,33 @@ elle a changé depuis, un bandeau le dit.
 nom et référence), sans tenir compte de la casse. Le résumé d'un travail porte son profil, le
 modèle demandé et le modèle utilisé, la durée de l'extraction, le nombre de relectures, le nom
 et la référence de son document ; il ne contient aucune donnée extraite ou relue.
+
+### Suppression
+
+La suppression est définitive : il n'y a ni corbeille ni annulation. Un identifiant inconnu rend
+`404` (pour la suppression groupée, `details.missing` liste les inconnus, et rien n'est supprimé).
+
+Garde-fou contre la perte de travail : si ce qui est visé porte au moins une relecture, la
+suppression est refusée par `409 has_reviews`, avec le nombre de relectures
+(`details.reviews`, et `details.documents` par document) ; rien n'est supprimé. Pour supprimer
+aussi les relectures, la requête doit le dire : `?reviews=delete`. L'interface annonce avant de
+confirmer le nombre de documents, de pages, de propositions et de relectures, et exige une case
+à cocher de plus s'il y a des relectures.
+
+Un travail en cours sur une page supprimée est d'abord interrompu, comme une annulation ; ses
+travaux en attente quittent la file. L'image d'une page n'est effacée du disque que si plus
+aucune page, d'aucun document, ne la référence, avec ses images préparées en cache ; un fichier
+qui n'a pas pu être effacé est ramassé au démarrage suivant du service. Un identifiant supprimé
+n'est jamais réattribué.
+
+Une proposition reste immuable : la base refuse tout `UPDATE` et tout `DELETE` direct sur
+`extractions`. Seule la suppression d'un document ou d'une page l'efface, pour les travaux
+qu'elle déclare dans la table `deletions` le temps de sa transaction.
+
+Les transformations de blocs d'un document supprimé partent avec lui, et celle qui est en cours
+pour lui est interrompue. La suppression d'une page recompose les blocs du document : les
+transformations en attente ou en cours pour ce document sont abandonnées, et un résultat gardé
+dont le bloc n'a plus le même texte est signalé périmé.
 
 Soumission :
 

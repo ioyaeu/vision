@@ -112,6 +112,7 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
       baseUrl: provider.local ? deps.ollamaUrl : undefined,
       ...(!provider.local && { apiKey: deps.resolveKey?.(provider.id) }),
       timeoutMs: profile.settings.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      ...(profile.settings.freeOutput?.includes(provider.id) && { enforceSchema: false }),
       signal,
     });
     const validation = validateData(profile, result.data);

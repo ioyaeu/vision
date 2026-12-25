@@ -96,6 +96,7 @@ function route(force = false) {
     history.replaceState(null, "", current.hash);
     return;
   }
+  const replaced = current.screen !== null;
   current.screen?.destroy?.();
   clear(app);
   current = { hash, screen: null };
@@ -106,6 +107,11 @@ function route(force = false) {
   }
   window.scrollTo(0, 0);
   current.screen = screen.mount(app, context, target);
+  // L'élément qui portait le focus a disparu avec l'écran quitté (bouton d'une page supprimée) :
+  // il revient au titre du nouvel écran plutôt que de se perdre en haut du document.
+  if (replaced && document.activeElement === document.body) {
+    (app.querySelector('h1[tabindex="-1"]') ?? app).focus({ preventScroll: true });
+  }
 }
 
 function applyStaticTexts() {

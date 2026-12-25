@@ -10,6 +10,8 @@ export type ServiceStore = Store & {
   presets?: PresetStore;
   /** Blocs assemblés et transformations ; sans eux, ces routes répondent 404. */
   blocks?: BlockStore;
+  /** Ramasse les fichiers d'image que plus aucune page ne référence. */
+  sweepFiles?(): { removed: number; failed: number };
 };
 
 export interface Modules {
