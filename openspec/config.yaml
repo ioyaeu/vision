@@ -1,0 +1,29 @@
+schema: spec-driven
+
+context: |
+  Language: French
+  All artifacts must be written in French.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  Goal: a private, self-hosted site (NAS, Docker) reachable remotely, with accounts and a
+  review interface, that turns scanned documents into validated structured data and sends
+  it to several destinations (OFPRA, WordPress, genealogy indexes).
+  Target deployment: a Docker image on a NAS, behind the NAS reverse proxy, which
+  terminates HTTPS. The application itself serves plain HTTP inside the container.
+  Every change must keep that goal reachable: no assumption of a single user, a single
+  machine or a desktop-only runtime. Licence: MIT.
+skillsScope: project
+
+rules:
+  proposal:
+    - State what is out of scope.
+  design:
+    - Give the alternatives considered for each decision.
+  tasks:
+    - For each behaviour, put the failing test before its implementation.
+    - Tests use synthetic fixtures only; nothing from data/ is committed.
+
+operations:
+  apply:
+    guidance:
+      - Report a test as passed only after running it, with the command and its result.
+      - Never write an API key to the repository, the database or a log.
