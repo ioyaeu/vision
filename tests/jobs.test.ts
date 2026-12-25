@@ -118,6 +118,7 @@ test("enregistre la proposition avec sa provenance et normalise les vides", asyn
     profileId: "fiche",
     profileVersion: "3",
     durationMs: 7,
+    preparation: { rotation: 0, crop: null },
   });
   const call = calls[0]!;
   assert.equal(call.mime, "image/png");

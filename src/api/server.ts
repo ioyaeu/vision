@@ -3,8 +3,11 @@ import { isObject } from "../shared/guards.ts";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { finished } from "node:stream/promises";
+import { ImageError, detectPage, parsePreparation } from "../images/index.ts";
 import { joinModel, splitModel } from "../shared/passes.ts";
-import type { Job, JobFilter, JobState, ListRange, NewPage, NewPreset, PresetResult, PresetStore, Profile, Provider } from "../types.ts";
+import type {
+  Job, JobFilter, JobState, ListRange, NewPage, NewPreset, PagePreparation, PresetResult, PresetStore, Profile, Provider,
+} from "../types.ts";
 import { integer, WEB_DIR } from "./config.ts";
 import { detectImageMime } from "./images.ts";
 import { isLocalHostHeader, isLoopbackAddress } from "./loopback.ts";
@@ -59,6 +62,38 @@ class HttpError extends Error {
   }
 }
 const invalid = (message: string) => new HttpError(400, "invalid_request", message);
+
+/** Erreur du traitement d'image, rendue avec son message : il ne cite ni chemin ni donnée. */
+function imageFailure(error: unknown, where = ""): unknown {
+  if (!(error instanceof ImageError)) return error;
+  if (error.code === "invalid") return invalid(where + error.message);
+  if (error.code === "unavailable") return new HttpError(503, "image_unavailable", error.message);
+  return new HttpError(422, "image_unreadable", "Image illisible : elle ne peut être ni tournée ni recadrée.");
+}
+
+function readPreparation(value: unknown, where = ""): PagePreparation {
+  try {
+    return parsePreparation(value);
+  } catch (error) {
+    throw imageFailure(error, where);
+  }
+}
+
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/** Image reçue en base64 : taille et format vérifiés sur les octets. */
+function decodeImage(data: unknown, name: string, maxImageBytes: number, where: string): { bytes: Buffer; mime: string } {
+  if (typeof data !== "string" || data.length % 4 === 1 || !BASE64.test(data)) {
+    throw invalid(`${where}« data » doit contenir l'image en base64.`);
+  }
+  const bytes = Buffer.from(data, "base64");
+  if (bytes.length > maxImageBytes) {
+    throw new HttpError(413, "image_too_large", `Image trop grosse : ${name} (maximum ${maxImageBytes} octets).`);
+  }
+  const mime = detectImageMime(bytes);
+  if (!mime) throw new HttpError(415, "unsupported_format", `Format non pris en charge : ${name} (PNG, JPEG ou WebP).`);
+  return { bytes, mime };
+}
 const notFound = (message = "Introuvable.") => new HttpError(404, "not_found", message);
 
 interface Context {
@@ -104,22 +139,21 @@ async function readJson(req: IncomingMessage, limit: number): Promise<unknown> {
 function decodePage(page: unknown, index: number, maxImageBytes: number): NewPage {
   const where = `Page ${index + 1}`;
   if (!isObject(page)) throw invalid(`${where} : un objet est attendu.`);
-  const { name, data, sourceUrl } = page;
+  const { name, data, sourceUrl, preparation } = page;
   // Les noms de pages s'affichent dans un terminal : pas de caractères de contrôle.
   if (typeof name !== "string" || name === "" || name.length > 255 || /\p{Cc}/u.test(name)) {
     throw invalid(`${where} : « name » est requis (255 caractères au plus, sans caractère de contrôle).`);
   }
-  if (typeof data !== "string" || data.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+  if (typeof data !== "string" || data.length % 4 === 1 || !BASE64.test(data)) {
     throw invalid(`${where} : « data » doit contenir l'image en base64.`);
   }
   if (sourceUrl !== undefined && typeof sourceUrl !== "string") throw invalid(`${where} : « sourceUrl » doit être un texte.`);
-  const bytes = Buffer.from(data, "base64");
-  if (bytes.length > maxImageBytes) {
-    throw new HttpError(413, "image_too_large", `Image trop grosse : ${name} (maximum ${maxImageBytes} octets).`);
-  }
-  const mime = detectImageMime(bytes);
-  if (!mime) throw new HttpError(415, "unsupported_format", `Format non pris en charge : ${name} (PNG, JPEG ou WebP).`);
-  return sourceUrl === undefined ? { name, bytes, mime } : { name, bytes, mime, sourceUrl };
+  // « preparation » absente : la page part telle quelle.
+  const prepared = preparation === undefined ? undefined : readPreparation(preparation, `${where} : `);
+  const { bytes, mime } = decodeImage(data, name, maxImageBytes, `${where} : `);
+  return {
+    name, bytes, mime, ...(sourceUrl !== undefined && { sourceUrl }), ...(prepared !== undefined && { preparation: prepared }),
+  };
 }
 
 // Texte libre facultatif (nom, référence, recherche) : vide ou absent, il est ignoré.
@@ -246,6 +280,72 @@ function jobView(deps: ApiDeps, id: number): unknown {
   const progress = deps.store.documentProgress(job.documentId);
   return { ...withPasses(deps, job), progress, diff: deps.store.diff?.(id) ?? undefined };
 }
+
+const NO_PREPARATION: PagePreparation = { rotation: 0, crop: null };
+
+const setPreparation: Handler = async (context) => {
+  const { id } = findJob(context);
+  const body = await readJson(context.req, MAX_SETTINGS_BYTES);
+  // Remplacement entier ; rien n'est relancé : l'extraction existante garde la préparation qu'elle a utilisée.
+  context.deps.store.setPreparation(id, readPreparation(body));
+  return [200, jobView(context.deps, id)];
+};
+
+const flag = (query: URLSearchParams, key: string): boolean => {
+  const value = query.get(key) ?? "0";
+  if (value !== "0" && value !== "1") throw invalid(`« ${key} » vaut 1 ou 0.`);
+  return value === "1";
+};
+
+const pageImage: Handler = async (context) => {
+  const prepared = flag(context.query, "prepared");
+  const { id } = findJob(context);
+  let bytes: Buffer | null;
+  try {
+    bytes = prepared ? await context.deps.store.readPreparedImage(id) : context.deps.store.readPageImage(id);
+  } catch (error) {
+    throw imageFailure(error);
+  }
+  if (!bytes) throw notFound("Image introuvable.");
+  // Type tiré des octets, jamais d'une valeur enregistrée : seuls les formats acceptés sont annoncés.
+  // L'image préparée change avec la préparation : elle n'est pas gardée par le navigateur.
+  return [200, new Raw(detectImageMime(bytes) ?? "application/octet-stream", bytes, {
+    "cache-control": prepared ? "no-store" : "private, max-age=3600",
+  })];
+};
+
+const DETECT_KEYS = ["data", "jobId", "rotation"];
+
+/** Cadre de la feuille, proposé et jamais imposé : `{ box, confidence }`, ou `{ box: null }` si rien n'est sûr. */
+const detect: Handler = async ({ deps, req }) => {
+  const body = await readJson(req, deps.maxBodyBytes ?? 4 * deps.maxImageBytes);
+  if (!isObject(body) || Array.isArray(body)) throw invalid("Un objet JSON est attendu.");
+  const unknown = Object.keys(body).find((key) => !DETECT_KEYS.includes(key));
+  if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
+  const { data, jobId, rotation } = body;
+  if ((data === undefined) === (jobId === undefined)) throw invalid("Donnez l'image (« data », en base64) ou un travail (« jobId »), l'un ou l'autre.");
+  if (rotation !== undefined) readPreparation({ rotation });
+
+  let image: Buffer;
+  let stored: PagePreparation = NO_PREPARATION;
+  if (jobId !== undefined) {
+    if (typeof jobId !== "number" || !Number.isSafeInteger(jobId) || jobId < 1) throw invalid("« jobId » doit être un identifiant de travail.");
+    const job = deps.store.getJob(jobId);
+    const bytes = job && deps.store.readPageImage(jobId);
+    if (!job || !bytes) throw notFound(`Travail introuvable : ${jobId}`);
+    image = bytes;
+    stored = job.preparation ?? NO_PREPARATION;
+  } else {
+    image = decodeImage(data, "image", deps.maxImageBytes, "").bytes;
+  }
+  try {
+    // Le cadre vaut pour l'image tournée : la rotation demandée, sinon celle enregistrée du travail.
+    const found = await detectPage(image, { rotation: (rotation as PagePreparation["rotation"] | undefined) ?? stored.rotation });
+    return [200, found ? { box: found.box, confidence: found.confidence } : { box: null }];
+  } catch (error) {
+    throw imageFailure(error);
+  }
+};
 
 // Pagination facultative : sans « limit », toute la liste est rendue.
 function listRange(query: URLSearchParams): ListRange {
@@ -436,16 +536,9 @@ const routes: [RegExp, Record<string, Handler>][] = [
       return [200, extraction];
     },
   }],
-  [/^\/jobs\/([^/]+)\/image$/, {
-    GET: (context) => {
-      const bytes = context.deps.store.readPageImage(findJob(context).id);
-      if (!bytes) throw notFound("Image introuvable.");
-      // Type tiré des octets, jamais d'une valeur enregistrée : seuls les formats acceptés sont annoncés.
-      return [200, new Raw(detectImageMime(bytes) ?? "application/octet-stream", bytes, {
-        "cache-control": "private, max-age=3600",
-      })];
-    },
-  }],
+  [/^\/jobs\/([^/]+)\/image$/, { GET: pageImage }],
+  [/^\/jobs\/([^/]+)\/preparation$/, { PUT: setPreparation }],
+  [/^\/images\/detect$/, { POST: detect }],
   [/^\/jobs\/([^/]+)\/next$/, {
     GET: (context) => {
       const { id } = findJob(context);

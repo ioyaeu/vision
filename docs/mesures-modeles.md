@@ -27,7 +27,7 @@ texte libre, diffèrent toujours). « Justes » compte aussi les champs laissés
 | `apple-vision+bonsai-2:9b` | 5 min 11 | 7 | 6 | 1 | 1 | Russe |
 | `qwen3-vl:4b-instruct+bonsai-2:9b` | (3 min 35) | 7 | 6 | 1 | 1 | Russe |
 
-La relecture dit « Français ».
+La relecture dit « Français ». Cette page est manuscrite : le tableau mesure donc la lecture de l'écriture à la main, pas celle du tapuscrit.
 
 **Limites.** Une page, un passage par montage, avec l'échantillonnage par défaut des modèles
 (température 1 pour `bonsai-2` et `qwen3-vl`) : un écart d'un ou deux champs peut venir du hasard.
@@ -109,6 +109,29 @@ et 42 %). Durée médiane : 0,7 s par page, contre 4 s.
 Sur l'image de synthèse multilingue, Screen AI lit les neuf lignes sans faute de lettre, serbe
 cyrillique et latin compris, là où Apple Vision échoue sur le serbe. Sur les deux pages serbes
 réelles, ce n'est pas confirmé : l'échantillon est trop petit.
+
+Sur la page manuscrite de référence (une seule page), Apple Vision retrouve 12 des 18 mots des
+valeurs relues, Screen AI 8 : nom et date de naissance à égalité, Screen AI en retrait sur la
+nationalité, les parents et l'adresse. La part de manuscrit des autres pages mesurées n'est pas
+connue.
+
+Sur 40 documents français de deux pages (deux lignes consécutives de même nom dans les jeux relus) :
+
+| | Page 1, mots | Page 1, noms | Page 2, mots | Page 2, noms |
+| --- | --- | --- | --- | --- |
+| Apple Vision | 40 % | 38 % | 53 % | 60 % |
+| Screen AI | 41 % | 42 % | 59 % | 71 % |
+
+Contrôle visuel d'un fichier de 21 pages : 12 sont manuscrites ou des formulaires remplis à la main,
+9 tapuscrites. Dans ses trois documents de deux pages nets, l'ordre est formulaire rempli à la main
+puis certificat tapuscrit ; un quatrième a deux pages manuscrites. Si cet ordre vaut pour l'ensemble,
+la colonne « page 1 » mesure surtout le manuscrit et « page 2 » le tapuscrit : les deux lecteurs sont
+à égalité sur le manuscrit (40 et 41 %), Screen AI devant sur le tapuscrit (59 % contre 53 %, 71 %
+contre 60 % sur les noms). Ce contrôle porte sur un seul fichier.
+
+Dans les jeux relus, chaque ligne est une vue avec sa propre indexation (une indexation par visuel) :
+la fiche de référence décrit bien la page mesurée. L'ordre des lignes est celui des enregistrements
+par le relecteur, pas celui des pages du dossier, et rien ne relie deux pages d'un même document.
 
 Les deux lecteurs sont donc proches sur ces pages ; Screen AI est six fois plus rapide et ne dépend
 pas de macOS. La bibliothèque et ses modèles appartiennent à Google et ne sont pas distribués avec

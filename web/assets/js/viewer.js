@@ -1,16 +1,26 @@
-// Visionneuse de page : ajuster à la largeur, zoom (molette, pincement, clavier), déplacement, quarts de tour.
-// Aucun réglage n'est mémorisé : chaque page s'ouvre ajustée à la largeur, sans rotation.
+// Visionneuse de page : ajustement, zoom (molette, pincement, clavier), déplacement, quarts de tour.
+// La rotation de départ est donnée par l'appelant, qui est prévenu de chaque quart de tour (onRotate) :
+// c'est lui qui la mémorise. Un calque (le cadre de recadrage) peut être posé sur l'image : il occupe
+// exactement le rectangle de l'image tournée et suit zoom et déplacement.
 import { h } from "./dom.js";
+import { normalizeRotation, turnedSize } from "./lib/crop.js";
 
 const MIN_SCALE = 0.05;
 const MAX_SCALE = 12;
 const STEP = 1.25;
+/** Part du volet occupée par une image ajustée en entier : une marge reste pour saisir les poignées du bord. */
+const CONTAIN = 0.94;
 
-export function createViewer({ src, alt, t }) {
+/**
+ * `fit` : « width » ajuste à la largeur, haut de page en haut (relecture) ; « contain » montre l'image
+ * entière (recadrage). `overlay` : élément posé sur l'image. `collapsible: false` retire le bouton qui
+ * masque l'image sur petit écran.
+ */
+export function createViewer({ src, alt, t, rotation: initialRotation = 0, fit: fitMode = "width", overlay = null, collapsible = true, onRotate, onLoad }) {
   let scale = 1;
   let x = 0;
   let y = 0;
-  let rotation = 0;
+  let rotation = normalizeRotation(initialRotation);
   let fitted = true;
   let ready = false;
   const pointers = new Map();
@@ -18,8 +28,10 @@ export function createViewer({ src, alt, t }) {
   let gestureScale = 1;
 
   const image = h("img", { class: "viewer__image", alt, draggable: "false", decoding: "async" });
+  // La feuille a la taille de l'image tournée à l'écran : le calque s'y place en pourcentages.
+  const sheet = h("div", { class: "viewer__sheet" }, image, overlay);
   const failure = h("p", { class: "viewer__message", hidden: true, text: t("viewer.error") });
-  const stage = h("div", { class: "viewer__stage", tabindex: "0", role: "group", "aria-label": t("viewer.stage") }, image, failure);
+  const stage = h("div", { class: "viewer__stage", tabindex: "0", role: "group", "aria-label": t("viewer.stage") }, sheet, failure);
   const readout = h("span", { class: "viewer__zoom", "aria-hidden": "true" });
 
   const button = (label, glyph, action, extra = "") =>
@@ -27,7 +39,7 @@ export function createViewer({ src, alt, t }) {
       h("span", { "aria-hidden": "true", text: glyph }));
 
   const collapse = h("button", {
-    type: "button", class: "btn btn--quiet viewer__collapse", "aria-expanded": "true", text: t("viewer.hide"),
+    type: "button", class: "btn btn--quiet viewer__collapse", "aria-expanded": "true", text: t("viewer.hide"), hidden: !collapsible,
     onclick: () => {
       const collapsed = element.classList.toggle("is-collapsed");
       collapse.setAttribute("aria-expanded", String(!collapsed));
@@ -36,35 +48,44 @@ export function createViewer({ src, alt, t }) {
     },
   });
 
+  const rotateLeft = button(t("viewer.rotateLeft"), "\u21BA", () => rotate(-90));
+  const rotateRight = button(t("viewer.rotateRight"), "\u21BB", () => rotate(90));
+  const extras = h("div", { class: "viewer__extras" });
   const toolbar = h("div", { class: "viewer__toolbar", role: "toolbar", "aria-label": t("viewer.toolbar") },
     button(t("viewer.zoomOut"), "\u2212", () => zoomBy(1 / STEP)),
     readout,
     button(t("viewer.zoomIn"), "+", () => zoomBy(STEP)),
     h("button", { type: "button", class: "btn btn--quiet", text: t("viewer.fit"), onclick: () => fit() }),
-    button(t("viewer.rotateLeft"), "\u21BA", () => rotate(-90)),
-    button(t("viewer.rotateRight"), "\u21BB", () => rotate(90)),
-    collapse);
+    rotateLeft, rotateRight, extras, collapse);
 
   const element = h("section", { class: "viewer", "aria-label": t("viewer.label") }, toolbar, stage);
 
-  const turned = () => rotation % 180 !== 0;
-  const size = () => ({
-    width: turned() ? image.naturalHeight : image.naturalWidth,
-    height: turned() ? image.naturalWidth : image.naturalHeight,
-  });
+  const size = () => turnedSize(image.naturalWidth, image.naturalHeight, rotation);
 
   function apply() {
-    image.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px) rotate(${rotation}deg) scale(${scale})`;
+    const { width, height } = size();
+    sheet.style.width = `${width * scale}px`;
+    sheet.style.height = `${height * scale}px`;
+    sheet.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px)`;
+    image.style.width = `${image.naturalWidth * scale}px`;
+    image.style.height = `${image.naturalHeight * scale}px`;
+    image.style.transform = `translate(-50%, -50%) rotate(${rotation}deg)`;
     readout.textContent = ready ? `${Math.round(scale * 100)} %` : "";
   }
 
-  /** Ajuste à la largeur du volet, haut de page en haut. */
+  /** Ajuste l'image au volet : à sa largeur, haut de page en haut, ou tout entière. */
   function fit() {
     if (!ready || stage.clientWidth === 0) return;
     const { width, height } = size();
-    scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, stage.clientWidth / width));
-    x = 0;
-    y = Math.max(0, (height * scale - stage.clientHeight) / 2);
+    if (fitMode === "contain") {
+      scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.min(stage.clientWidth / width, stage.clientHeight / height) * CONTAIN));
+      x = 0;
+      y = 0;
+    } else {
+      scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, stage.clientWidth / width));
+      x = 0;
+      y = Math.max(0, (height * scale - stage.clientHeight) / 2);
+    }
     fitted = true;
     apply();
   }
@@ -86,8 +107,9 @@ export function createViewer({ src, alt, t }) {
   }
 
   function rotate(delta) {
-    rotation = (rotation + delta + 360) % 360;
+    rotation = normalizeRotation(rotation + delta);
     fit();
+    onRotate?.(rotation, delta);
   }
 
   function pan(dx, dy) {
@@ -104,13 +126,26 @@ export function createViewer({ src, alt, t }) {
 
   image.addEventListener("load", () => {
     ready = true;
+    sheet.hidden = false;
     fit();
+    onLoad?.({ width: image.naturalWidth, height: image.naturalHeight });
   });
   image.addEventListener("error", () => {
-    image.hidden = true;
+    // Sans adresse (image retirée), il n'y a rien à signaler.
+    if (!image.hasAttribute("src")) return;
+    sheet.hidden = true;
     failure.hidden = false;
   });
-  image.src = src;
+
+  function load(source) {
+    ready = false;
+    sheet.hidden = true;
+    failure.hidden = true;
+    fitted = true;
+    apply();
+    image.src = source;
+  }
+  load(src);
 
   stage.addEventListener("wheel", (event) => {
     event.preventDefault();
@@ -182,8 +217,30 @@ export function createViewer({ src, alt, t }) {
 
   return {
     element,
+    stage,
+    /** Emplacement de commandes supplémentaires dans la barre, après les quarts de tour. */
+    extras,
     zoomIn: () => zoomBy(STEP),
     zoomOut: () => zoomBy(1 / STEP),
+    get rotation() {
+      return rotation;
+    },
+    /** Rotation imposée par l'appelant (page rouverte, réinitialisation) : onRotate n'est pas appelé. */
+    setRotation(value) {
+      rotation = normalizeRotation(value);
+      fit();
+    },
+    /** Autre image dans la même visionneuse, ajustée de nouveau. */
+    setSource(source, { alt: text, rotation: turn = 0 } = {}) {
+      if (text !== undefined) image.alt = text;
+      rotation = normalizeRotation(turn);
+      load(source);
+    },
+    /** Les quarts de tour ne valent que pour l'image d'origine : ils se désactivent sur un aperçu. */
+    setRotatable(value) {
+      rotateLeft.disabled = rotateRight.disabled = !value;
+    },
+    focus: () => stage.focus(),
     destroy() {
       observer.disconnect();
       image.removeAttribute("src");

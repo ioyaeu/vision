@@ -377,8 +377,8 @@ describe("modèles disponibles", () => {
     const s = await start({ ollamaUrl: ollama.url });
     const res = await s.req("GET", "/providers/ollama-ocr/models");
     assert.equal(res.status, 200);
-    // Le lecteur Apple Vision s'ajoute en tête sur un poste où il est compilé.
-    assert.deepEqual(res.body.readers.map((model: any) => model.id).filter((id: string) => id !== "apple-vision"), ["qwen3-vl:4b"]);
+    // Les lecteurs du système (Apple Vision, Screen AI) s'ajoutent en tête sur un poste où ils sont disponibles.
+    assert.deepEqual(res.body.readers.map((model: any) => model.id).filter((id: string) => id !== "apple-vision" && id !== "screen-ai"), ["qwen3-vl:4b"]);
     assert.deepEqual(res.body.interpreters.map((model: any) => [model.id, model.vision]), [["qwen3-vl:4b", true], ["bonsai-2:9b", false]]);
     assert.equal("models" in res.body, false);
     assert.match(res.body.fetchedAt, /^\d{4}/);

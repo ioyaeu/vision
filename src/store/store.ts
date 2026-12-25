@@ -2,14 +2,17 @@
 // (api/lock.ts s'en sert aussi, pour le verrou du service).
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isIdentity, parsePreparation, prepare } from "../images/index.ts";
 import { validateData } from "../profiles/index.ts";
 import type {
   DocumentSummary, Extraction, Job, JobContext, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
-  NewPage, NewPreset, Preset, PresetResult, PresetStore, Profile, QueueStatus, SecretStore, Store,
+  NewPage, NewPreset, PagePreparation, Preset, PresetResult, PresetStore, Profile, QueueStatus, SecretStore, Store,
 } from "../types.ts";
 import { createDataDir } from "./data-dir.ts";
 import { diffData, type FieldDiff } from "./diff.ts";
 import { readImage, saveImage } from "./images.ts";
+import { createPreparedCache } from "./prepared.ts";
+import type { PrepareImage } from "./prepared.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS documents (
@@ -96,7 +99,12 @@ CREATE TABLE IF NOT EXISTS presets (
   updated_at TEXT NOT NULL
 );
 `;
-const SCHEMA_VERSION = 2;
+// Version 3 : préparation de chaque page (rotation, cadre en JSON) et celle de chaque extraction.
+const PREPARATION_COLUMNS: [table: string, column: string, type: string][] = [
+  ["pages", "rotation", "INTEGER NOT NULL DEFAULT 0"], ["pages", "crop", "TEXT"],
+  ["extractions", "rotation", "INTEGER NOT NULL DEFAULT 0"], ["extractions", "crop", "TEXT"],
+];
+const SCHEMA_VERSION = 3;
 
 // Un document sans nom porte celui de sa première page.
 const DOCUMENT_NAME =
@@ -105,7 +113,7 @@ const HAS_REVIEW = "EXISTS (SELECT 1 FROM reviews r WHERE r.job_id = j.id)";
 
 const SELECT_JOBS = `
 SELECT j.id, j.state, j.attempts, COALESCE(j.created_at, d.created_at) AS created_at,
-       p.document_id, p.page_index, p.name, p.sha256,
+       p.document_id, p.page_index, p.name, p.sha256, p.rotation, p.crop,
        d.author, d.profile_id, d.profile_version, d.provider, d.model, d.reference, ${DOCUMENT_NAME} AS document_name,
        e.model AS used_model, e.duration_ms,
        (SELECT COUNT(*) FROM reviews r WHERE r.job_id = j.id) AS reviews
@@ -116,8 +124,19 @@ interface JobRow {
   id: number; state: JobState; attempts: number; created_at: string; document_id: number; page_index: number;
   name: string; sha256: string; author: string; profile_id: string; profile_version: string; provider: string;
   model: string | null; reference: string | null; document_name: string; used_model: string | null;
-  duration_ms: number | null; reviews: number;
+  duration_ms: number | null; reviews: number; rotation: number; crop: string | null;
 }
+
+/** Préparation lue de la base. Une valeur abîmée à la main vaut une absence de préparation. */
+function toPreparation(row: { rotation: number; crop: string | null }): PagePreparation {
+  try {
+    return parsePreparation({ rotation: row.rotation, crop: row.crop === null ? null : JSON.parse(row.crop) });
+  } catch {
+    return { rotation: 0, crop: null };
+  }
+}
+const cropColumn = (preparation: PagePreparation | undefined) =>
+  preparation?.crop ? JSON.stringify(preparation.crop) : null;
 
 /** Casse et forme Unicode ignorées (les noms de fichiers de macOS sont décomposés). */
 const fold = (text: unknown) => String(text ?? "").normalize("NFC").toLowerCase();
@@ -151,6 +170,8 @@ export interface Task {
   provider: string;
   model?: string;
   previous?: unknown; // données extraites de la page précédente du document
+  /** Préparation de la page au moment où le travail est pris. */
+  preparation: PagePreparation;
 }
 
 // Opérations réservées au traitement de la file (voir runner.ts).
@@ -159,6 +180,8 @@ export interface Queue {
   hasPending(): boolean;
   claim(): Task | null; // null aussi quand la file est en pause
   readImage(sha256: string): Buffer;
+  /** Image tournée et recadrée, tirée du cache ou calculée ; lève une ImageError si c'est impossible. */
+  preparedImage(sha256: string, preparation: PagePreparation): Promise<Buffer>;
   /** Pour que cancel() interrompe l'appel ; `model` : modèle réellement appelé, montré dans l'état de la file. */
   track(jobId: number, controller: AbortController, model?: string): void;
   isPaused(): boolean;
@@ -177,9 +200,19 @@ export type LocalStore = Store & {
   diff(jobId: number): FieldDiff[] | null; // proposition contre dernière relecture
 };
 
-export function openStore(dataDir: string, deps: { profiles: Map<string, Profile> }): LocalStore {
+export interface StoreDeps {
+  profiles: Map<string, Profile>;
+  /** Traitement d'image, à la place de sharp (essais : bibliothèque absente, nombre de calculs). */
+  prepareImage?: PrepareImage;
+}
+
+// sharp n'est chargé qu'au premier appel : une base sans page préparée ne le demande jamais.
+const prepareWithSharp: PrepareImage = async (image, preparation) => (await prepare(image, preparation)).bytes;
+
+export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   createDataDir(dataDir);
   const imageDir = join(dataDir, "store");
+  const prepared = createPreparedCache(join(dataDir, "prepared"), deps.prepareImage ?? prepareWithSharp);
   const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
   db.exec("PRAGMA busy_timeout = 5000");
   enableWal(db);
@@ -226,10 +259,20 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
       db.exec("PRAGMA user_version = 1");
     });
   }
+  if (version() < 2) {
+    transaction(() => {
+      if (version() >= 2) return;
+      db.exec(SETTINGS_TABLES);
+      db.exec("PRAGMA user_version = 2");
+    });
+  }
   if (version() < SCHEMA_VERSION) {
     transaction(() => {
       if (version() >= SCHEMA_VERSION) return;
-      db.exec(SETTINGS_TABLES);
+      for (const [table, column, type] of PREPARATION_COLUMNS) {
+        const known = all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
+        if (!known) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+      }
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
   }
@@ -240,12 +283,12 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
       .changes > 0;
 
   function extractionOf(jobId: number): Extraction | undefined {
-    const row = get<Record<string, string> & { duration_ms: number }>(
+    const row = get<Record<string, string> & { duration_ms: number; rotation: number; crop: string | null }>(
       "SELECT * FROM extractions WHERE job_id = ?", jobId);
     return row && {
       data: JSON.parse(row.data!), raw: row.raw!, provider: row.provider!, model: row.model!,
       profileId: row.profile_id!, profileVersion: row.profile_version!,
-      durationMs: row.duration_ms, createdAt: row.created_at!,
+      durationMs: row.duration_ms, createdAt: row.created_at!, preparation: toPreparation(row),
     };
   }
 
@@ -278,6 +321,7 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
       author: row.author,
       ...contextOf(row),
       ...(duplicate !== null && { duplicateOf: duplicate }),
+      preparation: toPreparation(row),
     };
   }
 
@@ -309,13 +353,16 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
   // Les images d'abord : une page enregistrée a toujours son fichier. Chaque contenu est lu une fois
   // puis relâché, pour qu'un gros dossier ne tienne pas tout entier en mémoire.
   const savePages = (pages: NewPage[]) => pages.map((page) => ({
-    name: page.name, mime: page.mime, sourceUrl: page.sourceUrl, sha256: saveImage(imageDir, page.bytes),
+    name: page.name, mime: page.mime, sourceUrl: page.sourceUrl, preparation: page.preparation,
+    sha256: saveImage(imageDir, page.bytes),
   }));
 
   function insertPage(documentId: number, index: number, page: ReturnType<typeof savePages>[number]): number {
     const pageId = insert(
-      `INSERT INTO pages (document_id, page_index, name, sha256, mime, source_url) VALUES (?, ?, ?, ?, ?, ?)`,
-      documentId, index, page.name, page.sha256, page.mime, page.sourceUrl ?? null);
+      `INSERT INTO pages (document_id, page_index, name, sha256, mime, source_url, rotation, crop)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      documentId, index, page.name, page.sha256, page.mime, page.sourceUrl ?? null,
+      page.preparation?.rotation ?? 0, cropColumn(page.preparation));
     return insert("INSERT INTO jobs (page_id, state, created_at) VALUES (?, 'pending', ?)", pageId, now());
   }
 
@@ -449,6 +496,27 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
     }
   }
 
+  const pageOf = (jobId: number) => get<{ sha256: string; rotation: number; crop: string | null }>(
+    "SELECT p.sha256, p.rotation, p.crop FROM jobs j JOIN pages p ON p.id = j.page_id WHERE j.id = ?", jobId);
+
+  function setPreparation(jobId: number, preparation: PagePreparation): boolean {
+    return run("UPDATE pages SET rotation = ?, crop = ? WHERE id = (SELECT page_id FROM jobs WHERE id = ?)",
+      preparation.rotation, cropColumn(preparation), jobId).changes > 0;
+  }
+
+  async function readPreparedImage(jobId: number): Promise<Buffer | null> {
+    const row = pageOf(jobId);
+    if (!row) return null;
+    const preparation = toPreparation(row);
+    if (isIdentity(preparation)) return readPageImage(jobId);
+    try {
+      return await prepared(row.sha256, preparation, () => readImage(imageDir, row.sha256));
+    } catch (error) {
+      if (["ENOENT", "ELOOP", "EMLINK"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
+      throw error;
+    }
+  }
+
   const isPaused = () => get("SELECT 1 FROM settings WHERE key = 'paused' AND value = '1'") !== undefined;
 
   function queueStatus(): QueueStatus {
@@ -534,10 +602,10 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
          WHERE id = (SELECT id FROM jobs WHERE state = 'pending' ORDER BY id LIMIT 1) RETURNING id`, now());
       if (!claimed) return null;
       const row = get<{
-        document_id: number; page_index: number; sha256: string; mime: string;
+        document_id: number; page_index: number; sha256: string; mime: string; rotation: number; crop: string | null;
         profile_id: string; provider: string; model: string | null;
       }>(
-        `SELECT p.document_id, p.page_index, p.sha256, p.mime, d.profile_id, d.provider, d.model
+        `SELECT p.document_id, p.page_index, p.sha256, p.mime, p.rotation, p.crop, d.profile_id, d.provider, d.model
          FROM jobs j JOIN pages p ON p.id = j.page_id JOIN documents d ON d.id = p.document_id
          WHERE j.id = ?`, claimed.id)!;
       const previous = get<{ data: string }>(
@@ -547,9 +615,11 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
         jobId: claimed.id, sha256: row.sha256, mime: row.mime, profileId: row.profile_id,
         provider: row.provider, model: row.model ?? undefined,
         previous: previous && JSON.parse(previous.data),
+        preparation: toPreparation(row),
       };
     },
     readImage: (sha256) => readImage(imageDir, sha256),
+    preparedImage: (sha256, preparation) => prepared(sha256, preparation, () => readImage(imageDir, sha256)),
     track: (jobId, controller, model) => void active.set(jobId, { controller, model }),
     isPaused,
     release: (jobId) => void active.delete(jobId),
@@ -558,10 +628,11 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
         if (!move(jobId, "done", "running")) return;
         run(
           `INSERT INTO extractions
-             (job_id, data, raw, provider, model, profile_id, profile_version, duration_ms, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (job_id, data, raw, provider, model, profile_id, profile_version, duration_ms, created_at, rotation, crop)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           jobId, JSON.stringify(extraction.data), extraction.raw, extraction.provider, extraction.model,
-          extraction.profileId, extraction.profileVersion, extraction.durationMs, now());
+          extraction.profileId, extraction.profileVersion, extraction.durationMs, now(),
+          extraction.preparation?.rotation ?? 0, cropColumn(extraction.preparation));
       });
     },
     fail(jobId, error) {
@@ -597,6 +668,8 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
          JOIN documents d ON d.id = p.document_id ${where}`, ...params)!.total;
     },
     readPageImage,
+    setPreparation,
+    readPreparedImage,
     nextToReview,
     listDocuments,
     lookupPages,

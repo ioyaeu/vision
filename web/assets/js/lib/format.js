@@ -31,3 +31,12 @@ export function formatBytes(bytes, locale) {
 export function formatNumber(value, locale) {
   return new Intl.NumberFormat(locale).format(value);
 }
+
+/** Part entre 0 et 1, en pour cent entiers ; une part ni nulle ni entière ne s'affiche jamais 0 % ou 100 %. */
+export function formatPercent(share, locale) {
+  if (typeof share !== "number" || !Number.isFinite(share)) return "";
+  let percent = Math.round(share * 100);
+  if (percent === 0 && share > 0) percent = 1;
+  if (percent === 100 && share < 1) percent = 99;
+  return new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }).format(percent / 100);
+}

@@ -31,19 +31,37 @@ export function providerChoices(providers) {
   });
 }
 
+const familyOf = (id) => id.split(":")[0];
+// Noms et familles qui évoquent la lecture de documents (qwen3-vl, llama3.2-vision, deepseek-ocr…).
+const READS_DOCUMENTS = /vl|vision|ocr/i;
+
+/** Le plus petit ; une taille inconnue passe après les autres, et l'ordre de la liste départage. */
+function smallest(models) {
+  const size = (model) => (typeof model.sizeBytes === "number" ? model.sizeBytes : Infinity);
+  return models.reduce((best, model) => (size(model) < size(best) ? model : best));
+}
+
 /**
- * Modèle à proposer : celui voulu s'il est disponible, sinon le premier de la liste qui convient
- * (`substituted` et `missing` le signalent). Liste indisponible ou vide : le modèle voulu est gardé.
+ * Modèle à proposer : celui voulu s'il est disponible (`substituted` et `missing` signalent le
+ * remplacement). Sinon, dans l'ordre : un modèle de la même famille (même nom avant « : ») ; pour
+ * lire une image, un modèle dont le nom ou la famille évoque la lecture de documents ; le premier
+ * de la liste. À égalité, le plus petit. Liste indisponible ou vide : le modèle voulu est gardé.
  * `vision: false` admet les modèles qui ne lisent pas d'images (interprète sans l'image).
+ * `avoid` (un nom ou une liste : les lecteurs du système) n'est proposé d'office que si rien d'autre ne convient.
  */
 export function pickModel(models, wanted, { vision = true, avoid } = {}) {
   const candidates = (Array.isArray(models) ? models : []).filter((model) => !vision || model.vision !== false);
   const asked = typeof wanted === "string" ? wanted : "";
   if (candidates.length === 0) return { id: asked, substituted: false };
   if (asked !== "" && candidates.some((model) => model.id === asked)) return { id: asked, substituted: false };
-  // `avoid` (le lecteur du système) n'est proposé d'office que si rien d'autre ne convient.
-  const first = (candidates.find((model) => model.id !== avoid) ?? candidates[0]).id;
-  return asked === "" ? { id: first, substituted: false } : { id: first, substituted: true, missing: asked };
+  const avoided = [avoid].flat();
+  const free = candidates.filter((model) => !avoided.includes(model.id));
+  const pool = free.length > 0 ? free : candidates;
+  if (asked === "") return { id: pool[0].id, substituted: false };
+  const family = pool.filter((model) => familyOf(model.id) === familyOf(asked));
+  const readers = vision ? pool.filter((model) => READS_DOCUMENTS.test(familyOf(model.id)) || READS_DOCUMENTS.test(model.family ?? "")) : [];
+  const chosen = family.length > 0 ? smallest(family) : readers.length > 0 ? smallest(readers) : pool[0];
+  return { id: chosen.id, substituted: true, missing: asked };
 }
 
 /** Interprètes proposables : tous quand l'image ne leur est pas transmise, sinon ceux qui lisent des images. */

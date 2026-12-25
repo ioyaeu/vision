@@ -220,9 +220,49 @@
   gap: var(--space-2);
 }
 
-/* Vignette : case à cocher libellée par le nom du fichier ; une page non retenue s'efface un peu. */
+/* Vignette : case à cocher libellée par le nom du fichier ; une page non retenue s'efface un peu.
+   L'image est un bouton : elle ouvre la page en grand pour la tourner et la recadrer. */
 .tile__thumb {
-  cursor: pointer;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: inherit;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.tile__thumb:disabled {
+  cursor: default;
+}
+
+.tile__thumb:focus-visible {
+  outline-offset: -3px;
+}
+
+/* Rotation enregistrée, montrée sur la vignette (et toujours dite par une pastille). */
+.tile__image--r90 {
+  transform: rotate(90deg) scale(0.92);
+}
+
+.tile__image--r180 {
+  transform: rotate(180deg);
+}
+
+.tile__image--r270 {
+  transform: rotate(270deg) scale(0.92);
+}
+
+.tile__prepared:empty {
+  display: none;
+}
+
+.prepare__status {
+  color: var(--text-secondary);
+}
+
+.prepare__status:empty {
+  display: none;
 }
 
 .tile__check {

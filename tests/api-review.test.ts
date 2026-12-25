@@ -221,7 +221,7 @@ describe("travaux", () => {
     assert.deepEqual(summary, {
       id: jobIds[0], documentId: 1, pageIndex: 0, pageName: "page-1.png", state: "done", attempts: 1, author: "local",
       profileId: "fiche", profileVersion: "2", provider: "ollama", model: "demande", usedModel: "demande",
-      durationMs: 9, reviews: 1, documentName: "Dossier", errors: [],
+      durationMs: 9, reviews: 1, documentName: "Dossier", errors: [], preparation: { rotation: 0, crop: null },
     });
     assert.equal(list.body.jobs[1].reviews, 0);
     assert.doesNotMatch(list.text, /Valeur/);

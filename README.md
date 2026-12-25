@@ -58,6 +58,31 @@ npm run vision -- submit <dossier> --profile ofpra-person \
 Il lit le français, le russe, l'allemand et l'italien. Il ne prend pas en charge le serbe : les
 lettres propres au cyrillique serbe sont fausses et `đ` est lu `d`.
 
+#### Lecteur Screen AI (facultatif, macOS)
+
+La lecture peut aussi être faite par la bibliothèque d'OCR « Screen AI » que Chrome télécharge
+pour ses propres besoins. macOS seulement pour l'instant ; Linux à venir.
+
+1. Dans Chrome, ouvrir `chrome://components`, chercher « Screen AI » et cliquer sur « Rechercher
+   des mises à jour » : s'il n'est pas là, Chrome le récupère.
+2. Compiler le petit programme qui la charge, puis nommer le lecteur `screen-ai` :
+
+```sh
+npm run build:screen-ai             # une fois ; demande Xcode ou ses outils en ligne de commande
+npm run vision -- submit <dossier> --profile ofpra-person \
+  --provider ollama-ocr --model screen-ai+bonsai-2:9b
+```
+
+Le composant est cherché dans `~/Library/Application Support/Google/Chrome/screen_ai/` (version
+la plus haute), ou dans le dossier donné par `VISION_SCREEN_AI_DIR`. L'interface propose
+`screen-ai` parmi les lecteurs quand le programme est compilé et le composant présent.
+
+La bibliothèque et ses modèles appartiennent à Google. Ils ne sont pas distribués avec ce
+projet, qui n'en contient aucun fichier : le programme les charge là où Chrome les a mis. Leur
+usage hors de Chrome n'est couvert par aucune licence publiée connue : à chacun d'en juger.
+Ses mesures, à côté de celles des autres lecteurs, sont dans
+[docs/mesures-modeles.md](docs/mesures-modeles.md).
+
 Les durées et la justesse mesurées par modèle sont dans [docs/mesures-modeles.md](docs/mesures-modeles.md).
 
 ## Lancer
@@ -122,13 +147,41 @@ Les montages nomment une combinaison de fournisseur, de modèles et d'options. �
 on choisit un montage ou, en détail, un fournisseur, puis « lecture directe » ou « double
 passe » (lecteur, interprète, et l'option de transmettre aussi l'image à l'interprète). Chaque
 modèle indique s'il est local ou distant, sa taille et la durée médiane mesurée sur ce poste.
-Si le modèle par défaut n'est pas disponible, le premier modèle de vision de la liste est
-proposé et l'écran le dit. Si la liste est indisponible, le nom du modèle se saisit librement.
+Si le modèle par défaut n'est pas disponible, un remplaçant est proposé et l'écran le dit : un
+modèle de la même famille (même nom avant « : »), sinon un modèle de vision dont le nom ou la
+famille évoque la lecture de documents (`vl`, `vision`, `ocr`), sinon le premier de la liste ;
+à égalité, le plus petit. Si la liste est indisponible, le nom du modèle se saisit librement.
 
 À la soumission, chaque vignette porte une case à cocher : seules les pages cochées sont
 envoyées (tout sélectionner, tout désélectionner, inverser, plage par Maj+clic). Les pages
 déjà traitées, reconnues par l'empreinte de leur image, sont encadrées, décochées par défaut,
 et renvoient vers leur travail.
+
+### Préparer les images : rotation et cadre
+
+Moins de pixels inutiles, c'est une lecture plus rapide par le modèle. Chaque page peut être
+tournée par quarts de tour et recadrée **avant l'envoi** :
+
+- un clic sur une vignette (ou Entrée) ouvre la page en grand : quarts de tour, cadre à tirer
+  par ses poignées ou à déplacer aux flèches du clavier (avec Maj : à grands pas), « Détecter
+  la page », « Réinitialiser », page précédente et suivante ;
+- « Appliquer ce cadre à toutes les pages » et « Appliquer cette rotation à toutes les pages »
+  traitent une série de captures identiques ; chaque page reste modifiable ;
+- « Détecter la page sur chaque image » propose un cadre pour tout le dossier, avec avancement
+  et annulation ; une page sans cadre sûr reste entière ;
+- la vignette dit ce qui est fait (« Recadrée : 41 % gardés », « Tournée de 90° »).
+
+Le cadre vise la feuille, pas le bloc de texte, avec une marge de sécurité : c'est une
+proposition, jamais imposée. La préparation est une donnée (rotation, cadre en fractions de
+l'image tournée) : **l'image d'origine et son empreinte ne changent jamais**. Le service
+prépare l'image au moment de l'envoyer au modèle, avec `sharp`, qui n'est chargé que si une
+page a une préparation ; sans lui, un travail préparé échoue avec un message qui le dit, et les
+pages sans préparation partent comme avant.
+
+À la relecture, le même outil montre l'originale avec son cadre ; la rotation et le cadre
+changés sont mémorisés, sans rien relancer. « Voir l'image envoyée au modèle » bascule sur
+l'image préparée. Chaque extraction garde la préparation avec laquelle elle a été faite : si
+elle a changé depuis, un bandeau le dit.
 
 ## API
 
@@ -146,14 +199,16 @@ et renvoient vers leur travail.
 | `POST /settings/providers/:id/test` | test de connexion sans image : `{"ok": true}` ou `{"ok": false, "code": "unreachable"\|"auth"\|"quota"\|"provider", "message": ...}` |
 | `GET /presets`, `POST /presets` | montages : `{"name", "provider", "model"?, "reader"?, "withImage"?}` ; nom unique, 100 caractères au plus |
 | `PUT /presets/:id`, `DELETE /presets/:id` | modifie (ou renomme) et supprime un montage |
-| `POST /documents` | soumet un document ; `name` et `reference` facultatifs |
+| `POST /documents` | soumet un document ; `name` et `reference` facultatifs ; chaque page peut porter `preparation` |
 | `GET /documents[?q=&limit=&offset=]` | documents, le plus récent d'abord : avancement, pages relues ; `total` avant pagination |
-| `POST /documents/:id/pages` | ajoute des pages à la suite : `{"pages": [...]}` ; une image déjà dans le document rend son travail existant |
+| `POST /documents/:id/pages` | ajoute des pages à la suite : `{"pages": [...]}` ; une image déjà dans le document rend son travail existant (et garde sa préparation) |
 | `POST /pages/lookup` | `{"sha256": [...]}` (1000 au plus) : pages déjà connues par l'empreinte de leur image, sans donnée extraite |
 | `GET /jobs` | résumé des travaux et `total` ; filtres `state`, `reviewed=true\|false`, `document=<id>`, `q=<texte>` ; `limit` (1 à 1000) et `offset` facultatifs |
-| `GET /jobs/:id` | état, avancement, extraction, relectures, différence |
+| `GET /jobs/:id` | état, avancement, extraction, relectures, différence ; `preparation` de la page et, dans `extraction`, celle avec laquelle elle a été lue |
 | `GET /jobs/:id/extraction` | proposition du modèle |
-| `GET /jobs/:id/image` | image de la page, octets d'origine |
+| `GET /jobs/:id/image[?prepared=1]` | image de la page, octets d'origine ; avec `prepared=1`, l'image tournée et recadrée telle qu'elle part au modèle |
+| `PUT /jobs/:id/preparation` | remplace la préparation : `{"rotation"?: 0\|90\|180\|270, "crop"?: {"x", "y", "width", "height"} \| null}` ; rend le travail, ne relance rien |
+| `POST /images/detect` | cadre de la feuille : `{"data": "<base64>"}` ou `{"jobId": ...}`, `rotation` facultative ; rend `{"box": {...}, "confidence": 0..1}` ou `{"box": null}` si rien n'est sûr |
 | `GET /jobs/:id/next?reviewed=false` | `{"id": ...}` : travail terminé non relu suivant (suite du document, puis le plus ancien ailleurs) ou `null` |
 | `POST /jobs/:id/reviews` | enregistre une relecture : `{"data": ...}` |
 | `POST /jobs/:id/cancel` | annule un travail en attente ou en cours |
@@ -173,9 +228,18 @@ Soumission :
   "profile": "ofpra-person",
   "provider": "ollama",
   "model": "nom-du-modele",
-  "pages": [{ "name": "page1.png", "data": "<image en base64>", "sourceUrl": "https://..." }]
+  "pages": [{
+    "name": "page1.png", "data": "<image en base64>", "sourceUrl": "https://...",
+    "preparation": { "rotation": 90, "crop": { "x": 0.28, "y": 0.02, "width": 0.44, "height": 0.9 } }
+  }]
 }
 ```
+
+`preparation` est facultative : `rotation` (0, 90, 180 ou 270, sens des aiguilles d'une montre)
+puis `crop`, en fractions (0 à 1) de l'image déjà tournée, origine en haut à gauche. Tout autre
+champ ou valeur hors bornes refuse la soumission entière. Le cadre de l'image entière est rendu
+`null`. Une préparation impossible répond `503 image_unavailable` (`sharp` absent) ou
+`422 image_unreadable`.
 
 `provider`, `model`, `sourceUrl`, `name` et `reference` (200 caractères au plus) sont facultatifs.
 Sans `name`, le document porte le nom de sa première page ; `submit` lui donne celui du dossier.
@@ -221,6 +285,8 @@ Variables d'environnement, ou fichier `.env` à la racine (modèle : `.env.examp
 | `VISION_ORIGINS` | aucune | autres origines navigateur autorisées, séparées par des virgules |
 | `VISION_MAX_IMAGE_BYTES` | `31457280` (30 Mo) | taille maximale d'une image |
 | `VISION_APPLE_OCR` | `tools/bin/apple-vision-ocr` | programme de lecture à la place d'Apple Vision |
+| `VISION_SCREEN_AI_DIR` | version la plus haute sous `~/Library/Application Support/Google/Chrome/screen_ai/` | dossier du composant Screen AI téléchargé par Chrome |
+| `VISION_SCREEN_AI_OCR` | `tools/bin/screen-ai-ocr` | programme de lecture à la place de Screen AI |
 | `OLLAMA_URL` | `http://localhost:11434` | serveur Ollama |
 | `GEMINI_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY` | | clés des fournisseurs distants ; elles priment sur celles enregistrées dans les réglages |
 | `VISION_SECRET_KEY` | fichier `secret.key` du dossier de données | clé de chiffrement des clés d'API enregistrées : 32 octets en base64 ou en hexadécimal (`openssl rand -base64 32`) ; une valeur invalide empêche de démarrer |
@@ -232,7 +298,9 @@ du seul propriétaire (mode 700) ; les droits d'un dossier existant ne sont pas 
 
 - `vision.sqlite` : documents, travaux, propositions des modèles, relectures, montages et clés d'API chiffrées ;
 - `secret.key` : clé de chiffrement des clés d'API, créée au premier démarrage si `VISION_SECRET_KEY` n'est pas définie (mode 600) ;
-- `store/` : copies des images, nommées par leur empreinte ;
+- `store/` : copies des images d'origine, nommées par leur empreinte, jamais modifiées ;
+- `prepared/` : images tournées et recadrées, gardées pour ne pas les recalculer (nom : empreinte
+  de l'originale et préparation) ; ce dossier peut être supprimé, il se reconstitue ;
 - `serve.lock` : verrou du service en cours.
 
 Git ignore `data/` et les fichiers `*.jsonl`. Un autre dossier de données placé dans le dépôt

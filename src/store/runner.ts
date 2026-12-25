@@ -1,5 +1,6 @@
 // Traitement de la file : un travail à la fois, dans l'ordre de soumission.
 import { setTimeout as delay } from "node:timers/promises";
+import { ImageError, isIdentity } from "../images/index.ts";
 import { renderPrompt, validateData } from "../profiles/index.ts";
 import type { Profile, Provider, Runner } from "../types.ts";
 import type { LocalStore, Task } from "./store.ts";
@@ -31,6 +32,8 @@ const isTransient = (error: unknown) =>
 const isProviderCode = (code: string) => (PROVIDER_ERROR_CODES as readonly string[]).includes(code);
 
 function toJobError(error: unknown, logError: (message: string) => void) {
+  // Préparation impossible (sharp absent, image illisible) : le message dit quoi faire, sans chemin du serveur.
+  if (error instanceof ImageError) return { code: "image", message: error.message, raw: undefined };
   const { code, raw } = Object(error) as { code?: unknown; raw?: unknown };
   let message = error instanceof Error ? error.message : String(error);
   // Une erreur système (ENOENT, SQLite…) cite des chemins du serveur : son détail reste au journal.
@@ -95,8 +98,12 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
     const profile = deps.profiles.get(task.profileId);
     if (!profile) throw new Error(`profil inconnu : ${task.profileId}`);
     const provider = deps.getProvider(task.provider);
+    // Sans préparation, les octets d'origine partent tels quels : aucun traitement d'image n'est chargé.
+    const image = isIdentity(task.preparation)
+      ? queue.readImage(task.sha256)
+      : await queue.preparedImage(task.sha256, task.preparation);
     const result = await provider.extract({
-      image: queue.readImage(task.sha256),
+      image,
       mime: task.mime,
       prompt: renderPrompt(profile, { previous: task.previous }),
       schema: profile.schema,
@@ -115,6 +122,7 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
     const extraction = {
       data: validation.data, raw: result.raw, provider: provider.id, model: result.model,
       profileId: profile.id, profileVersion: profile.version, durationMs: result.durationMs,
+      preparation: task.preparation,
     };
     return { write: () => queue.complete(task.jobId, extraction) };
   }

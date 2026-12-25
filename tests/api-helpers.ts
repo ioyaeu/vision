@@ -3,7 +3,7 @@ import { request } from "node:http";
 import type { IncomingHttpHeaders } from "node:http";
 import { connect } from "node:net";
 import type {
-  DocumentSummary, Job, JobFilter, JobState, JobSummary, KnownPage, NewDocument, NewPage, Profile, Provider,
+  DocumentSummary, Job, JobFilter, JobState, JobSummary, KnownPage, NewDocument, NewPage, PagePreparation, Profile, Provider,
   QueueStatus, Store, Validation,
 } from "../src/types.ts";
 
@@ -91,6 +91,14 @@ export class FakeStore implements Store {
   }
   readPageImage(jobId: number): Buffer | null {
     return this.jobs.has(jobId) ? PNG : null;
+  }
+  setPreparation(jobId: number, preparation: PagePreparation): boolean {
+    const job = this.jobs.get(jobId);
+    if (job) job.preparation = preparation;
+    return job !== undefined;
+  }
+  async readPreparedImage(jobId: number): Promise<Buffer | null> {
+    return this.readPageImage(jobId);
   }
   nextToReview(jobId: number): number | null {
     return this.#filtered({ state: "done", reviewed: false }).find((j) => j.id !== jobId)?.id ?? null;

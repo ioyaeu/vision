@@ -3,6 +3,7 @@
 // l'interprète reçoive aussi la page. « + » ne figure dans aucun nom de modèle Ollama.
 import { APPLE_VISION, readWithAppleVision } from "./apple-vision.ts";
 import { ProviderError, createDeadline, parseModelJson, parseUrl } from "./common.ts";
+import { SCREEN_AI, readWithScreenAi } from "./screen-ai.ts";
 import type { Target } from "./http.ts";
 import { splitModel } from "../shared/passes.ts";
 import type { Passes } from "../shared/passes.ts";
@@ -14,6 +15,12 @@ const MIN_READABLE_WORDS = 3;
 // Ollama décharge un modèle après 5 minutes sans appel : sur processeur, l'autre passe peut durer
 // davantage, et le premier serait rechargé à chaque page.
 const KEEP_ALIVE = "30m";
+
+// Lecteurs qui ne sont pas des modèles Ollama : la page est lue sur le poste, hors d'Ollama.
+const SYSTEM_READERS: Record<string, (image: Buffer, signal: AbortSignal) => Promise<string>> = {
+  [APPLE_VISION]: readWithAppleVision,
+  [SCREEN_AI]: readWithScreenAi,
+};
 
 // Consignes reprises de l'extension Chrome (src/providers/ollama-ocr.js).
 const TRANSCRIBE =
@@ -52,12 +59,11 @@ async function extract(request: ExtractRequest): Promise<ExtractResult> {
   const base = ollamaBaseUrl(request.baseUrl);
   const deadline = createDeadline(request, "Ollama");
   try {
-    // « apple-vision » n'est pas un modèle Ollama : la page est lue sur le poste, hors d'Ollama.
-    const apple = reader === APPLE_VISION;
-    if (!apple) assertLocalName(reader);
+    const systemReader = Object.hasOwn(SYSTEM_READERS, reader) ? SYSTEM_READERS[reader] : undefined;
+    if (!systemReader) assertLocalName(reader);
     assertLocalName(interpreter);
     // Les deux modèles sont vérifiés avant tout envoi et avant une lecture qui serait perdue.
-    const readerCapabilities = apple ? null : await checkModel(base, reader, deadline.signal);
+    const readerCapabilities = systemReader ? null : await checkModel(base, reader, deadline.signal);
     const interpreterCapabilities = await checkModel(base, interpreter, deadline.signal, { vision: withImage });
     const target: Target = { url: parseUrl(`${base}/api/chat`), label: "Ollama", signal: deadline.signal };
     const image = request.image.toString("base64");
@@ -73,8 +79,8 @@ async function extract(request: ExtractRequest): Promise<ExtractResult> {
       }, name);
 
     request.onStatus?.(`Lecture avec ${reader}.`);
-    const transcription = (apple
-      ? await readWithAppleVision(request.image, deadline.signal)
+    const transcription = (systemReader
+      ? await systemReader(request.image, deadline.signal)
       : await ask(reader, readerCapabilities, { content: readingPrompt(reader), images: [image] })
     ).trim();
     if (readableWords(transcription) < MIN_READABLE_WORDS) {

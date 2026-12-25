@@ -1,14 +1,17 @@
-// Soumission d'un dossier d'images : reconnaissance par empreinte, vignettes à la demande, envoi par lots.
+// Soumission d'un dossier d'images : reconnaissance par empreinte, vignettes à la demande, préparation
+// des pages (rotation, cadre) avant l'envoi, envoi par lots.
 import { append, badge, clear, h } from "../dom.js";
 import { planBatches, splitBatch } from "../lib/batches.js";
+import { applyCrop, applyRotation, countPrepared, isFull, keptShare, toPreparation, isIdentity } from "../lib/crop.js";
 import { folderName, selectImages } from "../lib/files.js";
-import { formatBytes, formatDateTime } from "../lib/format.js";
+import { formatBytes, formatDateTime, formatPercent } from "../lib/format.js";
 import { sha256Hex, toBase64 } from "../lib/hash.js";
 import { errorMessage } from "../lib/messages.js";
 import {
   applyAll, applyRange, countSelected, defaultSelected, invert, isSendable, knownKind, knownSummary, selectByKnown,
 } from "../lib/selection.js";
 import { createModelPicker } from "../model-picker.js";
+import { createPreparationDialog } from "../preparation-dialog.js";
 
 const LOOKUP_CHUNK = 1000;
 const NAME_MAX = 200;
@@ -58,7 +61,7 @@ export function mount(root, ctx) {
   let profiles = [];
   let providers = [];
   let pages = [];
-  let phase = "idle"; // idle | hashing | ready | sending | interrupted | done
+  let phase = "idle"; // idle | hashing | ready | detecting | sending | interrupted | done
   let documentId = null;
   let existing = null; // document reconnu : { id, name, count }
   let target = "new"; // new | existing
@@ -70,6 +73,8 @@ export function mount(root, ctx) {
   let hashed = 0;
   let nameTouched = false;
   let anchor = null; // dernière vignette cochée ou décochée : origine d'une plage (Maj+clic)
+  let detection = null; // détection sur tout le dossier en cours : { controller, done, total }
+  let detectionResult = "";
 
   ctx.setTitle(t("submit.title"));
 
@@ -148,9 +153,21 @@ export function mount(root, ctx) {
   const selectionBar = h("div", { class: "selection", role: "group", "aria-label": t("submit.selection"), hidden: true },
     h("div", { class: "selection__row" }, selectionCount, h("div", { class: "selection__actions" }, selectionCommands)),
     h("p", { class: "field__help", text: t("submit.selection.hint") }), knownBar);
+
+  // --- Préparation des pages : rotation et cadre, page par page ou pour tout le dossier ---
+  const prepareText = h("p", { class: "selection__count" });
+  const detectAllButton = h("button", { type: "button", class: "btn btn--small", text: t("submit.prepare.detectAll"), onclick: () => detectAll() });
+  const detectCancel = h("button", { type: "button", class: "btn btn--small", text: t("submit.prepare.cancel"), hidden: true, onclick: () => detection?.controller.abort() });
+  const detectProgress = h("progress", { class: "progress-bar", hidden: true, "aria-label": t("submit.prepare.progress.label") });
+  const detectStatus = h("p", { class: "prepare__status", role: "status", "aria-live": "polite" });
+  const prepareBar = h("div", { class: "selection prepare", role: "group", "aria-label": t("submit.prepare"), hidden: true },
+    h("div", { class: "selection__row" }, prepareText, h("div", { class: "selection__actions" }, detectAllButton, detectCancel)),
+    detectProgress, detectStatus,
+    h("p", { class: "field__help", text: t("submit.prepare.hint") }));
+
   const images = h("section", { class: "card", "aria-labelledby": "submit-images-title" },
     h("h2", { id: "submit-images-title", class: "card__title", text: t("submit.images") }),
-    dropzone, summary, hashProgress, recognition, selectionBar, grid);
+    dropzone, summary, hashProgress, recognition, selectionBar, prepareBar, grid);
 
   // --- Envoi ---
   const sendButton = h("button", { type: "button", class: "btn btn--primary", disabled: true, onclick: () => send() });
@@ -169,7 +186,36 @@ export function mount(root, ctx) {
   const loadError = h("p", { class: "notice notice--error", role: "alert", hidden: true });
   root.append(h("div", { class: "page submit" }, heading, loadError, settings, images, sendbar));
 
-  const busy = () => phase === "hashing" || phase === "sending";
+  const busy = () => phase === "hashing" || phase === "sending" || phase === "detecting";
+  /** Une page se prépare tant qu'elle n'est pas partie. */
+  const canPrepare = (page) => page.status === "ready" && !busy();
+
+  const encodeFile = async (file) => toBase64(new Uint8Array(await file.arrayBuffer()));
+  const detectPage = async (page, rotation, signal) => api.detect({ data: await encodeFile(page.file), rotation }, signal);
+
+  const dialog = createPreparationDialog({
+    t, locale,
+    pages: () => pages,
+    canEdit: canPrepare,
+    detect: (page, rotation) => detectPage(page, rotation),
+    onChange: (page) => {
+      renderTile(page);
+      renderPrepare();
+    },
+    onApply: (kind, source) => {
+      const editable = pages.map(canPrepare);
+      const next = kind === "crop" ? applyCrop(pages, source.crop, editable) : applyRotation(pages, source.rotation, editable);
+      pages.forEach((page, index) => {
+        if (!editable[index]) return;
+        page.rotation = next[index].rotation;
+        page.crop = next[index].crop;
+        renderTile(page);
+      });
+      renderPrepare();
+      return editable.filter(Boolean).length;
+    },
+  });
+  root.append(dialog.element);
 
   // Vignettes créées à l'approche de la zone visible, libérées en s'en éloignant.
   const observer = new IntersectionObserver((entries) => {
@@ -238,7 +284,7 @@ export function mount(root, ctx) {
     }
     pages = kept.map((item, index) => ({
       index, file: item.file, name: item.name, size: item.size, sha: null, known: null, selected: true,
-      status: "ready", jobId: null, error: "", url: null, refs: null,
+      status: "ready", jobId: null, error: "", url: null, refs: null, rotation: 0, crop: null,
     }));
     for (const page of pages) {
       page.refs = tile(page);
@@ -251,6 +297,10 @@ export function mount(root, ctx) {
   function reset() {
     token += 1;
     observer.disconnect();
+    dialog.close();
+    detection?.controller.abort();
+    detection = null;
+    detectionResult = "";
     for (const page of pages) releaseThumb(page);
     pages = [];
     anchor = null;
@@ -301,23 +351,33 @@ export function mount(root, ctx) {
     // Case réelle, libellée par le nom du fichier : Espace la coche ou la décoche.
     const box = h("input", { type: "checkbox", id: boxId, checked: true });
     box.addEventListener("click", (event) => toggle(page, box.checked, event.shiftKey));
-    const thumb = h("div", { class: "tile__thumb" }, image);
-    // Un clic sur l'image vaut un clic sur la case.
-    thumb.addEventListener("click", (event) => toggle(page, !page.selected, event.shiftKey));
+    // La vignette ouvre la page en grand pour la tourner et la recadrer (clic, Entrée ou Espace).
+    const thumb = h("button", { type: "button", class: "tile__thumb", "aria-label": t("submit.prepare.open", { page: page.name }), title: t("submit.prepare.open.title") }, image);
+    thumb.addEventListener("click", () => {
+      if (canPrepare(page)) dialog.open(page.index, thumb);
+    });
+    const prepared = h("div", { class: "tile__status tile__prepared" });
     const element = h("li", { class: "tile", dataset: { index: String(page.index) } },
       thumb,
       h("div", { class: "tile__body" },
         h("div", { class: "check tile__check" }, box,
           h("label", { for: boxId, class: "tile__name", text: page.name, title: page.name, dir: "auto" })),
         h("p", { class: "tile__size", text: formatBytes(page.size, locale) }),
-        status, detail));
-    return { element, image, status, detail, box };
+        status, prepared, detail));
+    return { element, image, status, detail, box, thumb, prepared };
   }
 
   function renderTile(page) {
-    const { element, status, detail, box } = page.refs;
+    const { element, status, detail, box, thumb, prepared, image } = page.refs;
     clear(status);
     clear(detail);
+    clear(prepared);
+    thumb.disabled = !canPrepare(page);
+    // Rotation visible sur la vignette, et toujours dite par une pastille ; le cadre, par la part gardée.
+    for (const turn of [90, 180, 270]) image.classList.toggle(`tile__image--r${turn}`, page.rotation === turn);
+    if (!isFull(page.crop)) prepared.append(badge("accent", t("submit.prepare.cropped", { share: formatPercent(keptShare(page.crop), locale) })));
+    if (page.rotation !== 0) prepared.append(badge("accent", t("submit.prepare.rotated", { degrees: page.rotation })));
+    element.classList.toggle("is-prepared", prepared.children.length > 0);
     const selectable = canSelect(page);
     const sending = included(page);
     box.checked = sending;
@@ -423,6 +483,72 @@ export function mount(root, ctx) {
       h("a", { class: "link", href: `#/travaux?q=${encodeURIComponent(name)}`, target: "_blank", rel: "noopener", text: t("submit.existing.open") })));
   }
 
+  // --- Préparation de tout le dossier ---
+  function renderPrepare() {
+    const editable = pages.filter((page) => page.status === "ready");
+    const counts = countPrepared(editable);
+    prepareBar.hidden = pages.length === 0 || phase === "hashing";
+    prepareText.textContent = t("submit.prepare.summary", { cropped: counts.cropped, rotated: counts.rotated, total: pages.length });
+    detectAllButton.disabled = busy() || phase === "done" || editable.length === 0;
+    detectCancel.hidden = phase !== "detecting";
+    detectProgress.hidden = phase !== "detecting";
+    if (detection) {
+      detectProgress.max = detection.total;
+      detectProgress.value = detection.done;
+      detectStatus.textContent = t("submit.prepare.progress", { done: detection.done, total: detection.total });
+    } else {
+      detectStatus.textContent = detectionResult;
+    }
+  }
+
+  /** Propose un cadre pour chaque page encore à envoyer ; une page sans cadre sûr reste entière. */
+  async function detectAll() {
+    if (busy()) return;
+    const mine = token;
+    const before = phase;
+    const targets = pages.filter((page) => page.status === "ready");
+    const run = (detection = { controller: new AbortController(), done: 0, total: targets.length });
+    let found = 0;
+    let failure = "";
+    phase = "detecting";
+    detectionResult = "";
+    refresh();
+    detectCancel.focus();
+    for (const page of targets) {
+      if (run.controller.signal.aborted) break;
+      try {
+        const result = await detectPage(page, page.rotation, run.controller.signal);
+        if (destroyed || mine !== token) return;
+        if (result?.box) {
+          page.crop = result.box;
+          found += 1;
+        } else {
+          page.crop = null;
+        }
+      } catch (error) {
+        if (destroyed || mine !== token) return;
+        if (run.controller.signal.aborted) break;
+        // Image trop grosse ou illisible : cette page reste entière, les autres continuent.
+        if (![413, 415, 422].includes(error.status)) {
+          failure = errorMessage(t, error);
+          break;
+        }
+        page.crop = null;
+      }
+      run.done += 1;
+      renderTile(page);
+      renderPrepare();
+    }
+    const cancelled = run.controller.signal.aborted;
+    detection = null;
+    phase = before;
+    const counts = { found, whole: run.done - found, done: run.done, total: run.total };
+    detectionResult = failure ? t("submit.prepare.failed", { ...counts, reason: failure })
+      : t(cancelled ? "submit.prepare.cancelled" : "submit.prepare.result", counts);
+    refresh();
+    detectAllButton.focus();
+  }
+
   function refresh(tiles = true) {
     const pending = pages.filter(included);
     const sent = pages.filter((page) => page.status === "sent").length;
@@ -436,6 +562,8 @@ export function mount(root, ctx) {
       renderRecognition();
       for (const page of pages) renderTile(page);
     }
+    renderPrepare();
+    if (dialog.isOpen) dialog.refresh();
     const counts = countSelected(pages, sendOptions());
     const knownCounts = knownSummary(pages);
     selectionBar.hidden = pages.length === 0 || phase === "hashing";
@@ -469,8 +597,10 @@ export function mount(root, ctx) {
   }
 
   // --- Envoi par lots ---
+  /** La préparation part avec la page : le service garde l'original et prépare l'image avant le modèle. */
   async function encode(page) {
-    return { name: page.name, data: toBase64(new Uint8Array(await page.file.arrayBuffer())) };
+    const preparation = toPreparation(page.rotation, page.crop);
+    return { name: page.name, data: await encodeFile(page.file), ...(!isIdentity(preparation) && { preparation }) };
   }
 
   /** Après une coupure pendant la création : retrouve le document si le service l'avait bien créé. */
@@ -496,6 +626,7 @@ export function mount(root, ctx) {
     if (busy()) return;
     const mine = token;
     if (target === "existing" && documentId === null) documentId = existing.id;
+    dialog.close();
     phase = "sending";
     stopRequested = false;
     stopButton.disabled = false;
@@ -594,6 +725,8 @@ export function mount(root, ctx) {
       destroyed = true;
       token += 1;
       observer.disconnect();
+      detection?.controller.abort();
+      dialog.destroy();
       picker.destroy();
       for (const page of pages) releaseThumb(page);
     },

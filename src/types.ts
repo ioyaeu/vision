@@ -55,8 +55,16 @@ export interface Provider {
 
 // --- Stockage et file (src/store/index.ts) ---
 export type JobState = "pending" | "running" | "done" | "error" | "cancelled";
+/**
+ * Préparation d'une page avant affichage et envoi au modèle : quart de tour dans le sens des aiguilles
+ * d'une montre, puis cadre gardé, en fractions (0 à 1) de l'image déjà tournée. L'image d'origine et
+ * son empreinte ne changent jamais.
+ */
+export type PageRotation = 0 | 90 | 180 | 270;
+export interface PageBox { x: number; y: number; width: number; height: number }
+export interface PagePreparation { rotation: PageRotation; crop: PageBox | null }
 // bytes peut être lu à la demande (accesseur) : ne le lire qu'une fois.
-export interface NewPage { name: string; bytes: Buffer; mime: string; sourceUrl?: string }
+export interface NewPage { name: string; bytes: Buffer; mime: string; sourceUrl?: string; preparation?: PagePreparation }
 export interface NewDocument {
   profileId: string;
   profileVersion: string;
@@ -70,6 +78,8 @@ export interface NewDocument {
 export interface Extraction {
   data: unknown; raw: string; provider: string; model: string;
   profileId: string; profileVersion: string; durationMs: number; createdAt: string;
+  /** Préparation avec laquelle la page a été lue ; absente : image d'origine. */
+  preparation?: PagePreparation;
 }
 export interface Review { data: unknown; author: string; createdAt: string }
 export interface JobError { code: string; message: string; raw?: string; at: string }
@@ -101,6 +111,8 @@ export interface Job extends JobContext {
   extraction?: Extraction;
   reviews: Review[];
   duplicateOf?: number; // job d'une extraction existante pour la même image
+  /** Préparation enregistrée de la page ; la changer ne relance rien. */
+  preparation?: PagePreparation;
 }
 /** Travail sans les données extraites, les relectures ni les réponses brutes des modèles. */
 export type JobSummary = Omit<Job, "extraction" | "reviews" | "errors"> & {
@@ -156,6 +168,13 @@ export interface Store {
   countJobs(filter?: JobFilter): number;
   /** Octets d'origine de la page d'un travail ; null si le travail ou le fichier manque. */
   readPageImage(jobId: number): Buffer | null;
+  /** Remplace la préparation de la page d'un travail, sans rien relancer ; false si le travail est inconnu. */
+  setPreparation(jobId: number, preparation: PagePreparation): boolean;
+  /**
+   * Image de la page telle qu'elle part au modèle (cache sur disque) ; sans préparation, les octets
+   * d'origine. null si le travail ou le fichier manque ; lève une ImageError si le traitement échoue.
+   */
+  readPreparedImage(jobId: number): Promise<Buffer | null>;
   /** Travail terminé non relu suivant : pages suivantes du même document, puis le plus ancien ailleurs. */
   nextToReview(jobId: number): number | null;
   listDocuments(filter?: { q?: string }, range?: ListRange): { documents: DocumentSummary[]; total: number };

@@ -50,15 +50,42 @@ describe("modèle proposé", () => {
     assert.deepEqual(pickModel(installed, "qwen3-vl:8b"), { id: "qwen3-vl:8b", substituted: false });
   });
 
-  test("sinon le premier modèle de vision de la liste, et c'est dit", () => {
-    assert.deepEqual(pickModel(installed, "qwen3-vl:4b-instruct"), { id: "gemma3:4b", substituted: true, missing: "qwen3-vl:4b-instruct" });
+  test("sinon un modèle de la même famille que le défaut, et c'est dit", () => {
+    assert.deepEqual(pickModel(installed, "qwen3-vl:4b-instruct"), { id: "qwen3-vl:8b", substituted: true, missing: "qwen3-vl:4b-instruct" });
+  });
+
+  test("même famille : le plus petit, une taille inconnue passant après", () => {
+    const sized = (id: string, sizeBytes?: number): ModelLike => ({ ...model(id), ...(sizeBytes !== undefined && { sizeBytes }) });
+    const family = [sized("gemma3:270m", 1), sized("qwen3-vl:32b", 30), sized("qwen3-vl:inconnu"), sized("qwen3-vl:8b", 6), sized("qwen3-vl:2b", 2)];
+    assert.equal(pickModel(family, "qwen3-vl:4b-instruct").id, "qwen3-vl:2b");
+    // « qwen3 » n'est pas la famille « qwen3-vl » : le préfixe entier avant « : » compte.
+    assert.equal(pickModel([sized("qwen3:1b", 1), sized("qwen3-vl:8b", 6)], "qwen3-vl:4b").id, "qwen3-vl:8b");
+    // Sans taille connue : l'ordre de la liste.
+    assert.equal(pickModel([model("qwen3-vl:8b"), model("qwen3-vl:2b")], "qwen3-vl:4b").id, "qwen3-vl:8b");
+  });
+
+  test("sinon un modèle de lecture de documents (vl, vision, ocr dans le nom ou la famille), le plus petit", () => {
+    const sized = (id: string, sizeBytes: number, family?: string): ModelLike => ({ ...model(id), sizeBytes, ...(family && { family }) });
+    const list = [sized("gemma3:270m", 1), sized("llama3.2-vision:11b", 8), sized("deepseek-ocr:3b", 6), sized("lecteur:7b", 5, "qwen25vl")];
+    assert.deepEqual(pickModel(list, "absent:1b"), { id: "lecteur:7b", substituted: true, missing: "absent:1b" });
+    assert.equal(pickModel(list.slice(0, 3), "absent:1b").id, "deepseek-ocr:3b");
+    assert.equal(pickModel(list.slice(0, 2), "absent:1b").id, "llama3.2-vision:11b");
+    // Un modèle sans vision ne compte pas, quel que soit son nom.
+    assert.equal(pickModel([sized("gemma3:270m", 1), { ...sized("texte-ocr:1b", 1), vision: false }], "absent:1b").id, "gemma3:270m");
+  });
+
+  test("sinon le premier modèle de vision de la liste", () => {
+    assert.deepEqual(pickModel([model("texte", false), model("gemma3:4b"), model("gemma3:270m")], "absent:1b"), { id: "gemma3:4b", substituted: true, missing: "absent:1b" });
   });
 
   test("un interprète sans image peut être un modèle sans vision", () => {
     assert.deepEqual(pickModel(installed, "absent", { vision: false }), { id: "bonsai-2:9b", substituted: true, missing: "absent" });
     assert.deepEqual(pickModel(installed, "bonsai-2:9b", { vision: false }), { id: "bonsai-2:9b", substituted: false });
     // Avec l'image, un modèle sans vision ne convient pas, même demandé.
-    assert.deepEqual(pickModel(installed, "bonsai-2:9b"), { id: "gemma3:4b", substituted: true, missing: "bonsai-2:9b" });
+    assert.deepEqual(pickModel(installed, "bonsai-2:9b"), { id: "qwen3-vl:8b", substituted: true, missing: "bonsai-2:9b" });
+    // Sans l'image, le nom n'a pas à évoquer la lecture de documents : le premier de la liste.
+    assert.equal(pickModel([model("llama3.2-vision:11b"), model("gemma3:4b", false)], "absent", { vision: false }).id, "llama3.2-vision:11b");
+    assert.equal(pickModel([model("gemma3:4b", false), model("llama3.2-vision:11b")], "absent", { vision: false }).id, "gemma3:4b");
   });
 
   test("un lecteur de remplacement est un modèle, le lecteur du système seulement à défaut", () => {
@@ -66,6 +93,11 @@ describe("modèle proposé", () => {
     assert.deepEqual(pickModel(readers, "absent", { avoid: "apple-vision" }), { id: "gemma3:4b", substituted: true, missing: "absent" });
     assert.deepEqual(pickModel(readers, "apple-vision", { avoid: "apple-vision" }), { id: "apple-vision", substituted: false });
     assert.deepEqual(pickModel([model("apple-vision")], "absent", { avoid: "apple-vision" }), { id: "apple-vision", substituted: true, missing: "absent" });
+    // Plusieurs lecteurs du système : aucun n'est proposé d'office tant qu'un modèle convient.
+    const system = ["apple-vision", "screen-ai"];
+    assert.equal(pickModel([model("apple-vision"), model("screen-ai"), model("gemma3:4b")], "absent", { avoid: system }).id, "gemma3:4b");
+    assert.equal(pickModel([model("apple-vision"), model("screen-ai")], "absent", { avoid: system }).id, "apple-vision");
+    assert.equal(pickModel([model("screen-ai"), model("gemma3:4b")], "screen-ai", { avoid: system }).id, "screen-ai");
   });
 
   test("sans modèle voulu : le premier, sans rien signaler", () => {

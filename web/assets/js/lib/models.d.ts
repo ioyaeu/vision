@@ -15,7 +15,7 @@ export function splitModel(model: string | undefined | null): Passes | null;
 export function joinModel(passes: Passes): string;
 export function providerChoices(providers: readonly ProviderLike[]): ProviderChoice[];
 export function pickModel(
-  models: readonly ModelLike[] | null | undefined, wanted: string | undefined | null, options?: { vision?: boolean; avoid?: string },
+  models: readonly ModelLike[] | null | undefined, wanted: string | undefined | null, options?: { vision?: boolean; avoid?: string | readonly string[] },
 ): { id: string; substituted: boolean; missing?: string };
 export function interpreterChoices(interpreters: readonly ModelLike[] | null | undefined, withImage: boolean): ModelLike[];
 export function toTarget(selection: Selection, providers: readonly ProviderLike[]): Target;

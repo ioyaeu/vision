@@ -8,6 +8,8 @@
 - [ ] 2.1 Tests en échec : choix de la consigne par modèle et par motif, consignes de double passe
 - [ ] 2.2 Implémenter
 
+- [ ] 2.3 Tests en échec puis code : règles de mesure par champ, prises en compte par l'évaluation
+
 ## 3. API et interface
 
 - [ ] 3.1 Tests en échec puis routes : profils, versions, essai d'un brouillon

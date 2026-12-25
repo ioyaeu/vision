@@ -1,7 +1,7 @@
 // Règles de la file et de la relecture : état « à relire », groupes, page suivante, erreurs par champ.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { formatBytes, formatDuration } from "../web/assets/js/lib/format.js";
+import { formatBytes, formatDuration, formatPercent } from "../web/assets/js/lib/format.js";
 import {
   displayState, estimateRemainingMs, fieldErrors, groupByDocument, hasActive, needsReview, neighbor,
   nextToReview, parseRaw, queriesFor, shouldRefresh,
@@ -200,5 +200,15 @@ describe("formatage", () => {
     assert.equal(plain(formatBytes(2_500_000, "fr")), "2,5 Mo");
     assert.equal(plain(formatBytes(2_500_000, "en")), "2.5 MB");
     assert.equal(plain(formatBytes(900, "fr")), "900 octets");
+  });
+
+  test("parts de l'image", () => {
+    assert.equal(plain(formatPercent(0.412, "fr")), "41 %");
+    assert.equal(plain(formatPercent(0.412, "en")), "41%");
+    assert.equal(plain(formatPercent(1, "fr")), "100 %");
+    // Jamais « 0 % » ni « 100 % » pour une part qui n'est ni nulle ni entière.
+    assert.equal(plain(formatPercent(0.001, "fr")), "1 %");
+    assert.equal(plain(formatPercent(0.999, "fr")), "99 %");
+    assert.equal(formatPercent(Number.NaN, "fr"), "");
   });
 });

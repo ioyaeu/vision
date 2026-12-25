@@ -11,6 +11,7 @@ import type { Target } from "./http.ts";
 import { mistralCatalog } from "./mistral.ts";
 import { httpError, isCloudName, isRelayed, ollamaBaseUrl, readsImages } from "./ollama.ts";
 import { openaiCatalog } from "./openai.ts";
+import { SCREEN_AI, screenAiAvailable } from "./screen-ai.ts";
 
 export interface ModelInfo {
   id: string;
@@ -139,8 +140,10 @@ async function ollamaInventory(options: ModelsOptions, signal: AbortSignal): Pro
 }
 
 function splitOcrModels(models: ModelInfo[]): OcrModels {
-  const apple: ModelInfo[] = appleVisionAvailable() ? [{ id: APPLE_VISION, local: true, vision: true, thinking: false }] : [];
-  return { readers: [...apple, ...models.filter((model) => model.vision)], interpreters: models };
+  // Lecteurs du système, proposés seulement là où ils peuvent tourner.
+  const system = [[APPLE_VISION, appleVisionAvailable()], [SCREEN_AI, screenAiAvailable()]] as const;
+  const readers: ModelInfo[] = system.flatMap(([id, available]) => (available ? [{ id, local: true, vision: true, thinking: false }] : []));
+  return { readers: [...readers, ...models.filter((model) => model.vision)], interpreters: models };
 }
 
 // --- API ---

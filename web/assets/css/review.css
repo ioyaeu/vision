@@ -147,6 +147,14 @@
   cursor: grabbing;
 }
 
+/* La feuille a la taille de l'image tournée ; l'image et le cadre de recadrage s'y placent. */
+.viewer__sheet {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  will-change: transform;
+}
+
 .viewer__image {
   position: absolute;
   left: 50%;
@@ -154,7 +162,30 @@
   max-width: none;
   transform-origin: center;
   pointer-events: none;
-  will-change: transform;
+}
+
+.viewer__extras {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.viewer__status {
+  min-height: 28px;
+  padding: var(--space-1) var(--space-4);
+  border-bottom: 1px solid var(--divider);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.viewer__notice:empty {
+  display: none;
+}
+
+.viewer__changed {
+  margin: var(--space-2) var(--space-4);
 }
 
 .viewer__message {

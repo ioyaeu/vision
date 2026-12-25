@@ -114,7 +114,8 @@ describe("Ollama", () => {
   test("double passe : lecteurs à vision, interprètes avec ou sans vision", async () => {
     await withServer(ollama, async (url) => {
       const { readers, interpreters } = await listOcrModels({ baseUrl: url });
-      const local = readers.filter((model) => model.id !== "apple-vision");
+      // Les lecteurs du système (Apple Vision, Screen AI) s'ajoutent en tête là où ils sont disponibles.
+      const local = readers.filter((model) => model.id !== "apple-vision" && model.id !== "screen-ai");
       assert.deepEqual(local.map((model) => model.id), ["qwen3-vl:8b-instruct", "gemma4:latest", "deepseek-ocr:3b", "ancien-modele"]);
       assert.ok(local.every((model) => model.vision && model.local));
       assert.deepEqual(

@@ -9,8 +9,8 @@ import {
 
 // Valeur de l'option « Autre modèle… » : un nom de modèle ne contient pas d'espace.
 const OTHER = " autre ";
-// Lecteur du système (hors Ollama) : proposé dans la liste, mais pas comme remplaçant d'office d'un modèle absent.
-const APPLE_VISION = "apple-vision";
+// Lecteurs du système (hors Ollama) : proposés dans la liste, mais pas comme remplaçants d'office d'un modèle absent.
+const SYSTEM_READERS = ["apple-vision", "screen-ai"];
 
 /** Liste déroulante de modèles, avec repli en champ libre (liste indisponible, ou « Autre modèle… »). */
 function modelField(id, label, t, onInput) {
@@ -314,7 +314,7 @@ export function createModelPicker(ctx, options = {}) {
         selection[name] = control.value;
       };
       if (doubleMode) {
-        propose(readerControl, "reader", data?.readers ?? null, selection.reader ?? "", true, APPLE_VISION);
+        propose(readerControl, "reader", data?.readers ?? null, selection.reader ?? "", true, SYSTEM_READERS);
         propose(interpreterControl, "interpreter", data ? interpreterChoices(data.interpreters, selection.withImage === true) : null,
           selection.interpreter ?? "", selection.withImage === true);
       } else {

@@ -49,8 +49,22 @@ async function request(method, path, { params, body, signal } = {}) {
   return payload;
 }
 
+/** Réponse qui n'est pas du JSON (image) ; les erreurs, elles, sont en JSON comme ailleurs. */
+async function blob(path, params) {
+  let response;
+  try {
+    response = await fetch(address(path, params), { cache: "no-store", credentials: "same-origin" });
+  } catch {
+    throw new ApiError(0, "network", "", undefined);
+  }
+  if (response.ok) return response.blob();
+  const failure = (await response.json().catch(() => undefined))?.error ?? {};
+  throw new ApiError(response.status, typeof failure.code === "string" ? failure.code : `http_${response.status}`,
+    typeof failure.message === "string" ? failure.message : "", failure.details);
+}
+
 const get = (path, params, signal) => request("GET", path, { params, signal });
-const post = (path, body = {}) => request("POST", path, { body });
+const post = (path, body = {}, signal) => request("POST", path, { body, signal });
 const put = (path, body) => request("PUT", path, { body });
 const remove = (path) => request("DELETE", path);
 const segment = (value) => encodeURIComponent(String(value));
@@ -82,4 +96,10 @@ export const api = {
   updatePreset: (id, preset) => put(`presets/${segment(id)}`, preset),
   deletePreset: (id) => remove(`presets/${segment(id)}`),
   imageUrl: (id) => address(`jobs/${id}/image`).href,
+  // Préparation d'une page : la modifier ne relance rien.
+  setPreparation: (id, preparation) => put(`jobs/${id}/preparation`, preparation),
+  /** Image telle qu'elle part au modèle (tournée, recadrée). */
+  preparedImage: (id) => blob(`jobs/${id}/image`, { prepared: 1 }),
+  /** `{ data, rotation }` ou `{ jobId, rotation }` : cadre proposé `{ box, confidence }`, ou `{ box: null }`. */
+  detect: (body, signal) => post("images/detect", body, signal),
 };

@@ -1,13 +1,16 @@
 // Relecture d'une page : image à gauche, formulaire tiré du profil à droite.
 import { badge, clear, h, isEditable } from "../dom.js";
+import { samePreparation } from "../lib/crop.js";
 import { FormState } from "../lib/form-state.js";
 import { formatDateTime, formatDuration } from "../lib/format.js";
 import { displayState, fieldErrors, neighbor, nextToReview, parseRaw } from "../lib/jobs.js";
 import { errorMessage } from "../lib/messages.js";
 import { buildForm } from "../lib/schema-form.js";
-import { createViewer } from "../viewer.js";
+import { createPreparationTool } from "../preparation-tool.js";
 
 const REFRESH_MS = 5000;
+/** Délai avant d'enregistrer la préparation, pour ne pas écrire à chaque touche du clavier. */
+const SAVE_PREPARATION_MS = 400;
 const BADGE = { pending: "neutral", running: "accent", review: "warning", reviewed: "success", error: "danger", cancelled: "neutral" };
 
 export function mount(root, ctx, route) {
@@ -18,6 +21,12 @@ export function mount(root, ctx, route) {
   let job = null;
   let siblings = [];
   let viewer = null;
+  let tool = null;
+  /** Préparation affichée, et son enregistrement en attente ou en cours. */
+  let preparation = null;
+  let preparationTimer = null;
+  let preparationSaving = Promise.resolve();
+  let previewUrl = null;
   let state = null;
   let form = null;
   let saving = false;
@@ -78,7 +87,70 @@ export function mount(root, ctx, route) {
   }
   document.addEventListener("keydown", onKey);
 
+  // --- Préparation de la page : rotation et cadre enregistrés, rien n'est relancé ---
+  const preparationNotice = h("p", { class: "notice notice--warning viewer__changed", role: "status", hidden: true, text: t("review.preparation.changed") });
+  const previewToggle = h("button", {
+    type: "button", class: "btn btn--small", "aria-pressed": "false", text: t("review.preparation.preview"), title: t("review.preparation.preview.hint"),
+    onclick: () => togglePreview(),
+  });
+
+  function renderPreparationNotice() {
+    // L'extraction garde la préparation avec laquelle elle a été faite : un écart est dit, rien n'est relancé.
+    preparationNotice.hidden = !job?.extraction || samePreparation(preparation, job.extraction.preparation);
+  }
+
+  /** Enregistre tout de suite la préparation en attente ; les écritures se suivent dans l'ordre. */
+  function flushPreparation() {
+    if (preparationTimer === null) return preparationSaving;
+    clearTimeout(preparationTimer);
+    preparationTimer = null;
+    const value = preparation;
+    preparationSaving = preparationSaving.then(() => api.setPreparation(id, value)).then(() => {}, (error) => {
+      if (!destroyed) ctx.toast(t("review.preparation.failed", { reason: errorMessage(t, error) }), "error");
+    });
+    return preparationSaving;
+  }
+
+  function onPreparation(value, { final }) {
+    preparation = value;
+    renderPreparationNotice();
+    if (!final) return;
+    clearTimeout(preparationTimer);
+    preparationTimer = setTimeout(flushPreparation, SAVE_PREPARATION_MS);
+  }
+
+  function releasePreview() {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+  }
+
+  /** Bascule entre l'originale avec son cadre et l'image telle qu'elle part au modèle. */
+  async function togglePreview() {
+    if (!tool || previewToggle.getAttribute("aria-disabled") === "true") return;
+    if (previewUrl) {
+      tool.setPreview(null);
+      releasePreview();
+      previewToggle.setAttribute("aria-pressed", "false");
+      return;
+    }
+    previewToggle.setAttribute("aria-disabled", "true");
+    try {
+      await flushPreparation();
+      const image = await api.preparedImage(id);
+      if (destroyed) return;
+      previewUrl = URL.createObjectURL(image);
+      tool.setPreview(previewUrl);
+      previewToggle.setAttribute("aria-pressed", "true");
+    } catch (error) {
+      if (!destroyed) ctx.toast(errorMessage(t, error), "error");
+    } finally {
+      previewToggle.removeAttribute("aria-disabled");
+    }
+  }
+
   function onVisibility() {
+    // Onglet masqué ou fermé : la préparation en attente est enregistrée sans délai.
+    if (document.visibilityState === "hidden") flushPreparation();
     if (document.visibilityState === "visible" && job && (job.state === "pending" || job.state === "running")) load(false);
   }
   document.addEventListener("visibilitychange", onVisibility);
@@ -97,9 +169,18 @@ export function mount(root, ctx, route) {
           siblings = (result.jobs ?? []).filter((item) => item.documentId === job.documentId);
           renderHeader();
         }).catch(() => {});
-        viewer = createViewer({ src: api.imageUrl(id), alt: t("viewer.alt", { page: job.pageName }), t });
-        viewerSlot.append(viewer.element);
+        preparation = job.preparation ?? { rotation: 0, crop: null };
+        tool = createPreparationTool({
+          t, locale, src: api.imageUrl(id), alt: t("viewer.alt", { page: job.pageName }), preparation, fit: "width", collapsible: true,
+          detect: (rotation) => api.detect({ jobId: id, rotation }),
+          onChange: onPreparation,
+        });
+        viewer = tool.viewer;
+        viewer.extras.append(previewToggle);
+        tool.notice.append(preparationNotice);
+        viewerSlot.append(tool.element);
       }
+      renderPreparationNotice();
       if (changed) {
         renderHeader();
         renderPane(profiles, first);
@@ -475,7 +556,10 @@ export function mount(root, ctx, route) {
       clearTimeout(timer);
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("visibilitychange", onVisibility);
-      viewer?.destroy();
+      // Une préparation modifiée juste avant de quitter l'écran est encore enregistrée.
+      flushPreparation();
+      releasePreview();
+      tool?.destroy();
     },
   };
 }

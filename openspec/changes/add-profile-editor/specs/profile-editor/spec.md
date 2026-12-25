@@ -25,6 +25,21 @@ Un profil SHALL porter une consigne par défaut et des consignes propres à des 
 - **WHEN** un modèle a sa propre consigne
 - **THEN** elle est utilisée à la place de la consigne par défaut, et l'interface montre laquelle s'applique
 
+### Requirement: Règles de mesure par champ
+Un profil SHALL pouvoir déclarer, pour chaque champ, qu'une valeur proposée alors que la relecture est vide n'est pas comptée comme une erreur, ou que le champ est exclu des mesures.
+
+#### Scenario: Champ volontairement non saisi
+- **WHEN** un champ porte cette règle et que le modèle le remplit alors que la relecture le laisse vide
+- **THEN** l'évaluation ne le compte ni comme juste ni comme ajouté à tort
+
+#### Scenario: Champ demandé mais non transmis
+- **WHEN** un champ est marqué comme non transmis
+- **THEN** le modèle le remplit, l'interface le présente à part des champs à relire, et il n'entre ni dans les mesures ni dans ce qui est envoyé à la destination
+
+#### Scenario: Autre profil
+- **WHEN** un profil ne déclare aucune règle de mesure
+- **THEN** tous ses champs sont évalués de la même façon
+
 ### Requirement: Archivage
 Un profil SHALL pouvoir être archivé sans que ses travaux ni ses relectures disparaissent.
 
