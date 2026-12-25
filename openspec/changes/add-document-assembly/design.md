@@ -34,13 +34,18 @@ Une page rend une liste de segments :
 - `continues_previous` : voir D1.
 Le numéro de page imprimé et les titres courants ne font pas partie du texte.
 
+### D7. Lire en russe moderne, réécrire en orthographe ancienne
+Constat de l'utilisateur, éprouvé avec un modèle performant : les modèles lisent le russe d'avant la réforme mais rendent du russe moderne, et les moteurs d'OCR poussent dans le même sens. Exiger la lecture fidèle des lettres anciennes va contre leur pente. La voie fiable est en deux temps : le modèle lit et rend du russe moderne ; une seconde étape lui fait réécrire ce texte en orthographe prérévolutionnaire, dont il applique bien les règles (environ 99 % de résultats valides sur les relectures de l'utilisateur).
+Le profil porte donc deux textes par segment : `text` (lu, moderne) et `text_old_orthography` (réécrit). Le second est une reconstruction, marquée comme telle : l'image reste la référence. La réécriture se fait sur le bloc assemblé plutôt que page par page, pour ne pas couper un mot ou une phrase.
+C'est une étape de transformation déclarée par le profil (consigne, champ source, champ cible), réutilisable ailleurs : modernisation, traduction, résumé.
+Alternative écartée : demander la transcription fidèle en une passe, que les modèles ne tiennent pas.
+
 ## Risks / Trade-offs
 
 - [Un « suite » faux soude deux ordres] → signalement D5 ; correction d'une case à la relecture.
-- [Orthographe russe d'avant la réforme : lecteurs non mesurés sur ce texte] → mesure préalable sur quelques pages relues à la main.
+- [La réécriture en orthographe ancienne peut différer de la page (une graphie propre à l'imprimeur, une coquille d'époque)] → texte marqué comme reconstruit, image accessible depuis chaque passage.
 - [Un ordre absent du recueil ou hors séquence] → aucun bloc inventé ; les numéros manquants sont listés.
 
 ## Open Questions
 
 - Les champs de D6 conviennent-ils pour les articles à publier ?
-- Garde-t-on l'orthographe d'origine dans le bloc assemblé, avec une version modernisée à côté ?

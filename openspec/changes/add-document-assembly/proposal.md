@@ -6,9 +6,10 @@ Un texte suivi ne s'arrête pas aux bords des pages. Dans le recueil d'ordres (�
 
 - Un profil `prikaz` : une page rend la liste de ses segments de texte, chacun rattaché à un ordre, avec l'indication « suite de la page précédente ».
 - Une étape d'assemblage, générique : pour un profil qui déclare une clé de regroupement et un champ de texte, les segments des pages successives sont réunis en blocs.
+- Une étape de transformation d'un bloc, déclarée par le profil : pour `prikaz`, la réécriture du texte lu (russe moderne) en orthographe d'avant la réforme.
 - Un écran pour lire les blocs assemblés d'un document et les exporter.
 
-Hors périmètre : l'envoi vers WordPress (connecteur, changement suivant), la modernisation de l'orthographe, la traduction.
+Hors périmètre : l'envoi vers WordPress (connecteur, changement suivant), la traduction.
 
 ## Capabilities
 

@@ -57,3 +57,14 @@ L'assemblage MUST être piloté par les règles du profil, sans champ propre à 
 #### Scenario: Profil sans assemblage
 - **WHEN** un profil ne déclare aucune règle d'assemblage
 - **THEN** ses documents ne proposent pas de blocs assemblés
+
+### Requirement: Transformation d'un bloc
+Un profil SHALL pouvoir déclarer une transformation du texte assemblé par un modèle, dont le résultat est conservé à côté du texte lu et marqué comme produit par transformation.
+
+#### Scenario: Réécriture en orthographe ancienne
+- **WHEN** le profil déclare une réécriture et qu'un bloc est assemblé
+- **THEN** le bloc présente le texte lu et le texte réécrit, le second étant signalé comme reconstruit
+
+#### Scenario: Bloc corrigé
+- **WHEN** le texte lu d'un bloc change après une relecture
+- **THEN** sa transformation est signalée comme périmée jusqu'à ce qu'elle soit refaite
