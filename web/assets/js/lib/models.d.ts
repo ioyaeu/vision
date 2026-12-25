@@ -10,7 +10,7 @@ export interface Selection {
   provider: string; mode: "direct" | "double";
   model?: string; reader?: string; interpreter?: string; withImage?: boolean;
 }
-export interface KeyLike { source: "env" | "stored" | null; lastFour?: string; updatedAt?: string; unreadable?: boolean; stored?: boolean }
+export interface KeyLike { source: "env" | "stored" | null; lastFour?: string; updatedAt?: string; unreadable?: boolean; envAlso?: boolean }
 export function splitModel(model: string | undefined | null): Passes | null;
 export function joinModel(passes: Passes): string;
 export function providerChoices(providers: readonly ProviderLike[]): ProviderChoice[];
@@ -23,3 +23,4 @@ export function toSelection(target: Target, providers: readonly ProviderLike[]):
 export function crossesToRemote(wasLocal: boolean | null, isLocal: boolean): boolean;
 export function medianFor(medians: Record<string, number> | null | undefined, id: string): number | null;
 export function keyState(key: KeyLike | null | undefined): "none" | "env" | "stored" | "unreadable";
+export function keyVariable(providerId: string): string;

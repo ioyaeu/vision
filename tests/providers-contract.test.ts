@@ -1,21 +1,19 @@
 // Contrat commun : le même comportement attendu des quatre fournisseurs.
-import { describe, test, beforeEach } from "node:test";
+import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_PROVIDER, ProviderError, getProvider, listProviders } from "../src/providers/index.ts";
-import { IMAGE, SHOW_VISION, closedUrl, fakeServer, isOllamaShow, json, reply, request } from "./providers-helpers.ts";
+import { IMAGE, SHOW_VISION, closedUrl, fakeServer, isOllamaShow, json, reply, request, withKey } from "./providers-helpers.ts";
 
 const KEYS: Record<string, string> = {
-  gemini: "GEMINI_API_KEY",
-  openai: "OPENAI_API_KEY",
-  mistral: "MISTRAL_API_KEY",
+  gemini: "VISION_GEMINI_API_KEY",
+  openai: "VISION_OPENAI_API_KEY",
+  mistral: "VISION_MISTRAL_API_KEY",
 };
 // Le contrat commun porte sur un modèle unique ; « ollama-ocr » (deux modèles) a ses propres tests.
 const IDS = ["ollama", "gemini", "openai", "mistral"];
 const ALL = ["ollama", "ollama-ocr", "gemini", "openai", "mistral"];
 
-beforeEach(() => {
-  for (const name of Object.values(KEYS)) process.env[name] = "cle-fictive-de-test";
-});
+const GENERIC = (variable: string) => variable.replace(/^VISION_/, "");
 
 const failsWith = (code: string, check: (error: ProviderError) => void = () => {}) => (error: unknown) => {
   assert.ok(error instanceof ProviderError, `ProviderError attendue, reçu : ${String(error)}`);
@@ -37,7 +35,8 @@ test("un fournisseur inconnu est refusé", () => {
 
 for (const id of IDS) {
   describe(`contrat ${id}`, () => {
-    const provider = () => getProvider(id);
+    const bare = () => getProvider(id);
+    const provider = () => (KEYS[id] ? withKey(bare(), "cle-fictive-de-test") : bare());
 
     test("réponse conforme : données, brut, modèle et durée", async () => {
       const server = await fakeServer((call, res) => reply(call, res, '{"nom":"DURAND Camille"}'));
@@ -156,13 +155,14 @@ for (const id of IDS) {
     if (variable) {
       for (const value of [undefined, "   "]) {
         test(`clé ${value === undefined ? "absente" : "vide"} : erreur nommant ${variable}, sans appel réseau`, async () => {
-          if (value === undefined) delete process.env[variable];
-          else process.env[variable] = value;
           const server = await fakeServer((call, res) => reply(call, res, "{}"));
           try {
             await assert.rejects(
-              provider().extract(request(server.url)),
-              failsWith("missing_key", (error) => assert.match(error.message, new RegExp(variable))),
+              bare().extract(request(server.url, { apiKey: value })),
+              failsWith("missing_key", (error) => {
+                assert.match(error.message, new RegExp(`\\b${variable}\\b`));
+                assert.match(error.message, /Réglages/);
+              }),
             );
             assert.equal(server.calls.length, 0);
           } finally {
@@ -170,6 +170,28 @@ for (const id of IDS) {
           }
         });
       }
+
+      // Une clé qui traîne dans l'environnement du poste n'est jamais ramassée, quel que soit son nom.
+      test("le fournisseur appelé directement ne lit aucune variable d'environnement", async () => {
+        const stray = "CLE-QUI-TRAINE-4Rt7YuP2";
+        const names = [GENERIC(variable), variable];
+        const before = names.map((name) => process.env[name]);
+        for (const name of names) process.env[name] = stray;
+        const server = await fakeServer((call, res) => reply(call, res, "{}"));
+        try {
+          await assert.rejects(bare().extract(request(server.url)), failsWith("missing_key", (error) => {
+            assert.equal(error.message.includes(stray), false);
+            assert.equal(new RegExp(`(?<!VISION_)${GENERIC(variable)}`).test(error.message), false, "le nom générique n'est pas cité");
+          }));
+          assert.equal(server.calls.length, 0);
+        } finally {
+          await server.close();
+          names.forEach((name, index) => {
+            if (before[index] === undefined) delete process.env[name];
+            else process.env[name] = before[index];
+          });
+        }
+      });
     }
   });
 }

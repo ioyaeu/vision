@@ -12,6 +12,7 @@ import { main } from "../src/cli.ts";
 import { loadConfig } from "../src/api/config.ts";
 import type { Modules } from "../src/api/modules.ts";
 import { startService } from "../src/api/service.ts";
+import { ollamaBaseUrl } from "../src/providers/ollama.ts";
 import type { Runner } from "../src/types.ts";
 import { FakeStore, GIF, JPEG, PNG, WEBP, call, getProvider, listProviders, profiles } from "./api-helpers.ts";
 
@@ -68,10 +69,17 @@ describe("configuration", () => {
     assert.equal(config.maxImageBytes, 30 * 1024 * 1024);
   });
 
+  test("l'adresse générique OLLAMA_URL est ignorée : sans VISION_OLLAMA_URL, l'adresse locale par défaut", () => {
+    assert.equal(loadConfig({ OLLAMA_URL: "http://adresse-fictive.invalid:11434" }).ollamaUrl, undefined);
+    assert.equal(loadConfig({ OLLAMA_URL: "http://adresse-fictive.invalid:11434", VISION_OLLAMA_URL: "http://mac:11434" }).ollamaUrl, "http://mac:11434");
+    // Sans adresse donnée, les fournisseurs locaux visent le poste.
+    assert.equal(ollamaBaseUrl(undefined), "http://localhost:11434");
+  });
+
   test("variables d'environnement", () => {
     const config = loadConfig({
       VISION_DATA: "/tmp/x", VISION_PORT: "9000", VISION_HOST: "::1",
-      VISION_ORIGINS: "chrome-extension://abc, http://localhost:3000 ,", OLLAMA_URL: "http://mac:11434",
+      VISION_ORIGINS: "chrome-extension://abc, http://localhost:3000 ,", VISION_OLLAMA_URL: "http://mac:11434",
       VISION_MAX_IMAGE_BYTES: "1000",
     });
     assert.equal(config.dataDir, "/tmp/x");
@@ -253,7 +261,7 @@ describe("serve", () => {
   test("démarre l'API puis le traitement, et s'arrête proprement", async () => {
     const f = fakes();
     const dataDir = join(root, "service-1");
-    const service = await startService(config(dataDir, { OLLAMA_URL: "http://mac:11434" }), f.modules);
+    const service = await startService(config(dataDir, { VISION_OLLAMA_URL: "http://mac:11434" }), f.modules);
     assert.equal(statSync(dataDir).mode & 0o777, 0o700);
     assert.match(service.url, /^http:\/\/127\.0\.0\.1:\d+$/);
     assert.equal((await call(`${service.url}/jobs`)).status, 200);

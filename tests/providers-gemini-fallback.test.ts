@@ -1,9 +1,9 @@
-import { test, beforeEach } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createGeminiProvider } from "../src/providers/gemini.ts";
-import { ARRAY_SCHEMA, fakeServer, json, request } from "./providers-helpers.ts";
+import { ARRAY_SCHEMA, fakeServer, json, request, withKey } from "./providers-helpers.ts";
 
-beforeEach(() => { process.env.GEMINI_API_KEY = "cle-gemini-fictive"; });
+const gemini = () => withKey(createGeminiProvider(), "cle-gemini-fictive");
 
 const PEOPLE = [{ nom: "DURAND Camille", sexe: "F" }];
 const answer = { candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(PEOPLE) }] } }] };
@@ -15,7 +15,7 @@ test("schéma refusé (400) : un seul nouvel appel sans schéma", async () => {
     } else json(res, 200, answer);
   });
   try {
-    const result = await createGeminiProvider().extract(request(server.url, { schema: ARRAY_SCHEMA }));
+    const result = await gemini().extract(request(server.url, { schema: ARRAY_SCHEMA }));
     assert.deepEqual(result.data, PEOPLE);
     assert.equal(server.calls.length, 2);
     assert.equal(server.calls[1].body.generationConfig.responseMimeType, "application/json");
@@ -25,7 +25,7 @@ test("schéma refusé (400) : un seul nouvel appel sans schéma", async () => {
 test("autre erreur 400 : pas de repli", async () => {
   const server = await fakeServer((_call, res) => json(res, 400, { error: { message: "image illisible" } }));
   try {
-    await assert.rejects(createGeminiProvider().extract(request(server.url, { schema: ARRAY_SCHEMA })), { code: "provider" });
+    await assert.rejects(gemini().extract(request(server.url, { schema: ARRAY_SCHEMA })), { code: "provider" });
     assert.equal(server.calls.length, 1);
   } finally { await server.close(); }
 });

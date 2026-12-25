@@ -18,7 +18,7 @@ export interface RunnerDeps {
   profiles: Map<string, Profile>;
   getProvider: (id: string) => Provider;
   ollamaUrl?: string;
-  /** Clé d'un fournisseur distant (environnement, sinon clé enregistrée) ; absente : le fournisseur lit sa variable. */
+  /** Clé d'un fournisseur distant (clé enregistrée, sinon variable VISION_…) ; absente : le travail échoue faute de clé. */
   resolveKey?: (providerId: string) => string | undefined;
   pollMs?: number; // détection des soumissions faites par un autre processus
   logError?: (message: string) => void;

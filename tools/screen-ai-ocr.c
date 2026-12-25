@@ -2,12 +2,16 @@
 // d'OCR « Screen AI » de Chrome, une ligne par ligne du document.
 // macOS seulement pour l'instant (Linux à venir) ; compiler avec « npm run build:screen-ai ».
 //
-// La bibliothèque et ses modèles appartiennent à Google. Ils ne sont ni distribués ni copiés par
-// ce projet : ce programme les charge depuis l'endroit où Chrome les a téléchargés, dans le profil
-// de l'utilisateur (chrome://components, « Screen AI », « Rechercher des mises à jour »).
+// La bibliothèque et ses modèles appartiennent à Google. Ils ne sont pas distribués par ce projet :
+// ce programme les charge depuis le dossier qu'on lui désigne, ou depuis l'endroit où Chrome les a
+// téléchargés, dans le profil de l'utilisateur (chrome://components, « Screen AI », « Rechercher
+// des mises à jour »).
 //
 // Dossier du composant : variable VISION_SCREEN_AI_DIR, sinon la version la plus haute sous
-// ~/Library/Application Support/Google/Chrome/screen_ai/.
+// ~/Library/Application Support/Google/Chrome/screen_ai/. Le service résout lui-même le dossier
+// (VISION_SCREEN_AI_DIR, puis la copie locale vendor/screen-ai faite par « npm run screen-ai:copy »,
+// puis le profil de Chrome : src/providers/screen-ai.ts) et le passe toujours par cette variable ;
+// lancé seul, ce programme ne connaît pas le dépôt et ne voit donc pas la copie locale.
 //
 // --light : modèle léger, plus rapide et moins juste.
 // --raw   : fragments dans l'ordre rendu par la bibliothèque, sans recomposition des lignes.
@@ -301,7 +305,7 @@ int main(int argc, char **argv) {
 
   // 2. Bibliothèque, chargée depuis le dossier où Chrome l'a téléchargée.
   if (!find_component()) {
-    fail(EXIT_NO_COMPONENT, "composant Screen AI introuvable (dans Chrome : chrome://components, « Screen AI », « Rechercher des mises à jour » ; ou VISION_SCREEN_AI_DIR)");
+    fail(EXIT_NO_COMPONENT, "composant Screen AI introuvable (dans Chrome : chrome://components, « Screen AI », « Rechercher des mises à jour » ; ou une copie locale : npm run screen-ai:copy ; ou VISION_SCREEN_AI_DIR)");
   }
   char library[PATH_MAX];
   if ((size_t)snprintf(library, sizeof library, "%s/" LIBRARY, component_dir) >= sizeof library) fail(EXIT_NO_COMPONENT, "chemin du composant trop long");

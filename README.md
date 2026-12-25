@@ -26,7 +26,7 @@ npm install
 ```
 
 Pour le fournisseur par défaut, [Ollama](https://ollama.com) doit tourner (ici ou sur une
-autre machine, voir `OLLAMA_URL`) avec un modèle de vision installé. Sans `--model`, c'est
+autre machine, voir `VISION_OLLAMA_URL`) avec un modèle de vision installé. Sans `--model`, c'est
 `qwen3-vl:8b-instruct` qui est utilisé :
 
 ```sh
@@ -73,13 +73,29 @@ npm run vision -- submit <dossier> --profile ofpra-person \
   --provider ollama-ocr --model screen-ai+bonsai-2:9b
 ```
 
-Le composant est cherché dans `~/Library/Application Support/Google/Chrome/screen_ai/` (version
-la plus haute), ou dans le dossier donné par `VISION_SCREEN_AI_DIR`. L'interface propose
-`screen-ai` parmi les lecteurs quand le programme est compilé et le composant présent.
+Chrome peut retirer un composant dont il ne se sert plus, et une mise à jour peut en changer la
+structure. Pour ne pas en dépendre, gardez-en une copie locale :
+
+```sh
+npm run screen-ai:copy              # copie la version la plus haute dans vendor/screen-ai/<version>/
+npm run screen-ai:copy -- --force   # recopie une version déjà présente
+npm run screen-ai:copy -- <dossier> # depuis un autre dossier que le profil de Chrome
+```
+
+La commande affiche la version et la taille copiées ; une version déjà copiée n'est pas remplacée
+sans `--force`, et une version copiée reste stable quoi que fasse Chrome ensuite. La copie reste
+sur ce poste : `vendor/` n'est pas suivi par git, et ces fichiers ne doivent pas être redistribués.
+
+Le composant est cherché, dans cet ordre : dans le dossier donné par `VISION_SCREEN_AI_DIR` ; dans
+la copie locale `vendor/screen-ai/` (version la plus haute) ; dans
+`~/Library/Application Support/Google/Chrome/screen_ai/` (version la plus haute). L'interface
+propose `screen-ai` parmi les lecteurs quand le programme est compilé et le composant présent,
+copie locale comprise.
 
 La bibliothèque et ses modèles appartiennent à Google. Ils ne sont pas distribués avec ce
-projet, qui n'en contient aucun fichier : le programme les charge là où Chrome les a mis. Leur
-usage hors de Chrome n'est couvert par aucune licence publiée connue : à chacun d'en juger.
+projet, dont le dépôt n'en contient aucun fichier : le programme les charge depuis votre copie
+locale ou là où Chrome les a mis. Leur usage hors de Chrome n'est couvert par aucune licence
+publiée connue : à chacun d'en juger.
 Ses mesures, à côté de celles des autres lecteurs, sont dans
 [docs/mesures-modeles.md](docs/mesures-modeles.md).
 
@@ -101,6 +117,8 @@ les prend depuis le dossier courant.
   par champ portent sur les personnes appariées ; celles des pages en échec sont comptées dans
   `persons.notEvaluated`. Les durées moyenne, médiane, minimale et maximale portent sur les
   pages réussies. `--out` écrit le rapport dans un fichier ; `--timeout` fixe le délai par page.
+  Pour un fournisseur distant, `eval` lit la clé dans la variable `VISION_…_API_KEY` : il n'ouvre
+  pas la base et n'emploie donc pas une clé enregistrée dans les réglages.
 - `submit` met en file les images PNG, JPEG et WebP du dossier (reconnues par leur contenu),
   une page par image, dans l'ordre des noms (`page2` avant `page10`). Les sous-dossiers et les
   fichiers cachés sont ignorés. Une image trop grosse annule toute la soumission.
@@ -127,8 +145,8 @@ les réglages (`#/reglages`).
 
 L'écran des réglages montre une carte par fournisseur :
 
-- l'état de sa clé d'API (absente, de l'environnement, enregistrée avec ses quatre derniers
-  caractères), un champ pour l'enregistrer et un bouton pour la supprimer ;
+- l'état de sa clé d'API (aucune, enregistrée ici, de l'environnement avec le nom de sa variable ;
+  les quatre derniers caractères de la clé employée), un champ pour l'enregistrer et un bouton pour la supprimer ;
 - « Tester la connexion », qui n'envoie aucune image et dit ce qui échoue (injoignable, clé
   refusée, quota) ;
 - « Rafraîchir les modèles », qui relit les modèles réellement disponibles (Ollama : ceux
@@ -136,9 +154,13 @@ L'écran des réglages montre une carte par fournisseur :
 
 Une clé enregistrée est chiffrée (AES-256-GCM) avant d'être écrite dans la base ; l'API ne la
 rend jamais. La clé de chiffrement vient de `VISION_SECRET_KEY` ; à défaut elle est créée dans
-`secret.key`, dans le dossier de données, lisible du seul propriétaire. Une clé définie dans
-l'environnement (`GEMINI_API_KEY`…) prime sur la clé enregistrée. Si la clé de chiffrement est
-perdue ou changée, les clés enregistrées sont signalées illisibles et sont à ressaisir.
+`secret.key`, dans le dossier de données, lisible du seul propriétaire. La clé enregistrée
+dans les réglages prime. À défaut, le service lit la variable dédiée à vision
+(`VISION_GEMINI_API_KEY`, `VISION_OPENAI_API_KEY`, `VISION_MISTRAL_API_KEY`). Il ne ramasse pas
+les clés qui traînent : aucune autre variable du poste n'est lue, même si elle porte le nom
+habituel du fournisseur. Si la clé de chiffrement est
+perdue ou changée, les clés enregistrées sont signalées illisibles : elles sont à ressaisir ou à
+supprimer, et la variable d'environnement ne sert pas tant qu'une clé illisible est en place.
 Avec `secret.key` dans le même dossier que la base, le chiffrement protège une copie de la base
 seule (sauvegarde, export), pas un accès complet au dossier : sur un serveur, donner
 `VISION_SECRET_KEY` comme secret du conteneur.
@@ -285,10 +307,10 @@ Variables d'environnement, ou fichier `.env` à la racine (modèle : `.env.examp
 | `VISION_ORIGINS` | aucune | autres origines navigateur autorisées, séparées par des virgules |
 | `VISION_MAX_IMAGE_BYTES` | `31457280` (30 Mo) | taille maximale d'une image |
 | `VISION_APPLE_OCR` | `tools/bin/apple-vision-ocr` | programme de lecture à la place d'Apple Vision |
-| `VISION_SCREEN_AI_DIR` | version la plus haute sous `~/Library/Application Support/Google/Chrome/screen_ai/` | dossier du composant Screen AI téléchargé par Chrome |
+| `VISION_SCREEN_AI_DIR` | copie locale `vendor/screen-ai/`, sinon profil de Chrome (`~/Library/Application Support/Google/Chrome/screen_ai/`), version la plus haute | dossier du composant Screen AI |
 | `VISION_SCREEN_AI_OCR` | `tools/bin/screen-ai-ocr` | programme de lecture à la place de Screen AI |
-| `OLLAMA_URL` | `http://localhost:11434` | serveur Ollama |
-| `GEMINI_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY` | | clés des fournisseurs distants ; elles priment sur celles enregistrées dans les réglages |
+| `VISION_OLLAMA_URL` | `http://localhost:11434` | serveur Ollama ; seule cette variable est lue, pas une adresse Ollama définie ailleurs sur le poste |
+| `VISION_GEMINI_API_KEY`, `VISION_OPENAI_API_KEY`, `VISION_MISTRAL_API_KEY` | | clés des fournisseurs distants, employées seulement si aucune clé n'est enregistrée dans les réglages ; les variables sans le préfixe `VISION_` sont ignorées |
 | `VISION_SECRET_KEY` | fichier `secret.key` du dossier de données | clé de chiffrement des clés d'API enregistrées : 32 octets en base64 ou en hexadécimal (`openssl rand -base64 32`) ; une valeur invalide empêche de démarrer |
 
 ## Où vont les données
@@ -303,16 +325,17 @@ du seul propriétaire (mode 700) ; les droits d'un dossier existant ne sont pas 
   de l'originale et préparation) ; ce dossier peut être supprimé, il se reconstitue ;
 - `serve.lock` : verrou du service en cours.
 
-Git ignore `data/` et les fichiers `*.jsonl`. Un autre dossier de données placé dans le dépôt
+Git ignore `data/`, `vendor/` (copie locale de Screen AI) et les fichiers `*.jsonl`. Un autre dossier de données placé dans le dépôt
 ne serait pas ignoré.
 
 Les documents contiennent des données personnelles. Avec Ollama sur ce poste, rien ne sort
 de la machine : les modèles « cloud » d'Ollama sont refusés. Avec un fournisseur distant
 (Gemini, OpenAI, Mistral), **l'image et la consigne
-lui sont envoyées**. Avec `OLLAMA_URL` vers une autre machine, elles y sont envoyées.
+lui sont envoyées**. Avec `VISION_OLLAMA_URL` vers une autre machine, elles y sont envoyées ;
+sans cette variable, le service ne s'adresse qu'à l'Ollama du poste (`http://localhost:11434`).
 
-Les clés d'API viennent de l'environnement ou, à défaut, des réglages, où elles sont chiffrées
-dans la base : elles ne sont ni en clair sur le disque, ni dans les journaux, ni dans les réponses.
+Les clés d'API viennent des réglages, où elles sont chiffrées dans la base, ou, à défaut, des
+variables `VISION_…_API_KEY` : elles ne sont ni en clair sur le disque, ni dans les journaux, ni dans les réponses.
 
 ## Profils
 

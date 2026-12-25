@@ -9,17 +9,17 @@ import { listModels, listOcrModels, testConnection } from "../src/providers/mode
 import { closedUrl, fakeServer, json } from "./providers-helpers.ts";
 import type { Call, Handler } from "./providers-helpers.ts";
 
-const ENV_KEYS: Record<string, string> = {
-  GEMINI_API_KEY: "SECRET-env-gemini-7Qx2LmN8",
-  OPENAI_API_KEY: "SECRET-env-openai-9Zk3VbT6",
-  MISTRAL_API_KEY: "SECRET-env-mistral-5Hd8JsQ2",
+// Clés données en option par l'appelant : la liste des modèles ne lit aucune variable d'environnement.
+const KEYS: Record<string, string> = {
+  gemini: "SECRET-env-gemini-7Qx2LmN8",
+  openai: "SECRET-env-openai-9Zk3VbT6",
+  mistral: "SECRET-env-mistral-5Hd8JsQ2",
 };
 const OPTION_KEY = "SECRET-option-3Fg6KpW1zR8v";
 const leaks = (value: unknown) =>
-  [...Object.values(ENV_KEYS), OPTION_KEY].some((secret) => (inspect(value, { depth: 8 }) + JSON.stringify(value)).includes(secret));
+  [...Object.values(KEYS), OPTION_KEY].some((secret) => (inspect(value, { depth: 8 }) + JSON.stringify(value)).includes(secret));
 
 beforeEach(() => {
-  Object.assign(process.env, ENV_KEYS);
   delete process.env.VISION_APPLE_OCR;
 });
 afterEach(() => {
@@ -240,7 +240,7 @@ const remote = (id: string, vision = true, thinking = false) => ({ id, local: fa
 describe("Gemini", () => {
   test("catalogue paginé, réduit aux modèles de génération ; clé en en-tête, jamais dans l'adresse", async () => {
     await withServer(gemini, async (url, calls) => {
-      assert.deepEqual(await listModels("gemini", { baseUrl: url }), [
+      assert.deepEqual(await listModels("gemini", { baseUrl: url, apiKey: KEYS.gemini }), [
         remote("gemini-2.5-flash", true, true),
         remote("gemini-2.0-flash-lite"),
         remote("gemini-2.5-pro", true, true),
@@ -248,8 +248,8 @@ describe("Gemini", () => {
       ]);
       assert.equal(calls.length, 2);
       for (const call of calls) {
-        assert.equal(call.headers["x-goog-api-key"], ENV_KEYS.GEMINI_API_KEY);
-        assert.equal(call.path.includes(ENV_KEYS.GEMINI_API_KEY!), false);
+        assert.equal(call.headers["x-goog-api-key"], KEYS.gemini);
+        assert.equal(call.path.includes(KEYS.gemini!), false);
       }
       assert.match(calls[1]!.path, /pageToken=page-2/);
     });
@@ -258,7 +258,7 @@ describe("Gemini", () => {
   test("une pagination sans fin est interrompue", async () => {
     const loop: Handler = (_call, res) => json(res, 200, { models: [], nextPageToken: "encore" });
     await withServer(loop, async (url, calls) => {
-      await assert.rejects(listModels("gemini", { baseUrl: url }), { code: "provider" });
+      await assert.rejects(listModels("gemini", { baseUrl: url, apiKey: KEYS.gemini }), { code: "provider" });
       assert.ok(calls.length <= 50);
     });
   });
@@ -267,10 +267,10 @@ describe("Gemini", () => {
 describe("OpenAI", () => {
   test("modèles de conversation seulement, filtrés par nom comme dans l'extension", async () => {
     await withServer(openai, async (url, calls) => {
-      assert.deepEqual(await listModels("openai", { baseUrl: url }), [
+      assert.deepEqual(await listModels("openai", { baseUrl: url, apiKey: KEYS.openai }), [
         remote("gpt-5.4"), remote("gpt-5.4-mini"), remote("o4-mini"),
       ]);
-      assert.equal(calls[0]!.headers.authorization, `Bearer ${ENV_KEYS.OPENAI_API_KEY}`);
+      assert.equal(calls[0]!.headers.authorization, `Bearer ${KEYS.openai}`);
     });
   });
 });
@@ -278,28 +278,28 @@ describe("OpenAI", () => {
 describe("Mistral", () => {
   test("modèles qui lisent des images (vision ou OCR), sans doublon ni archive", async () => {
     await withServer(mistral, async (url, calls) => {
-      assert.deepEqual(await listModels("mistral", { baseUrl: url }), [
+      assert.deepEqual(await listModels("mistral", { baseUrl: url, apiKey: KEYS.mistral }), [
         remote("mistral-ocr-latest"),
         remote("pixtral-large-latest"),
         remote("magistral-medium-latest", true, true),
         remote("carte-sans-capacites"),
         remote("mistral-ocr-2505"),
       ]);
-      assert.equal(calls[0]!.headers.authorization, `Bearer ${ENV_KEYS.MISTRAL_API_KEY}`);
+      assert.equal(calls[0]!.headers.authorization, `Bearer ${KEYS.mistral}`);
     });
   });
 
   test("réponse en tableau nu acceptée", async () => {
     await withServer((_call, res) => json(res, 200, MISTRAL_CARDS.slice(0, 2)), async (url) => {
-      assert.equal((await listModels("mistral", { baseUrl: url })).length, 2);
+      assert.equal((await listModels("mistral", { baseUrl: url, apiKey: KEYS.mistral })).length, 2);
     });
   });
 });
 
 const REMOTES = [
-  ["gemini", gemini, "GEMINI_API_KEY", "x-goog-api-key", ""],
-  ["openai", openai, "OPENAI_API_KEY", "authorization", "Bearer "],
-  ["mistral", mistral, "MISTRAL_API_KEY", "authorization", "Bearer "],
+  ["gemini", gemini, "VISION_GEMINI_API_KEY", "x-goog-api-key", ""],
+  ["openai", openai, "VISION_OPENAI_API_KEY", "authorization", "Bearer "],
+  ["mistral", mistral, "VISION_MISTRAL_API_KEY", "authorization", "Bearer "],
 ] as const;
 
 for (const [id, catalog, variable, header, prefix] of REMOTES) {
@@ -310,17 +310,30 @@ for (const [id, catalog, variable, header, prefix] of REMOTES) {
       json(res, status, { error: { message: `clé reçue ${received}, ****${received.slice(-4)}`, code: received, status: "RESOURCE_EXHAUSTED" } });
     };
 
-    test("la clé passée en option prime sur l'environnement", async () => {
+    test("la clé passée en option est celle qui part", async () => {
       await withServer(catalog, async (url, calls) => {
         await listModels(id, { baseUrl: url, apiKey: `${OPTION_KEY}\n` });
         assert.equal(calls[0]!.headers[header], prefix + OPTION_KEY);
       });
     });
 
-    test("sans clé : aucun appel, la clé manquante est dite", async () => {
-      delete process.env[variable];
+    test("sans clé : aucun appel, la clé manquante est dite, même si des variables traînent dans l'environnement", async (t) => {
+      const stray = "CLE-QUI-TRAINE-8Hn3VcX5";
+      const names = [variable, variable.replace(/^VISION_/, "")];
+      const before = names.map((name) => process.env[name]);
+      for (const name of names) process.env[name] = stray;
+      t.after(() => names.forEach((name, index) => {
+        if (before[index] === undefined) delete process.env[name];
+        else process.env[name] = before[index];
+      }));
       await withServer(catalog, async (url, calls) => {
-        await assert.rejects(listModels(id, { baseUrl: url }), { code: "missing_key" });
+        await assert.rejects(listModels(id, { baseUrl: url }), (error: unknown) => {
+          assert.ok(error instanceof ProviderError);
+          assert.equal(error.code, "missing_key");
+          assert.match(error.message, new RegExp(`\\b${variable}\\b`));
+          assert.equal(error.message.includes(stray), false);
+          return true;
+        });
         const result = await testConnection(id, { baseUrl: url, apiKey: "  " });
         assert.equal(!result.ok && result.code, "auth");
         assert.equal(calls.length, 0);
@@ -352,7 +365,7 @@ for (const [id, catalog, variable, header, prefix] of REMOTES) {
       }
       const expected: [number, string][] = [[401, "auth"], [403, "auth"], [429, "quota"], [402, "quota"], [500, "provider"], [503, "provider"], [404, "provider"], [400, "provider"]];
       for (const [status, code] of expected) {
-        for (const apiKey of [OPTION_KEY, undefined]) {
+        for (const apiKey of [OPTION_KEY, KEYS[id]!]) {
           await withServer(echo(status), async (url) => {
             const result = await testConnection(id, { baseUrl: url, apiKey });
             assert.equal(result.ok, false);
@@ -382,12 +395,12 @@ for (const [id, catalog, variable, header, prefix] of REMOTES) {
 
     test("réponse illisible ou étrangère : erreur de fournisseur", async () => {
       await withServer((_call, res) => json(res, 200, "<html>portail captif</html>"), async (url) => {
-        await assert.rejects(listModels(id, { baseUrl: url }), { code: "provider" });
-        const result = await testConnection(id, { baseUrl: url });
+        await assert.rejects(listModels(id, { baseUrl: url, apiKey: OPTION_KEY }), { code: "provider" });
+        const result = await testConnection(id, { baseUrl: url, apiKey: OPTION_KEY });
         assert.equal(!result.ok && result.code, "provider");
       });
       await withServer((_call, res) => json(res, 200, { autre: true }), async (url) => {
-        await assert.rejects(listModels(id, { baseUrl: url }), { code: "provider" });
+        await assert.rejects(listModels(id, { baseUrl: url, apiKey: OPTION_KEY }), { code: "provider" });
       });
     });
   });
@@ -401,8 +414,8 @@ describe("délai et annulation", () => {
   test("délai dépassé : erreur de délai pour la liste, injoignable pour le test", async () => {
     await withServer(silentServer, async (url) => {
       await assert.rejects(listModels("ollama", { baseUrl: url, timeoutMs: 50 }), { code: "timeout" });
-      await assert.rejects(listModels("openai", { baseUrl: url, timeoutMs: 50 }), { code: "timeout" });
-      const result = await testConnection("mistral", { baseUrl: url, timeoutMs: 50 });
+      await assert.rejects(listModels("openai", { baseUrl: url, apiKey: OPTION_KEY, timeoutMs: 50 }), { code: "timeout" });
+      const result = await testConnection("mistral", { baseUrl: url, apiKey: OPTION_KEY, timeoutMs: 50 });
       assert.equal(!result.ok && result.code, "unreachable");
       assert.match(!result.ok ? result.message : "", /Délai dépassé/);
     });
@@ -415,7 +428,7 @@ describe("délai et annulation", () => {
       for (const run of [
         (signal: AbortSignal) => listModels("ollama", { baseUrl: url, signal }),
         (signal: AbortSignal) => testConnection("ollama", { baseUrl: url, signal }),
-        (signal: AbortSignal) => testConnection("openai", { baseUrl: url, signal }),
+        (signal: AbortSignal) => testConnection("openai", { baseUrl: url, apiKey: OPTION_KEY, signal }),
       ]) {
         const controller = new AbortController();
         const pending = run(controller.signal);

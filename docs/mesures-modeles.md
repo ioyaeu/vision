@@ -9,7 +9,7 @@ n'est reproduite ici.
 résultat est encourageant, et un ajustement de la consigne le rapprocherait sûrement encore de la
 relecture, mais 25 minutes par page, à un demi-jeton par seconde, c'est trop.
 
-Le service peut rester sur une machine et viser un Ollama sur une autre avec `OLLAMA_URL` (les
+Le service peut rester sur une machine et viser un Ollama sur une autre avec `VISION_OLLAMA_URL` (les
 images y sont alors envoyées).
 
 ## Une page relue, sept montages

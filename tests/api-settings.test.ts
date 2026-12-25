@@ -72,7 +72,7 @@ async function fake(handler: Handler): Promise<FakeServer> {
 }
 
 interface Started {
-  url: string; dataDir: string; logs: string[]; replies: Reply[];
+  url: string; dataDir: string; logs: string[]; replies: Reply[]; settings: ReturnType<typeof createProviderSettings>;
   store: ReturnType<typeof openStore>;
   req(method: string, path: string, body?: unknown): Promise<Reply>;
 }
@@ -106,7 +106,7 @@ async function start(options: StartOptions = {}): Promise<Started> {
     replies.push(reply);
     return reply;
   };
-  return { url, dataDir, logs, replies, store, req };
+  return { url, dataDir, logs, replies, store, req, settings };
 }
 const keyOf = (reply: Reply, id: string) => reply.body.providers.find((item: any) => item.id === id).key;
 
@@ -186,15 +186,45 @@ describe("clés enregistrées", () => {
     assert.equal(s.replies.some((reply) => reply.text.includes(KEY)), false);
   });
 
-  test("la clé de l'environnement prime ; celle de la base reste signalée", async () => {
-    const s = await start({ env: { GEMINI_API_KEY: ` ${ENV_KEY} ` } });
+  test("la clé enregistrée prime ; celle de l'environnement (VISION_*) ne sert qu'à défaut et reste signalée", async () => {
+    const s = await start({ env: { VISION_GEMINI_API_KEY: ` ${ENV_KEY} ` } });
     assert.deepEqual(keyOf(await s.req("GET", "/settings/providers"), "gemini"), { source: "env", lastFour: ENV_KEY.slice(-4) });
     await s.req("PUT", "/settings/providers/gemini/key", { key: KEY });
     const key = keyOf(await s.req("GET", "/settings/providers"), "gemini");
-    assert.equal(key.source, "env");
-    assert.equal(key.lastFour, ENV_KEY.slice(-4));
-    assert.equal(key.stored, true);
+    assert.deepEqual({ ...key, updatedAt: null }, { source: "stored", lastFour: KEY.slice(-4), envAlso: true, updatedAt: null });
+    // Supprimée, la clé de l'environnement reprend.
+    const removed = await s.req("DELETE", "/settings/providers/gemini/key");
+    assert.deepEqual(removed.body.key, { source: "env", lastFour: ENV_KEY.slice(-4) });
+    // Sans clé d'environnement, une clé enregistrée ne porte pas « envAlso ».
+    assert.equal("envAlso" in keyOf(await s.req("GET", "/settings/providers"), "openai"), false);
     assert.equal(s.replies.some((reply) => reply.text.includes(KEY) || reply.text.includes(ENV_KEY)), false);
+  });
+
+  test("on ne ramasse pas les clés qui traînent : un nom générique n'est jamais lu ni révélé", async () => {
+    const STRAY = "CLE-QUI-TRAINE-9Kd2FgH7";
+    const gemini = await fake(geminiCatalog([STRAY]));
+    const s = await start({
+      baseUrls: { gemini: gemini.url },
+      env: { GEMINI_API_KEY: STRAY, OPENAI_API_KEY: STRAY, MISTRAL_API_KEY: STRAY, GOOGLE_API_KEY: STRAY },
+    });
+    const list = await s.req("GET", "/settings/providers");
+    for (const id of ["gemini", "openai", "mistral"]) assert.deepEqual(keyOf(list, id), { source: null });
+    const tested = await s.req("POST", "/settings/providers/gemini/test");
+    assert.deepEqual([tested.status, tested.body.ok, tested.body.code], [200, false, "auth"]);
+    assert.match(tested.body.message, /\bVISION_GEMINI_API_KEY\b/);
+    assert.match(tested.body.message, /Réglages/);
+    const models = await s.req("GET", "/providers/gemini/models?refresh=1");
+    assert.deepEqual([models.status, models.body.error.code], [502, "provider_missing_key"]);
+    assert.match(models.body.error.message, /\bVISION_GEMINI_API_KEY\b/);
+    assert.equal(gemini.calls.length, 0, "aucune requête ne part");
+    assert.equal(s.settings.resolveKey("gemini"), undefined);
+    // Ni la valeur, ni ses derniers caractères, ni le nom de la variable générique.
+    for (const reply of s.replies) {
+      assert.equal(reply.text.includes(STRAY), false, reply.text);
+      assert.equal(reply.text.includes(STRAY.slice(-4)), false, reply.text);
+      assert.doesNotMatch(reply.text, /(?<!VISION_)(GEMINI|OPENAI|MISTRAL)_API_KEY/);
+    }
+    assert.equal(JSON.stringify(s.logs).includes(STRAY), false);
   });
 
   test("une clé n'est jamais rendue, journalisée ni lisible dans la base", async (t) => {
@@ -253,11 +283,18 @@ describe("clés enregistrées", () => {
     await first.req("PUT", "/settings/providers/gemini/key", { key: KEY });
     first.store.close();
 
-    const s = await start({ dataDir: first.dataDir, master: OTHER_MASTER, baseUrls: { gemini: gemini.url } });
+    // Une clé d'environnement valide est présente : elle ne sert pas tant que la clé illisible est en place.
+    const env = { VISION_GEMINI_API_KEY: KEY };
+    const s = await start({ dataDir: first.dataDir, master: OTHER_MASTER, baseUrls: { gemini: gemini.url }, env });
     const key = keyOf(await s.req("GET", "/settings/providers"), "gemini");
     assert.equal(key.source, "stored");
     assert.equal(key.unreadable, true);
+    assert.equal(key.envAlso, true);
     assert.equal("lastFour" in key, false);
+    assert.equal(s.settings.resolveKey("gemini"), undefined);
+    const models = await s.req("GET", "/providers/gemini/models?refresh=1");
+    assert.deepEqual([models.status, models.body.error.code], [502, "provider_missing_key"]);
+    assert.match(models.body.error.message, /illisible/);
     assert.match(key.updatedAt, /^\d{4}/);
     // Illisible : aucun appel au fournisseur, et le motif est dit.
     const tested = await s.req("POST", "/settings/providers/gemini/test");
@@ -269,6 +306,9 @@ describe("clés enregistrées", () => {
     const saved = await s.req("PUT", "/settings/providers/gemini/key", { key: KEY });
     assert.deepEqual([saved.body.key.source, saved.body.key.unreadable, saved.body.key.lastFour], ["stored", undefined, KEY.slice(-4)]);
     assert.equal((await s.req("POST", "/settings/providers/gemini/test")).body.ok, true);
+    // La supprimer rend la main à la clé de l'environnement.
+    assert.deepEqual((await s.req("DELETE", "/settings/providers/gemini/key")).body.key, { source: "env", lastFour: KEY.slice(-4) });
+    assert.equal(s.settings.resolveKey("gemini"), KEY);
     assert.deepEqual(s.logs, []);
   });
 });
@@ -328,12 +368,14 @@ describe("test de connexion", () => {
     assert.equal(s.replies.some((reply) => reply.text.includes(KEY) || reply.text.includes(OTHER_KEY)), false);
   });
 
-  test("la clé de l'environnement prime sur la clé enregistrée", async () => {
-    const gemini = await fake(geminiCatalog([ENV_KEY]));
-    const s = await start({ baseUrls: { gemini: gemini.url }, env: { GEMINI_API_KEY: ENV_KEY } });
-    await s.req("PUT", "/settings/providers/gemini/key", { key: KEY });
+  test("la clé de l'environnement (VISION_*) sert à défaut ; la clé enregistrée prime dès qu'elle existe", async () => {
+    const gemini = await fake(geminiCatalog([ENV_KEY, KEY]));
+    const s = await start({ baseUrls: { gemini: gemini.url }, env: { VISION_GEMINI_API_KEY: ENV_KEY, GEMINI_API_KEY: "CLE-QUI-TRAINE-3Bv6MnQ1" } });
     assert.deepEqual((await s.req("POST", "/settings/providers/gemini/test")).body, { ok: true });
     assert.equal(gemini.calls.at(-1)!.headers["x-goog-api-key"], ENV_KEY);
+    await s.req("PUT", "/settings/providers/gemini/key", { key: KEY });
+    assert.deepEqual((await s.req("POST", "/settings/providers/gemini/test")).body, { ok: true });
+    assert.equal(gemini.calls.at(-1)!.headers["x-goog-api-key"], KEY);
   });
 
   test("Ollama joignable ou non ; fournisseur inconnu", async () => {
@@ -549,33 +591,49 @@ describe("service entier", () => {
     return extracted.gemini!.at(-1)!.apiKey;
   }
 
-  test("l'extraction emploie la clé enregistrée, celle de l'environnement prime, et la clé maître vient du démarrage", async () => {
+  test("l'extraction emploie la clé enregistrée, qui prime sur l'environnement ; la clé maître vient du démarrage", async () => {
     const dataDir = tempDir();
     extracted.gemini = [];
-    let service = await startService(config(dataDir), modules(), { env: { VISION_SECRET_KEY: MASTER } });
+    // Rien d'enregistré : la variable dédiée sert, la générique est ignorée.
+    const STRAY = "CLE-QUI-TRAINE-7Yt4RwE2";
+    let service = await startService(config(dataDir), modules(), { env: { VISION_SECRET_KEY: MASTER, GEMINI_API_KEY: STRAY } });
+    try {
+      assert.equal(await extractedKey(service.url, 1), undefined);
+    } finally {
+      await service.stop();
+    }
+    service = await startService(config(dataDir), modules(), { env: { VISION_SECRET_KEY: MASTER, GEMINI_API_KEY: STRAY, VISION_GEMINI_API_KEY: ENV_KEY } });
+    try {
+      assert.equal(await extractedKey(service.url, 2), ENV_KEY);
+    } finally {
+      await service.stop();
+    }
+
+    service = await startService(config(dataDir), modules(), { env: { VISION_SECRET_KEY: MASTER } });
     try {
       assert.equal(readdirSync(dataDir).includes("secret.key"), false, "variable définie : pas de fichier de clé");
       assert.equal((await call(`${service.url}/settings/providers/gemini/key`, { method: "PUT", body: { key: KEY } })).status, 200);
-      assert.equal(await extractedKey(service.url, 1), KEY);
+      assert.equal(await extractedKey(service.url, 3), KEY);
       assert.equal((await call(`${service.url}/presets`, { method: "POST", body: { name: "Rapide", provider: "gemini" } })).status, 201);
     } finally {
       await service.stop();
     }
 
-    service = await startService(config(dataDir), modules(), { env: { VISION_SECRET_KEY: MASTER, GEMINI_API_KEY: ENV_KEY } });
+    service = await startService(config(dataDir), modules(), { env: { VISION_SECRET_KEY: MASTER, VISION_GEMINI_API_KEY: ENV_KEY } });
     try {
-      assert.equal(await extractedKey(service.url, 2), ENV_KEY);
+      assert.equal(await extractedKey(service.url, 4), KEY);
       assert.equal((await call(`${service.url}/presets`)).body.presets.length, 1);
     } finally {
       await service.stop();
     }
 
     // Clé maître perdue : le service démarre, la clé est dite illisible, le travail échoue proprement faute de clé.
-    service = await startService(config(dataDir), modules(), { env: { VISION_SECRET_KEY: OTHER_MASTER } });
+    service = await startService(config(dataDir), modules(), { env: { VISION_SECRET_KEY: OTHER_MASTER, VISION_GEMINI_API_KEY: ENV_KEY } });
     try {
       const list = await call(`${service.url}/settings/providers`);
       assert.deepEqual([keyOf(list, "gemini").source, keyOf(list, "gemini").unreadable], ["stored", true]);
-      assert.equal(await extractedKey(service.url, 3), undefined);
+      // Pas de repli silencieux sur l'environnement.
+      assert.equal(await extractedKey(service.url, 5), undefined);
     } finally {
       await service.stop();
     }

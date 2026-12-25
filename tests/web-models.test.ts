@@ -1,11 +1,12 @@
 // Sélecteur de modèles : logique sans affichage (choix par défaut, double passe, montages, état d'une clé).
 import assert from "node:assert/strict";
+import { keyVariableOf } from "../src/providers/models.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { formatBytes } from "../web/assets/js/lib/format.js";
 import {
-  crossesToRemote, interpreterChoices, joinModel, keyState, medianFor, pickModel, providerChoices, splitModel,
+  crossesToRemote, interpreterChoices, joinModel, keyState, keyVariable, medianFor, pickModel, providerChoices, splitModel,
   toSelection, toTarget,
 } from "../web/assets/js/lib/models.js";
 import type { ModelLike, ProviderLike } from "../web/assets/js/lib/models.js";
@@ -197,6 +198,11 @@ describe("état d'une clé", () => {
     assert.equal(keyState({ source: "stored", lastFour: "abcd", updatedAt: "2026-01-01T00:00:00.000Z" }), "stored");
     assert.equal(keyState({ source: "stored", unreadable: true }), "unreadable");
     assert.equal(keyState(undefined), "none");
+    // Une clé enregistrée qui masque une variable dédiée reste « enregistrée ».
+    assert.equal(keyState({ source: "stored", lastFour: "abcd", envAlso: true }), "stored");
+    assert.equal(keyState({ source: "stored", unreadable: true, envAlso: true }), "unreadable");
+    // Le nom affiché est celui que le service lit.
+    for (const id of ["gemini", "openai", "mistral"]) assert.equal(keyVariable(id), keyVariableOf(id));
   });
 });
 

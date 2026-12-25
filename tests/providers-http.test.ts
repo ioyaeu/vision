@@ -1,15 +1,15 @@
 // Transport commun : coupure pendant l'envoi, taille des réponses, lecture du JSON.
-import { test, beforeEach } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { parseModelJson } from "../src/providers/common.ts";
 import { getProvider } from "../src/providers/index.ts";
 import { createOpenAIProvider } from "../src/providers/openai.ts";
-import { SHOW_VISION, fakeServer, isOllamaShow, json, request } from "./providers-helpers.ts";
+import { SHOW_VISION, fakeServer, isOllamaShow, json, request, withKey } from "./providers-helpers.ts";
 import type { Handler } from "./providers-helpers.ts";
 
-beforeEach(() => { process.env.OPENAI_API_KEY = "cle-openai-fictive"; });
+const KEY = "cle-openai-fictive";
 
 // La course entre la réponse et la coupure ne se produit pas à chaque fois : on répète.
 for (const [status, code] of [[401, "auth"], [413, "provider"]] as const) {
@@ -24,7 +24,7 @@ for (const [status, code] of [[401, "auth"], [413, "provider"]] as const) {
     const codes: string[] = [];
     try {
       for (let index = 0; index < 20; index += 1) {
-        await createOpenAIProvider().extract(request(url, { image })).catch((error) => codes.push(error.code));
+        await withKey(createOpenAIProvider(), KEY).extract(request(url, { image })).catch((error) => codes.push(error.code));
       }
     } finally {
       server.closeAllConnections();
@@ -49,7 +49,7 @@ for (const [name, id, handler] of [
     const server = await fakeServer(handler);
     try {
       await assert.rejects(
-        getProvider(id).extract(request(server.url, { timeoutMs: 20_000, maxAttempts: 3 })),
+        withKey(getProvider(id), KEY).extract(request(server.url, { timeoutMs: 20_000, maxAttempts: 3 })),
         { code: "provider", message: /volumineuse/ },
       );
       assert.equal(server.calls.filter((call) => call.path === server.calls.at(-1)!.path).length, 1);

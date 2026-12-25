@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getProvider } from "../src/providers/index.ts";
 import { listOcrModels } from "../src/providers/models.ts";
-import { screenAiAvailable, screenAiComponentDir } from "../src/providers/screen-ai.ts";
+import { readWithScreenAi, screenAiAvailable, screenAiComponentDir } from "../src/providers/screen-ai.ts";
 import { fakeServer, isOllamaShow, json, ndjson, request } from "./providers-helpers.ts";
 import type { Call, Handler } from "./providers-helpers.ts";
 
@@ -94,6 +94,7 @@ test("composant absent (code de sortie 3) : la marche à suivre dans Chrome est 
       assert.match(error.message, /chrome:\/\/components/);
       assert.match(error.message, /Screen AI/);
       assert.match(error.message, /Rechercher des mises à jour/);
+      assert.match(error.message, /npm run screen-ai:copy/);
       return true;
     });
     assert.equal(calls.filter((call) => call.path === "/api/chat").length, 0);
@@ -154,18 +155,68 @@ test("dossier du composant : celui désigné, sinon la version la plus haute du 
     mkdirSync(join(base, name), { recursive: true });
     if (withLibrary) writeFileSync(join(base, name, "libchromescreenai.so"), "factice");
   };
-  assert.equal(screenAiComponentDir({}, dir), null, "Chrome ne l'a pas téléchargé");
+  assert.equal(screenAiComponentDir({ env: {}, home: dir, vendor: join(dir, "aucune-copie") }), null, "Chrome ne l'a pas téléchargé");
   version("153.8");
   version("152.99");
   version("153.10");
   version("154.0", false); // téléchargement incomplet : pas de bibliothèque
   writeFileSync(join(base, "notes.txt"), "pas un dossier");
   // 153.10 est plus haute que 153.8 : comparaison par nombres, pas par texte.
-  assert.equal(screenAiComponentDir({}, dir), join(base, "153.10"));
+  assert.equal(screenAiComponentDir({ env: {}, home: dir, vendor: join(dir, "aucune-copie") }), join(base, "153.10"));
   // Un dossier désigné prime ; sans bibliothèque dedans, il n'y a pas de composant.
-  assert.equal(screenAiComponentDir({ VISION_SCREEN_AI_DIR: join(base, "152.99") }, dir), join(base, "152.99"));
-  assert.equal(screenAiComponentDir({ VISION_SCREEN_AI_DIR: join(base, "154.0") }, dir), null);
-  assert.equal(screenAiComponentDir({ VISION_SCREEN_AI_DIR: join(dir, "absent") }, dir), null);
+  assert.equal(screenAiComponentDir({ env: { VISION_SCREEN_AI_DIR: join(base, "152.99") }, home: dir, vendor: join(dir, "aucune-copie") }), join(base, "152.99"));
+  assert.equal(screenAiComponentDir({ env: { VISION_SCREEN_AI_DIR: join(base, "154.0") }, home: dir, vendor: join(dir, "aucune-copie") }), null);
+  assert.equal(screenAiComponentDir({ env: { VISION_SCREEN_AI_DIR: join(dir, "absent") }, home: dir, vendor: join(dir, "aucune-copie") }), null);
+});
+
+test("ordre de recherche : dossier désigné, puis copie locale (vendor/screen-ai), puis profil de Chrome", () => {
+  const chrome = join(dir, "Library", "Application Support", "Google", "Chrome", "screen_ai");
+  const vendor = join(dir, "vendor", "screen-ai");
+  const version = (base: string, name: string, withLibrary = true) => {
+    mkdirSync(join(base, name), { recursive: true });
+    if (withLibrary) writeFileSync(join(base, name, "libchromescreenai.so"), "factice");
+  };
+  const places = (env: Record<string, string> = {}) => ({ env, home: dir, vendor });
+  assert.equal(screenAiComponentDir(places()), null);
+  // Seule la copie locale existe (Chrome a retiré son composant) : elle suffit.
+  version(vendor, "140.9");
+  version(vendor, "140.12");
+  version(vendor, "141.0", false); // copie interrompue : pas de bibliothèque
+  mkdirSync(join(vendor, ".142.0.partial"), { recursive: true });
+  writeFileSync(join(vendor, ".142.0.partial", "libchromescreenai.so"), "copie en cours");
+  assert.equal(screenAiComponentDir(places()), join(vendor, "140.12"));
+  // La copie locale prime sur le profil de Chrome, même quand Chrome a une version plus haute :
+  // une version copiée reste stable.
+  version(chrome, "153.10");
+  assert.equal(screenAiComponentDir(places()), join(vendor, "140.12"));
+  // Le dossier désigné prime sur tout ; sans bibliothèque dedans, pas de repli.
+  assert.equal(screenAiComponentDir(places({ VISION_SCREEN_AI_DIR: join(chrome, "153.10") })), join(chrome, "153.10"));
+  assert.equal(screenAiComponentDir(places({ VISION_SCREEN_AI_DIR: join(dir, "absent") })), null);
+  // Sans copie locale, le profil de Chrome.
+  assert.equal(screenAiComponentDir({ env: {}, home: dir, vendor: join(dir, "aucune-copie") }), join(chrome, "153.10"));
+});
+
+test("disponible quand seule la copie locale existe ; le programme reçoit le dossier résolu", async () => {
+  const vendor = join(dir, "vendor", "screen-ai");
+  mkdirSync(join(vendor, "140.12"), { recursive: true });
+  writeFileSync(join(vendor, "140.12", "libchromescreenai.so"), "factice");
+  const binary = join(dir, "programme");
+  writeFileSync(binary, `#!${process.execPath}\nprocess.stdin.resume().on("end", () => console.log("DOSSIER " + process.env.VISION_SCREEN_AI_DIR));\n`);
+  chmodSync(binary, 0o755);
+  const places = { env: {}, home: dir, vendor, binary, platform: "darwin" };
+  assert.equal(screenAiAvailable(places), true);
+  assert.equal(screenAiAvailable({ ...places, vendor: join(dir, "aucune-copie") }), false);
+  assert.equal(screenAiAvailable({ ...places, platform: "linux" }), false);
+  assert.equal(screenAiAvailable({ ...places, binary: join(dir, "absent") }), false);
+  // Le TypeScript résout le dossier et le donne au programme, qui n'a pas à connaître le dépôt.
+  assert.equal((await readWithScreenAi(Buffer.from("image"), new AbortController().signal, places)).trim(), `DOSSIER ${join(vendor, "140.12")}`);
+  // Aucun composant nulle part : les deux moyens d'en obtenir un sont cités.
+  assert.throws(() => readWithScreenAi(Buffer.from("image"), new AbortController().signal, { ...places, vendor: join(dir, "aucune-copie") }), (error: any) => {
+    assert.equal(error.code, "provider");
+    assert.match(error.message, /chrome:\/\/components/);
+    assert.match(error.message, /npm run screen-ai:copy/);
+    return true;
+  });
 });
 
 test("proposé parmi les lecteurs quand un programme est désigné, jamais parmi les interprètes", async () => {

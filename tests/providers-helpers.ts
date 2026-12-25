@@ -2,7 +2,7 @@
 import { createServer } from "node:http";
 import type { IncomingHttpHeaders, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { ExtractRequest, JsonSchema } from "../src/types.ts";
+import type { ExtractRequest, JsonSchema, Provider } from "../src/types.ts";
 
 export interface Call {
   method: string;
@@ -118,6 +118,11 @@ export const ARRAY_SCHEMA: JsonSchema = {
 };
 
 export const IMAGE = Buffer.from("image-fictive");
+
+// Un fournisseur distant ne lit aucune variable d'environnement : la clé accompagne chaque demande.
+export function withKey(provider: Provider, apiKey: string): Provider {
+  return { ...provider, extract: (demand) => provider.extract({ apiKey, ...demand }) };
+}
 
 export function request(baseUrl: string, extra: Partial<ExtractRequest> = {}): ExtractRequest {
   return {

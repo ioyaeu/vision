@@ -10,7 +10,8 @@ import type { Provider } from "../types.ts";
 const MAX_OUTPUT_TOKENS = 4096;
 
 const LABEL = "OpenAI";
-const KEY_VARIABLE = "OPENAI_API_KEY";
+// Variable dédiée : le nom générique du fournisseur n'est jamais lu.
+const KEY_VARIABLE = "VISION_OPENAI_API_KEY";
 const BASE_URL = "https://api.openai.com";
 
 // GET /v1/models ne décrit aucune capacité (id, created, owned_by) : les modèles de conversation

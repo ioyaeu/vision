@@ -8,3 +8,5 @@ dist/
 !.env.example
 .DS_Store
 tools/bin/
+# Copie locale du composant Screen AI de Chrome (fichiers de Google) : jamais dans le dépôt.
+vendor/

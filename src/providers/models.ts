@@ -26,7 +26,7 @@ export interface ModelInfo {
 export interface ModelsOptions {
   // Adresse du serveur, comme pour l'extraction ; à défaut, celle du fournisseur.
   baseUrl?: string;
-  // Clé d'un fournisseur distant ; à défaut, sa variable d'environnement.
+  // Clé d'un fournisseur distant, résolue par l'appelant ; absente : « missing_key », sans appel.
   apiKey?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -47,7 +47,7 @@ const SHOW_CONCURRENCY = 4;
 const CATALOGS: Record<string, CatalogSpec> = { gemini: geminiCatalog, openai: openaiCatalog, mistral: mistralCatalog };
 const OLLAMA_IDS = ["ollama", "ollama-ocr"];
 
-/** Variable d'environnement de la clé d'un fournisseur distant ; undefined s'il n'en demande pas. */
+/** Variable d'environnement dédiée (VISION_…) à la clé d'un fournisseur distant ; undefined s'il n'en demande pas. */
 export function keyVariableOf(providerId: string): string | undefined {
   return Object.hasOwn(CATALOGS, providerId) ? CATALOGS[providerId]!.keyVariable : undefined;
 }

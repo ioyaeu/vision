@@ -168,23 +168,31 @@ describe("clé passée au fournisseur", () => {
   });
 
   test("un fournisseur distant emploie la clé donnée, sans lire ni écrire l'environnement", async () => {
-    const before = process.env.GEMINI_API_KEY;
-    delete process.env.GEMINI_API_KEY;
+    // Variables fictives posées le temps du test : aucune ne doit être lue, ni la générique ni la dédiée.
+    const names = ["GEMINI_API_KEY", "VISION_GEMINI_API_KEY"];
+    const stray = "CLE-QUI-TRAINE-2Wq9ZtK6";
+    const before = names.map((name) => process.env[name]);
+    for (const name of names) process.env[name] = stray;
     const server = await fakeServer((call, res) => reply(call, res, '{"nom":null}'));
     try {
       const provider = createGeminiProvider({ sleep: async () => {} });
       await provider.extract(request(server.url, { apiKey: "CLE-FICTIVE-explicite-0002" }));
       assert.equal(server.calls[0]!.headers["x-goog-api-key"], "CLE-FICTIVE-explicite-0002");
-      assert.equal(process.env.GEMINI_API_KEY, undefined);
-      // Sans clé donnée ni variable : l'erreur dit où en mettre une.
+      for (const name of names) assert.equal(process.env[name], stray);
+      // Sans clé donnée : rien ne part, l'erreur dit où en mettre une sans rien dire de l'environnement réel.
       await assert.rejects(provider.extract(request(server.url)), (error: unknown) =>
-        error instanceof ProviderError && error.code === "missing_key" && /GEMINI_API_KEY/.test(error.message) && /réglages/i.test(error.message));
+        error instanceof ProviderError && error.code === "missing_key" && /\bVISION_GEMINI_API_KEY\b/.test(error.message)
+        && /réglages/i.test(error.message) && !error.message.includes(stray) && !/(?<!VISION_)GEMINI_API_KEY/.test(error.message));
+      assert.equal(server.calls.length, 1);
       // Une clé mal formée n'est pas citée.
       await assert.rejects(provider.extract(request(server.url, { apiKey: "CLE-FICTIVE mal formée" })), (error: unknown) =>
         error instanceof ProviderError && error.code === "auth" && !error.message.includes("CLE-FICTIVE"));
     } finally {
       await server.close();
-      if (before !== undefined) process.env.GEMINI_API_KEY = before;
+      names.forEach((name, index) => {
+        if (before[index] === undefined) delete process.env[name];
+        else process.env[name] = before[index];
+      });
     }
   });
 });

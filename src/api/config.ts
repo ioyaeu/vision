@@ -36,7 +36,8 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     host: env.VISION_HOST || "127.0.0.1",
     port: integer(env, "VISION_PORT", 8377, 0, 65535),
     origins: (env.VISION_ORIGINS ?? "").split(",").map((origin) => origin.trim()).filter(Boolean),
-    ollamaUrl: env.OLLAMA_URL || undefined,
+    // Variable dédiée seulement ; à défaut, l'adresse locale du fournisseur (http://localhost:11434).
+    ollamaUrl: env.VISION_OLLAMA_URL?.trim() || undefined,
     maxImageBytes: integer(env, "VISION_MAX_IMAGE_BYTES", 30 * 1024 * 1024, 1, 256 * 1024 * 1024),
   };
 }

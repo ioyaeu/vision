@@ -76,7 +76,7 @@ function setup(behaviour: (image: string) => unknown, env: Record<string, string
 const echo = (image: string) => [person(Number(image.slice(4)))];
 
 test("rapport nominal écrit dans --out, avec réglages transmis au fournisseur", async () => {
-  const s = setup(echo, { OLLAMA_URL: "http://exemple.invalid:11434" });
+  const s = setup(echo, { VISION_OLLAMA_URL: "http://exemple.invalid:11434" });
   try {
     const report = join(s.dir, "sous", "rapport.json");
     const code = await runEvalWith([s.file, "--model", "m1", "--timeout", "90", "--seed", "3", "--out", report], s.deps);
@@ -263,7 +263,7 @@ test("profil sans champ de nom reconnu : signalé, l'évaluation continue", asyn
 });
 
 test("tout fournisseur local reçoit l'adresse Ollama", async () => {
-  const s = setup(echo, { OLLAMA_URL: "http://exemple.invalid:11434" });
+  const s = setup(echo, { VISION_OLLAMA_URL: "http://exemple.invalid:11434" });
   try {
     const provider = { ...s.deps.getProvider("ollama"), id: "ollama-ocr" };
     const code = await runEvalWith([s.file, "--provider", "ollama-ocr"], { ...s.deps, getProvider: () => provider });
@@ -271,5 +271,45 @@ test("tout fournisseur local reçoit l'adresse Ollama", async () => {
     assert.equal(s.calls[0]!.baseUrl, "http://exemple.invalid:11434");
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
+  }
+});
+
+test("l'adresse générique OLLAMA_URL est ignorée : sans VISION_OLLAMA_URL, l'adresse locale par défaut", async () => {
+  const s = setup(echo, { OLLAMA_URL: "http://adresse-fictive.invalid:11434" });
+  try {
+    assert.equal(await runEvalWith([s.file], s.deps), 0);
+    assert.equal(s.calls.length, 4);
+    // Sans adresse donnée, le fournisseur emploie la sienne (http://localhost:11434).
+    for (const call of s.calls) assert.equal(call.baseUrl, undefined);
+    assert.doesNotMatch(s.out.join("") + s.err.join(""), /adresse-fictive/);
+  } finally {
+    rmSync(s.dir, { recursive: true, force: true });
+  }
+});
+
+test("fournisseur distant : seule la variable VISION_* donne la clé, un nom générique est ignoré", async () => {
+  const STRAY = "CLE-QUI-TRAINE-5Lm8NbV3";
+  const KEY = "CLE-FICTIVE-vision-1Pz4XcD7";
+  const remote = (s: Setup): EvalDeps => ({ ...s.deps, getProvider: () => ({ ...s.deps.getProvider("ollama"), id: "openai", local: false }) });
+
+  const stray = setup(echo, { OPENAI_API_KEY: STRAY, OLLAMA_URL: "http://adresse-fictive.invalid:11434" });
+  try {
+    await runEvalWith([stray.file, "--provider", "openai"], remote(stray));
+    assert.ok(stray.calls.length > 0);
+    for (const call of stray.calls) assert.deepEqual([call.apiKey, call.baseUrl], [undefined, undefined]);
+    const printed = stray.out.join("") + stray.err.join("");
+    assert.equal(printed.includes(STRAY), false);
+    assert.doesNotMatch(printed, /(?<!VISION_)OPENAI_API_KEY/);
+  } finally {
+    rmSync(stray.dir, { recursive: true, force: true });
+  }
+
+  const dedicated = setup(echo, { OPENAI_API_KEY: STRAY, VISION_OPENAI_API_KEY: ` ${KEY}\n` });
+  try {
+    assert.equal(await runEvalWith([dedicated.file, "--provider", "openai"], remote(dedicated)), 0);
+    for (const call of dedicated.calls) assert.equal(call.apiKey, KEY);
+    assert.equal((dedicated.out.join("") + dedicated.err.join("")).includes(KEY), false);
+  } finally {
+    rmSync(dedicated.dir, { recursive: true, force: true });
   }
 });

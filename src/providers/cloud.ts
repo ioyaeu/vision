@@ -40,16 +40,24 @@ export interface CloudSpec {
   exhausted?: (body: string) => boolean;
 }
 
-// Clé donnée par l'appelant (clé enregistrée dans les réglages), sinon variable d'environnement.
+/** Ce que dit toute erreur de clé manquante : où en mettre une, rien de l'environnement du poste. */
+export function missingKeyMessage(variable: string): string {
+  return `Aucune clé n'est configurée pour vision : enregistrez-en une dans l'écran Réglages ou définissez la variable ${variable}.`;
+}
+
+/**
+ * Clé d'environnement destinée à vision. Seule la variable dédiée (VISION_…) est lue, dans
+ * l'environnement donné : une clé générique qui traîne sur le poste n'est jamais ramassée.
+ */
+export function environmentKey(variable: string, env: Record<string, string | undefined>): string | undefined {
+  return (variable.startsWith("VISION_") && env[variable]?.trim()) || undefined;
+}
+
+// La clé vient toujours de l'appelant (réglages, sinon variable dédiée) : aucun fournisseur ne lit l'environnement.
 function readKey(variable: string, given?: string): string {
-  const explicit = given?.trim();
-  const key = explicit || process.env[variable]?.trim();
-  if (!key) {
-    throw new ProviderError("missing_key", `Clé absente : définissez la variable d'environnement ${variable} ou enregistrez une clé dans les réglages.`);
-  }
-  if (/[^\x21-\x7e]/.test(key)) {
-    throw new ProviderError("auth", explicit ? "La clé donnée contient des caractères invalides." : `La variable ${variable} contient des caractères invalides.`);
-  }
+  const key = given?.trim();
+  if (!key) throw new ProviderError("missing_key", missingKeyMessage(variable));
+  if (/[^\x21-\x7e]/.test(key)) throw new ProviderError("auth", "La clé donnée contient des caractères invalides.");
   return key;
 }
 
@@ -75,7 +83,7 @@ export interface CatalogSpec {
 
 export interface CatalogOptions {
   baseUrl?: string;
-  // Clé enregistrée ; à défaut, la variable d'environnement du fournisseur.
+  // Clé résolue par l'appelant ; absente : erreur « missing_key », sans appel.
   apiKey?: string;
   signal: AbortSignal;
   // Le test de connexion s'arrête à la première page.
@@ -84,13 +92,6 @@ export interface CatalogOptions {
 
 // Garde-fou contre un serveur qui annoncerait toujours une page suivante.
 const MAX_CATALOG_PAGES = 20;
-
-function catalogKey(spec: CatalogSpec, apiKey: string | undefined): string {
-  const given = apiKey?.trim();
-  if (!given) return readKey(spec.keyVariable);
-  if (/[^\x21-\x7e]/.test(given)) throw new ProviderError("auth", `La clé ${spec.label} contient des caractères invalides.`);
-  return given;
-}
 
 function catalogError({ label }: CatalogSpec, status: number, body: string): ProviderError {
   if (status === 401 || status === 403 || (status === 400 && /API_KEY_INVALID|API key not valid/i.test(body))) {
@@ -109,7 +110,7 @@ function catalogError({ label }: CatalogSpec, status: number, body: string): Pro
 export async function fetchCatalog(spec: CatalogSpec, options: CatalogOptions): Promise<CatalogEntry[]> {
   const { signal } = options;
   signal.throwIfAborted();
-  const key = catalogKey(spec, options.apiKey);
+  const key = readKey(spec.keyVariable, options.apiKey);
   const base = endpoint(options.baseUrl, spec.baseUrl);
   const found = new Map<string, CatalogEntry>();
   let path: string | undefined = spec.path;
@@ -146,7 +147,7 @@ function httpError(spec: CloudSpec, status: number, body: string, model: string)
   const { label } = spec;
   if (status === 401 || status === 403 || (status === 400 && /API_KEY_INVALID|API key not valid/i.test(body))) {
     // Rien de la réponse n'est repris : les API y citent parfois la clé, même masquée.
-    return new ProviderError("auth", `${label} a refusé la clé (HTTP ${status}). Vérifiez ${spec.keyVariable} et les droits du compte.`);
+    return new ProviderError("auth", `${label} a refusé la clé (HTTP ${status}). Vérifiez la clé (écran Réglages ou ${spec.keyVariable}) et les droits du compte.`);
   }
   if (status === 404 || (status === 400 && /model_not_found|invalid[ _]model/i.test(body))) {
     return new ProviderError("model_missing", `${label} : modèle « ${model} » introuvable (HTTP ${status}). ${detail}`);

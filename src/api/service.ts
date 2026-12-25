@@ -11,7 +11,7 @@ import { createProviderSettings } from "./settings.ts";
 export interface Service { url: string; stop(): Promise<void> }
 
 export interface ServiceOptions {
-  /** Environnement où lire la clé maître et les clés des fournisseurs (par défaut celui du processus). */
+  /** Environnement où lire la clé maître et les clés VISION_… des fournisseurs (par défaut celui du processus). */
   env?: Record<string, string | undefined>;
 }
 

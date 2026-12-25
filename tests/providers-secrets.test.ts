@@ -1,35 +1,32 @@
 // Aucune clé dans les erreurs, les réponses brutes, les statuts ni les journaux.
-import { describe, test, beforeEach } from "node:test";
+import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { inspect } from "node:util";
 import { createGeminiProvider } from "../src/providers/gemini.ts";
 import { createMistralProvider } from "../src/providers/mistral.ts";
 import { createOpenAIProvider } from "../src/providers/openai.ts";
 import { ProviderError, getProvider } from "../src/providers/index.ts";
-import { closedUrl, fakeServer, json, reply, request } from "./providers-helpers.ts";
+import { closedUrl, fakeServer, json, reply, request, withKey } from "./providers-helpers.ts";
 import type { Handler } from "./providers-helpers.ts";
 
 const SECRETS: Record<string, string> = {
-  GEMINI_API_KEY: "SECRET-gemini-7Qx2LmN8pR4t",
-  OPENAI_API_KEY: "SECRET-openai-9Zk3VbT6yW1c",
-  MISTRAL_API_KEY: "SECRET-mistral-5Hd8JsQ2nF7a",
+  VISION_GEMINI_API_KEY: "SECRET-gemini-7Qx2LmN8pR4t",
+  VISION_OPENAI_API_KEY: "SECRET-openai-9Zk3VbT6yW1c",
+  VISION_MISTRAL_API_KEY: "SECRET-mistral-5Hd8JsQ2nF7a",
 };
 const leaks = (text: string) => Object.values(SECRETS).some((secret) => text.includes(secret));
 
-beforeEach(() => {
-  Object.assign(process.env, SECRETS);
-});
-
 const CASES = [
-  ["gemini", createGeminiProvider, "GEMINI_API_KEY"],
-  ["openai", createOpenAIProvider, "OPENAI_API_KEY"],
-  ["mistral", createMistralProvider, "MISTRAL_API_KEY"],
+  ["gemini", createGeminiProvider, "VISION_GEMINI_API_KEY"],
+  ["openai", createOpenAIProvider, "VISION_OPENAI_API_KEY"],
+  ["mistral", createMistralProvider, "VISION_MISTRAL_API_KEY"],
 ] as const;
 
 for (const [id, create, variable] of CASES) {
   describe(`secrets ${id}`, () => {
     const secret = SECRETS[variable]!;
-    const provider = create({ sleep: async () => {} });
+    const bare = create({ sleep: async () => {} });
+    const provider = withKey(bare, secret);
 
     async function failure(handler: Handler, statuses: string[]): Promise<ProviderError> {
       const server = await fakeServer(handler);
@@ -90,12 +87,12 @@ for (const [id, create, variable] of CASES) {
     });
 
     test("une clé avec un saut de ligne final est acceptée, une clé mal formée n'est pas citée", async () => {
-      process.env[variable] = `${secret}\n`;
       const server = await fakeServer((call, res) => reply(call, res, '{"nom":null}'));
       try {
-        await provider.extract(request(server.url));
-        process.env[variable] = `${secret}\nautre`;
-        await assert.rejects(provider.extract(request(server.url)), (error: unknown) => !leaks(inspect(error)));
+        await bare.extract(request(server.url, { apiKey: `${secret}\n` }));
+        assert.equal(server.calls.length, 1);
+        await assert.rejects(bare.extract(request(server.url, { apiKey: `${secret}\nautre` })), (error: unknown) => !leaks(inspect(error)));
+        assert.equal(server.calls.length, 1);
       } finally {
         await server.close();
       }

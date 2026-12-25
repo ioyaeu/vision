@@ -1,21 +1,24 @@
-// Réglages des fournisseurs : clés d'API (environnement, sinon coffre chiffré de la base), test de
+// Réglages des fournisseurs : clés d'API (coffre chiffré de la base, sinon variable VISION_… de
+// l'environnement ; une variable de clé sans ce préfixe n'est jamais lue), test de
 // connexion et modèles disponibles gardés en mémoire. Une clé ne sort d'ici que vers son fournisseur :
 // jamais dans une réponse, un journal ni un message d'erreur.
 import { ProviderError } from "../providers/common.ts";
+import { environmentKey, missingKeyMessage } from "../providers/cloud.ts";
 import { keyVariableOf, listModels, listOcrModels, testConnection } from "../providers/models.ts";
 import type { ConnectionResult, ModelInfo } from "../providers/models.ts";
 import { VaultError, decrypt, describe, encrypt } from "../secrets/vault.ts";
 import type { Provider, SecretStore } from "../types.ts";
 
 export interface KeyStatus {
-  /** D'où vient la clé employée ; l'environnement prime sur la clé enregistrée. */
+  /** D'où vient la clé employée : la clé enregistrée prime, la variable VISION_… ne sert qu'à défaut. */
   source: "env" | "stored" | null;
+  /** Fin de la clé réellement employée ; jamais celle d'une clé masquée. */
   lastFour?: string;
   updatedAt?: string;
   /** Clé enregistrée que la clé maître actuelle ne déchiffre pas : à ressaisir. */
   unreadable?: true;
-  /** Une clé est aussi enregistrée, masquée par celle de l'environnement. */
-  stored?: true;
+  /** Une variable VISION_… est aussi définie, masquée par la clé enregistrée (même illisible). */
+  envAlso?: true;
 }
 export interface ProviderStatus { id: string; local: boolean; defaultModel: string; doublePassOf?: string; key: KeyStatus }
 export type ModelList =
@@ -95,7 +98,7 @@ export function createProviderSettings(deps: ProviderSettingsDeps): ProviderSett
     }
   }
 
-  const fromEnv = (variable: string) => deps.env[variable]?.trim() || undefined;
+  const fromEnv = (variable: string) => environmentKey(variable, deps.env);
   const lastFour = (key: string) => {
     const { lastFour: end } = describe(key);
     return end === "" ? {} : { lastFour: end };
@@ -106,10 +109,11 @@ export function createProviderSettings(deps: ProviderSettingsDeps): ProviderSett
     if (!variable) return { source: null };
     const stored = readStored(provider.id);
     const env = fromEnv(variable);
-    if (env) return { source: "env", ...lastFour(env), ...(stored.state !== "none" && { stored: true as const }) };
-    if (stored.state === "ok") return { source: "stored", ...lastFour(stored.key), updatedAt: stored.updatedAt };
-    if (stored.state === "unreadable") return { source: "stored", unreadable: true, updatedAt: stored.updatedAt };
-    return { source: null };
+    const envAlso = env ? { envAlso: true as const } : {};
+    if (stored.state === "ok") return { source: "stored", ...lastFour(stored.key), updatedAt: stored.updatedAt, ...envAlso };
+    // Illisible : elle garde la main jusqu'à son remplacement ou sa suppression, sans repli sur l'environnement.
+    if (stored.state === "unreadable") return { source: "stored", unreadable: true, updatedAt: stored.updatedAt, ...envAlso };
+    return env ? { source: "env", ...lastFour(env) } : { source: null };
   }
 
   const status = (provider: Provider): ProviderStatus => ({
@@ -123,22 +127,29 @@ export function createProviderSettings(deps: ProviderSettingsDeps): ProviderSett
     loading.delete(provider.id);
   }
 
+  // Clé à employer : l'enregistrée d'abord ; la variable VISION_… seulement si rien n'est enregistré.
+  function resolve(variable: string, providerId: string): { key: string } | { unreadable: boolean } {
+    const stored = readStored(providerId);
+    if (stored.state === "ok") return { key: stored.key };
+    if (stored.state === "unreadable") return { unreadable: true };
+    const env = fromEnv(variable);
+    return env ? { key: env } : { unreadable: false };
+  }
+
   // Ce qu'il faut pour appeler le fournisseur, ou la raison de ne pas l'appeler. Sans clé lisible,
-  // rien n'est envoyé : le fournisseur ne retombe pas sur l'environnement du processus.
+  // rien n'est envoyé.
   function access(provider: Provider): { baseUrl?: string; apiKey?: string } | { refusal: string } {
     const variable = variableOf(provider);
     if (!variable) return { baseUrl: deps.baseUrls?.[provider.id] ?? (provider.local ? deps.ollamaUrl : undefined) };
-    const env = fromEnv(variable);
-    const stored = env ? undefined : readStored(provider.id);
-    const apiKey = env ?? (stored?.state === "ok" ? stored.key : undefined);
-    if (!apiKey) {
+    const found = resolve(variable, provider.id);
+    if (!("key" in found)) {
       return {
-        refusal: stored?.state === "unreadable"
-          ? "La clé enregistrée est illisible avec la clé de chiffrement actuelle : saisissez-la de nouveau."
-          : `Aucune clé : enregistrez-en une dans les réglages ou définissez ${variable}.`,
+        refusal: found.unreadable
+          ? "La clé enregistrée est illisible avec la clé de chiffrement actuelle : saisissez-la de nouveau ou supprimez-la dans l'écran Réglages."
+          : missingKeyMessage(variable),
       };
     }
-    return { baseUrl: deps.baseUrls?.[provider.id], apiKey };
+    return { baseUrl: deps.baseUrls?.[provider.id], apiKey: found.key };
   }
 
   // Les fournisseurs masquent déjà la clé ; elle est retirée ici une seconde fois, par précaution.
@@ -217,10 +228,8 @@ export function createProviderSettings(deps: ProviderSettingsDeps): ProviderSett
       const provider = deps.listProviders().find((candidate) => candidate.id === providerId);
       const variable = provider && variableOf(provider);
       if (!variable) return undefined;
-      const env = fromEnv(variable);
-      if (env) return env;
-      const stored = readStored(providerId);
-      return stored.state === "ok" ? stored.key : undefined;
+      const found = resolve(variable, providerId);
+      return "key" in found ? found.key : undefined;
     },
   };
 }

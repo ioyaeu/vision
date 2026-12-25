@@ -32,7 +32,7 @@ export interface ExtractRequest {
   model?: string;
   baseUrl?: string;
   timeoutMs: number;
-  /** Clé d'un fournisseur distant ; à défaut, sa variable d'environnement. Jamais journalisée. */
+  /** Clé d'un fournisseur distant, résolue par l'appelant (réglages, sinon variable VISION_…). Jamais journalisée. */
   apiKey?: string;
   maxAttempts?: number;
   signal?: AbortSignal;

@@ -10,7 +10,7 @@ Non-Goals : gérer plusieurs clés par fournisseur.
 ## Decisions
 
 ### D1. Clés chiffrées dans la base
-AES-256-GCM (`node:crypto`), un nonce par clé. La clé de chiffrement vient de `VISION_SECRET_KEY` ; à défaut, elle est créée dans un fichier du dossier de données, lisible du seul propriétaire. L'API ne rend jamais une clé : seulement « présente », ses quatre derniers caractères et sa date. Une clé de l'environnement prime sur celle de la base.
+AES-256-GCM (`node:crypto`), un nonce par clé. La clé de chiffrement vient de `VISION_SECRET_KEY` ; à défaut, elle est créée dans un fichier du dossier de données, lisible du seul propriétaire. L'API ne rend jamais une clé : seulement « présente », ses quatre derniers caractères et sa date. La clé enregistrée dans la base prime. À défaut, le service lit une variable d'environnement dédiée à vision (`VISION_GEMINI_API_KEY`, `VISION_OPENAI_API_KEY`, `VISION_MISTRAL_API_KEY`) ; les noms génériques (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY`) sont ignorés partout, pour ne pas ramasser une clé posée sur le poste pour un autre usage. Une clé enregistrée devenue illisible garde la main jusqu'à son remplacement ou sa suppression : pas de repli silencieux sur l'environnement.
 Limite à connaître : avec le fichier de clé dans le même dossier que la base, le chiffrement protège une copie de la base seule (sauvegarde, export), pas un accès complet au dossier. Sur le NAS, `VISION_SECRET_KEY` doit être un secret du conteneur.
 Alternatives écartées : en clair avec des droits de fichier (refusé par l'utilisateur) ; trousseau du système (absent sur NAS).
 

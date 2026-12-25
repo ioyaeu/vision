@@ -1,18 +1,15 @@
-import { describe, test, beforeEach } from "node:test";
+import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { getProvider } from "../src/providers/index.ts";
 import { createGeminiProvider } from "../src/providers/gemini.ts";
 import { createMistralProvider } from "../src/providers/mistral.ts";
 import { createOpenAIProvider } from "../src/providers/openai.ts";
-import { ARRAY_SCHEMA, closedUrl, fakeServer, json, reply, request } from "./providers-helpers.ts";
+import { ARRAY_SCHEMA, closedUrl, fakeServer, json, reply, request, withKey } from "./providers-helpers.ts";
 import type { Handler } from "./providers-helpers.ts";
 import type { Provider } from "../src/types.ts";
 
-beforeEach(() => {
-  process.env.GEMINI_API_KEY = "cle-gemini-fictive";
-  process.env.OPENAI_API_KEY = "cle-openai-fictive";
-  process.env.MISTRAL_API_KEY = "cle-mistral-fictive";
-});
+const KEYS: Record<string, string> = { gemini: "cle-gemini-fictive", openai: "cle-openai-fictive", mistral: "cle-mistral-fictive" };
+const keyed = (id: string) => withKey(getProvider(id), KEYS[id]!);
 
 async function withServer(handler: Handler, run: (url: string, calls: any[]) => Promise<void>) {
   const server = await fakeServer(handler);
@@ -27,7 +24,7 @@ const PEOPLE = [{ nom: "DURAND Camille", sexe: "F" }];
 const says = (text: string): Handler => (call, res) => reply(call, res, text);
 
 describe("OpenAI", () => {
-  const openai = getProvider("openai");
+  const openai = keyed("openai");
 
   test("mode strict, racine tableau emballée puis déballée", async () => {
     await withServer(says(JSON.stringify({ items: PEOPLE })), async (url, calls) => {
@@ -153,7 +150,7 @@ describe("OpenAI", () => {
 });
 
 describe("Gemini", () => {
-  const gemini = getProvider("gemini");
+  const gemini = keyed("gemini");
 
   test("clé en en-tête, schéma JSON à racine tableau", async () => {
     await withServer(says(JSON.stringify(PEOPLE)), async (url, calls) => {
@@ -195,13 +192,13 @@ describe("Gemini", () => {
     const invalidKey: Handler = (_call, res) =>
       json(res, 400, { error: { message: "API key not valid.", details: [{ reason: "API_KEY_INVALID" }] } });
     await withServer(invalidKey, async (url) => {
-      await assert.rejects(gemini.extract(request(url)), { code: "auth", message: /GEMINI_API_KEY/ });
+      await assert.rejects(gemini.extract(request(url)), { code: "auth", message: /VISION_GEMINI_API_KEY/ });
     });
   });
 });
 
 describe("Mistral", () => {
-  const mistral = getProvider("mistral");
+  const mistral = keyed("mistral");
 
   test("modèle OCR par défaut : annotation de document, racine emballée", async () => {
     await withServer(says(JSON.stringify({ items: PEOPLE })), async (url, calls) => {
@@ -265,7 +262,7 @@ describe("références du schéma sous une racine emballée", () => {
     const schema = items({ $ref: "#/items/properties/a" });
     for (const id of ["openai", "mistral"]) {
       await withServer(says("{}"), async (url, calls) => {
-        await assert.rejects(getProvider(id).extract(request(url, { schema })), { code: "provider", message: /\$defs/ });
+        await assert.rejects(keyed(id).extract(request(url, { schema })), { code: "provider", message: /\$defs/ });
         assert.equal(calls.length, 0);
       });
     }
@@ -276,7 +273,7 @@ describe("références du schéma sous une racine emballée", () => {
     const answer = [{ a: "x", b: "y" }];
     for (const id of ["openai", "mistral"]) {
       await withServer(says(JSON.stringify({ items: answer })), async (url) => {
-        assert.deepEqual((await getProvider(id).extract(request(url, { schema }))).data, answer);
+        assert.deepEqual((await keyed(id).extract(request(url, { schema }))).data, answer);
       });
     }
   });
@@ -293,7 +290,7 @@ for (const [id, create, text] of FACTORIES) {
     // Attente simulée : on note les délais sans les subir.
     function instant(): { provider: Provider; delays: number[] } {
       const delays: number[] = [];
-      return { delays, provider: create({ sleep: async (ms) => void delays.push(ms) }) };
+      return { delays, provider: withKey(create({ sleep: async (ms) => void delays.push(ms) }), KEYS[id]!) };
     }
     // `failures` réponses en erreur, puis succès.
     const flaky = (status: number, failures: number): Handler => {
@@ -350,7 +347,7 @@ for (const [id, create, text] of FACTORIES) {
     });
 
     test("annulation et délai dépassé interrompent l'attente entre deux tentatives", async () => {
-      const provider = create();
+      const provider = withKey(create(), KEYS[id]!);
       await withServer(flaky(503, 99), async (url) => {
         const controller = new AbortController();
         setTimeout(() => controller.abort(), 80);

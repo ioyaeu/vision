@@ -7,7 +7,8 @@ import { unwrap, wrapRoot, wrappedPrompt } from "./schema.ts";
 import type { Provider } from "../types.ts";
 
 const LABEL = "Mistral";
-const KEY_VARIABLE = "MISTRAL_API_KEY";
+// Variable dédiée : le nom générique du fournisseur n'est jamais lu.
+const KEY_VARIABLE = "VISION_MISTRAL_API_KEY";
 const BASE_URL = "https://api.mistral.ai";
 
 // GET /v1/models décrit les capacités : sont gardés les modèles de vision et ceux d'OCR (lus par

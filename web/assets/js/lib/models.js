@@ -117,3 +117,11 @@ export function keyState(key) {
   if (key?.source === "stored") return key.unreadable === true ? "unreadable" : "stored";
   return "none";
 }
+
+/**
+ * Variable d'environnement dédiée à la clé d'un fournisseur distant, telle que le service la lit.
+ * Seul ce nom préfixé compte : aucune autre variable du poste n'est prise en compte.
+ */
+export function keyVariable(providerId) {
+  return `VISION_${String(providerId).toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`;
+}

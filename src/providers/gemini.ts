@@ -7,7 +7,8 @@ import { toGeminiSchema } from "./schema.ts";
 import type { Provider } from "../types.ts";
 
 const LABEL = "Gemini";
-const KEY_VARIABLE = "GEMINI_API_KEY";
+// Variable dédiée : le nom générique du fournisseur n'est jamais lu.
+const KEY_VARIABLE = "VISION_GEMINI_API_KEY";
 const BASE_URL = "https://generativelanguage.googleapis.com";
 const MODELS_PATH = "/v1beta/models";
 

@@ -3,7 +3,7 @@
 import { badge, clear, h } from "../dom.js";
 import { formatBytes, formatDateTime } from "../lib/format.js";
 import { errorMessage } from "../lib/messages.js";
-import { keyState } from "../lib/models.js";
+import { keyState, keyVariable } from "../lib/models.js";
 import { createModelPicker } from "../model-picker.js";
 
 const KEY_BADGE = { none: "neutral", env: "accent", stored: "success", unreadable: "danger" };
@@ -81,15 +81,17 @@ export function mount(root, ctx) {
       const tail = key.lastFour ? t("settings.key.tail", { lastFour: key.lastFour }) : "";
       const date = key.updatedAt ? formatDateTime(key.updatedAt, locale) : "";
       const lines = [];
-      if (state === "none") lines.push(t("settings.key.none"));
-      if (state === "env") lines.push(t("settings.key.env", { tail }));
-      if (state === "env" && key.stored) lines.push(t("settings.key.env.stored"));
+      // La clé enregistrée ici prime ; la variable dédiée du service ne sert qu'à défaut.
+      const variable = keyVariable(pid);
+      if (state === "none") lines.push(t("settings.key.none", { variable }));
+      if (state === "env") lines.push(t("settings.key.env", { tail, variable }));
       if (state === "stored") lines.push(t("settings.key.stored", { tail, date }));
       if (state === "unreadable") lines.push(t("settings.key.unreadable", { date }));
-      clear(status).append(badge(KEY_BADGE[state], t(`settings.key.state.${state}`)),
+      if (state !== "env" && key.envAlso) lines.push(t(`settings.key.${state}.envAlso`, { variable }));
+      clear(status).append(badge(KEY_BADGE[state], t(`settings.key.state.${state}`, { variable })),
         h("div", { class: "prefs__key-lines" }, lines.map((line) => h("p", { text: line }))));
       keyNote.textContent = t(state === "env" ? "settings.key.hint.env" : "settings.key.hint");
-      deleteButton.hidden = !(key.source === "stored" || key.stored === true);
+      deleteButton.hidden = key.source !== "stored";
     }
 
     keyInput.addEventListener("input", () => {

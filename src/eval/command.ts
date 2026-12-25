@@ -4,6 +4,8 @@ import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
+import { environmentKey, missingKeyMessage } from "../providers/cloud.ts";
+import { keyVariableOf } from "../providers/models.ts";
 import type { Profile, Provider } from "../types.ts";
 import { evaluate } from "./run.ts";
 import type { Report, RunDeps } from "./run.ts";
@@ -65,14 +67,19 @@ function prepare(argv: string[], deps: EvalDeps) {
   const profile = deps.loadProfile(values.profile ?? "ofpra-person");
   const target = resolveTarget(profile, values, deps);
   const provider = deps.getProvider(target.provider);
+  // Seules les variables dédiées à vision sont lues : ni clé ni adresse génériques du poste.
+  const keyVariable = provider.local ? undefined : keyVariableOf(provider.id);
+  const apiKey = keyVariable === undefined ? undefined : environmentKey(keyVariable, deps.env);
   return {
     out,
+    ...(keyVariable !== undefined && apiKey === undefined && { missingKey: missingKeyMessage(keyVariable) }),
     options: {
       files,
       profile,
       provider,
       model: target.model,
-      baseUrl: provider.local ? deps.env.OLLAMA_URL || undefined : undefined,
+      baseUrl: provider.local ? deps.env.VISION_OLLAMA_URL?.trim() || undefined : undefined,
+      ...(apiKey !== undefined && { apiKey }),
       timeoutMs: timeout === undefined ? profile.settings.timeoutMs ?? DEFAULT_TIMEOUT_MS : timeout * 1000,
       sample: values.sample === undefined ? undefined : integer("--sample", values.sample, 1),
       seed: values.seed === undefined ? 1 : integer("--seed", values.seed, Number.MIN_SAFE_INTEGER),
@@ -89,7 +96,8 @@ export async function runEvalWith(argv: string[], deps: EvalDeps): Promise<numbe
     return 2;
   }
   const { options, out } = prepared;
-  if (!options.provider.local) {
+  if (prepared.missingKey !== undefined) deps.stderr(`eval : ${prepared.missingKey}\n`);
+  else if (!options.provider.local) {
     deps.stderr(`attention : les images sont envoyées au service distant « ${options.provider.id} »\n`);
   }
 

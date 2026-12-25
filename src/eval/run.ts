@@ -14,6 +14,8 @@ export interface RunOptions {
   provider: Provider;
   model?: string;
   baseUrl?: string;
+  /** Clé d'un fournisseur distant, lue par la commande dans sa variable VISION_… */
+  apiKey?: string;
   timeoutMs: number;
   sample?: number;
   seed: number;
@@ -136,6 +138,7 @@ export async function evaluate(options: RunOptions, deps: RunDeps): Promise<Repo
           schema: profile.schema,
           model: options.model,
           baseUrl: options.baseUrl,
+          ...(options.apiKey !== undefined && { apiKey: options.apiKey }),
           timeoutMs: options.timeoutMs,
         });
         durationMs = Math.round(result.durationMs);
