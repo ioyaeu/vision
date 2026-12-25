@@ -12,7 +12,7 @@ relecture, mais 25 minutes par page, à un demi-jeton par seconde, c'est trop.
 Le service peut rester sur une machine et viser un Ollama sur une autre avec `OLLAMA_URL` (les
 images y sont alors envoyées).
 
-## Une page relue, six montages
+## Une page relue, sept montages
 
 La même page pour tous, comparée champ par champ à sa relecture, sur 15 champs (les commentaires,
 texte libre, diffèrent toujours). « Justes » compte aussi les champs laissés vides à raison.
@@ -23,6 +23,7 @@ texte libre, diffèrent toujours). « Justes » compte aussi les champs laissés
 | `qwen3-vl:32b-instruct` | 25 min | 11 | 2 | 0 | 2 | Français |
 | `qwen3-vl:4b-instruct` | 6 min | 9 | 4 | 0 | 2 | Russe |
 | `apple-vision+qwen3.5:9b` | 3 min 16 | 9 | 2 | 2 | 2 | Français |
+| `screen-ai+qwen3.5:9b` | 2 min 48 | 8 | 3 | 2 | 2 | Français |
 | `apple-vision+ministral-3:8b` | 4 min 11 | 8 | 5 | 0 | 2 | Français |
 | `apple-vision+bonsai-2:9b` | 5 min 11 | 7 | 6 | 1 | 1 | Russe |
 | `qwen3-vl:4b-instruct+bonsai-2:9b` | (3 min 35) | 7 | 6 | 1 | 1 | Russe |
