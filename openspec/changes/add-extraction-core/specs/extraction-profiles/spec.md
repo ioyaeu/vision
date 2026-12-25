@@ -14,7 +14,7 @@ Le système SHALL charger chaque profil depuis un dossier contenant un schéma d
 - **THEN** le service refuse de démarrer et nomme le profil et l'erreur
 
 ### Requirement: Schéma unique
-Le schéma du profil MUST être la seule définition des champs : il sert à la demande faite au fournisseur, à la validation de la réponse et à la validation d'une relecture.
+Le schéma du profil MUST être la définition des champs qui fait foi : il sert à la sortie structurée demandée au fournisseur, à la validation de la réponse et à la validation d'une relecture. La consigne, rédigée à la main, peut rappeler les champs (celle d'`ofpra-person`, reprise de l'extension, le fait).
 
 #### Scenario: Champ inconnu dans une relecture
 - **WHEN** une relecture contient un champ absent du schéma

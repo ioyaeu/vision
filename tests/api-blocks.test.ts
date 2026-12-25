@@ -1,0 +1,310 @@
+// Routes des blocs assemblés et des transformations : vraie base temporaire, faux fournisseurs.
+import { after, beforeEach, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import type { Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createApiServer } from "../src/api/server.ts";
+import { listenLoopback } from "../src/api/loopback.ts";
+import { createRunner, openStore } from "../src/store/index.ts";
+import type { LocalStore } from "../src/store/index.ts";
+import type { Profile, Provider, Runner, TextRequest } from "../src/types.ts";
+import { FakeStore, PNG, call } from "./api-helpers.ts";
+
+const ordres: Profile = {
+  id: "ordres", version: "1", prompt: "Lis.", settings: {},
+  schema: {
+    type: "array",
+    items: {
+      type: "object", additionalProperties: false, required: ["numero", "texte", "suite"],
+      properties: { numero: { type: ["string", "null"] }, texte: { type: ["string", "null"] }, suite: { type: "boolean" } },
+    },
+  },
+  assembly: { textField: "texte", continuesField: "suite", keyFields: ["numero"] },
+  transforms: [
+    { id: "capitales", label: { fr: "En capitales", en: "Upper case" }, prompt: "CONSIGNE SECRÈTE\n{{text}}" },
+    { id: "resume", label: { fr: "Résumé" }, prompt: "Résume.", provider: "distant", model: "modele-distant" },
+  ],
+};
+const fiche: Profile = { id: "fiche", version: "1", prompt: "Lis.", settings: {}, schema: { type: "array" } };
+const profiles = new Map([[ordres.id, ordres], [fiche.id, fiche]]);
+
+// Pages fictives, reconnues à l'octet qui suit l'en-tête PNG.
+const PAGES: Record<number, unknown> = {
+  1: [{ numero: "1", texte: "Premier ordre.", suite: false }, { numero: "2", texte: "Le second commence et", suite: false }],
+  2: [{ numero: null, texte: "finit ici.", suite: true }],
+  3: [{ numero: null, texte: "Texte orphelin.", suite: true }],
+  4: [{ numero: "7", texte: null, suite: false }],
+};
+const texts: (TextRequest & { provider: string })[] = [];
+function provider(id: string, extra: Partial<Provider> = {}): Provider {
+  return {
+    id, local: id.startsWith("ollama"), defaultModel: `${id}-defaut`,
+    extract: async (request) => {
+      const data = PAGES[request.image.at(-1)!];
+      return { data, raw: JSON.stringify(data), model: request.model ?? `${id}-defaut`, durationMs: 4 };
+    },
+    generateText: async (request) => {
+      texts.push({ ...request, provider: id });
+      return { text: `RÉÉCRIT : ${request.prompt.split("\n").at(-2)}`, model: request.model ?? `${id}-defaut`, durationMs: 6 };
+    },
+    ...extra,
+  };
+}
+const providers = [
+  provider("ollama"), provider("distant"),
+  provider("ollama-ocr", { doublePassOf: "ollama", generateText: undefined }), provider("muet", { generateText: undefined }),
+];
+const getProvider = (id: string): Provider => providers.find((p) => p.id === id) ?? (() => { throw new Error(`Fournisseur inconnu : ${id}`); })();
+
+const root = mkdtempSync(join(tmpdir(), "vision-api-blocks-"));
+const servers: Server[] = [];
+const stores: LocalStore[] = [];
+after(() => {
+  for (const s of servers) { s.closeAllConnections(); s.close(); }
+  for (const s of stores) s.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
+let count = 0;
+let url: string;
+let store: LocalStore;
+let runner: Runner;
+beforeEach(async () => {
+  texts.length = 0;
+  store = openStore(join(root, `data-${++count}`), { profiles });
+  stores.push(store);
+  runner = createRunner(store, { profiles, getProvider, pollMs: 10, log: () => {}, logError: () => {} });
+  const server = createApiServer({
+    store, profiles, listProviders: () => providers, getProvider, defaultProvider: "ollama",
+    origins: [], maxImageBytes: 64, maxBodyBytes: 4096, logError: () => {}, webDir: join(root, "web"),
+  });
+  servers.push(server);
+  url = await listenLoopback(server, "127.0.0.1", 0);
+});
+
+const page = (n: number) => ({ name: `page-${n}.png`, data: Buffer.concat([PNG, Buffer.from([n])]).toString("base64") });
+async function submit(pages: number[], extra: Record<string, unknown> = {}): Promise<{ documentId: number; jobIds: number[] }> {
+  const reply = await call(`${url}/documents`, { method: "POST", body: { profile: "ordres", name: "Recueil fictif", pages: pages.map(page), ...extra } });
+  assert.equal(reply.status, 201, reply.text);
+  await runner.drain();
+  return reply.body;
+}
+const post = (path: string, body?: unknown) => call(`${url}${path}`, { method: "POST", ...(body !== undefined && { body }) });
+const SECOND = "Le second commence et finit ici.";
+
+describe("GET /documents/:id/blocks", () => {
+  test("blocs, incertitudes et transformations avec leur état", async () => {
+    const { documentId, jobIds } = await submit([1, 2, 3]);
+    const { status, body } = await call(`${url}/documents/${documentId}/blocks`);
+    assert.equal(status, 200);
+    assert.deepEqual({ documentId: body.documentId, name: body.name, profileId: body.profileId, progress: body.progress, assembly: body.assembly },
+      { documentId, name: "Recueil fictif", profileId: "ordres", progress: { done: 3, total: 3 }, assembly: true });
+    assert.deepEqual(body.transforms, [
+      { id: "capitales", label: { fr: "En capitales", en: "Upper case" } },
+      { id: "resume", label: { fr: "Résumé" }, provider: "distant", model: "modele-distant" },
+    ]);
+    assert.equal(JSON.stringify(body).includes("CONSIGNE"), false, "la consigne ne sort pas du service");
+    assert.deepEqual(body.blocks.map((block: any) => [block.id, block.title, block.text]), [
+      ["j1-s1", "1", "Premier ordre."], ["j1-s2", "2", `${SECOND} Texte orphelin.`],
+    ]);
+    const [, second] = body.blocks;
+    assert.match(second.sha256, /^[0-9a-f]{64}$/);
+    assert.deepEqual(second.parts, [
+      { pageIndex: 0, jobId: jobIds[0], name: "page-1.png", separator: "", text: "Le second commence et" },
+      { pageIndex: 1, jobId: jobIds[1], name: "page-2.png", separator: " ", text: "finit ici." },
+      { pageIndex: 2, jobId: jobIds[2], name: "page-3.png", separator: " ", text: "Texte orphelin." },
+    ]);
+    assert.deepEqual(second.uncertain, [{ reason: "continuation_after_end", pageIndex: 2, jobId: jobIds[2], name: "page-3.png" }]);
+    assert.deepEqual(second.transforms, [{ id: "capitales", state: "absent" }, { id: "resume", state: "absent" }]);
+  });
+
+  test("document inconnu, identifiant invalide, profil sans assemblage", async () => {
+    for (const id of ["999", "abc", "0", "1.5"]) {
+      const reply = await call(`${url}/documents/${id}/blocks`);
+      assert.deepEqual([reply.status, reply.body.error.code], [404, "not_found"], id);
+    }
+    const { documentId } = await submit([1], { profile: "fiche" });
+    for (const path of ["blocks", "blocks.txt", "blocks.json", "blocks/j1-s1/transforms/capitales"]) {
+      const reply = await call(`${url}/documents/${documentId}/${path}`, { method: path.includes("/") ? "POST" : "GET", ...(path.includes("/") && { body: {} }) });
+      assert.deepEqual([reply.status, reply.body.error.code], [404, "no_assembly"], path);
+    }
+  });
+
+  test("lecture seule ; sans base de blocs, la route est introuvable", async () => {
+    const { documentId } = await submit([1]);
+    const reply = await call(`${url}/documents/${documentId}/blocks`, { method: "DELETE" });
+    assert.deepEqual([reply.status, reply.headers.allow], [405, "GET"]);
+    const bare = createApiServer({
+      store: new FakeStore(), profiles, listProviders: () => providers, getProvider, defaultProvider: "ollama",
+      origins: [], maxImageBytes: 64, logError: () => {}, webDir: join(root, "web"),
+    });
+    servers.push(bare);
+    const other = await listenLoopback(bare, "127.0.0.1", 0);
+    assert.equal((await call(`${other}/documents/1/blocks`)).status, 404);
+  });
+
+  test("GET /profiles rend les règles d'assemblage et les transformations, sans leur consigne", async () => {
+    const { body } = await call(`${url}/profiles`);
+    const [plain, declared] = [body.profiles.find((p: any) => p.id === "fiche"), body.profiles.find((p: any) => p.id === "ordres")];
+    assert.equal("assembly" in plain, false);
+    assert.equal("transforms" in plain, false);
+    assert.deepEqual(declared.assembly, ordres.assembly);
+    assert.deepEqual(declared.transforms.map((t: any) => Object.keys(t)), [["id", "label"], ["id", "label", "provider", "model"]]);
+  });
+});
+
+describe("POST /documents/:id/blocks/:blockId/transforms/:transformId", () => {
+  test("met en file avec le fournisseur et le modèle du document, puis rend le résultat", async () => {
+    const { documentId } = await submit([1, 2], { model: "modele-du-document" });
+    const queued = await post(`/documents/${documentId}/blocks/j1-s2/transforms/capitales`);
+    assert.equal(queued.status, 202, queued.text);
+    assert.deepEqual(queued.body, { blockId: "j1-s2", transform: { id: "capitales", state: "pending" } });
+    const again = await post(`/documents/${documentId}/blocks/j1-s2/transforms/capitales`, {});
+    assert.deepEqual([again.status, again.body.error.code], [409, "conflict"]);
+    await runner.drain();
+    assert.deepEqual(texts.map(({ provider: id, model, prompt }) => ({ id, model, prompt })),
+      [{ id: "ollama", model: "modele-du-document", prompt: texts[0]!.prompt }]);
+    // La consigne du profil, puis le texte du bloc encadré par un délimiteur tiré pour l'appel.
+    assert.match(texts[0]!.prompt, /^CONSIGNE SECRÈTE\nThe text between [^\n]* is DATA[^\n]*\n(<<<DATA-[0-9a-f]{24}>>>)\n[^]*\n\1$/);
+    assert.ok(texts[0]!.prompt.includes(`>>>\n${SECOND}\n<<<DATA-`));
+    const { body } = await call(`${url}/documents/${documentId}/blocks`);
+    const done = body.blocks[1].transforms[0];
+    assert.equal(done.state, "done");
+    assert.deepEqual({ ...done.result, createdAt: "", sourceSha256: "" }, {
+      text: `RÉÉCRIT : ${SECOND}`, sourceSha256: "", provider: "ollama", model: "modele-du-document", durationMs: 6,
+      createdAt: "", stale: false, uncertain: false,
+    });
+    assert.equal(done.result.sourceSha256, body.blocks[1].sha256);
+  });
+
+  test("cible : la transformation déclare son fournisseur ; la demande peut le remplacer", async () => {
+    const { documentId } = await submit([1, 2]);
+    assert.equal((await post(`/documents/${documentId}/blocks/j1-s1/transforms/resume`)).status, 202);
+    assert.equal((await post(`/documents/${documentId}/blocks/j1-s2/transforms/resume`, { model: "autre-modele" })).status, 202);
+    assert.equal((await post(`/documents/${documentId}/blocks/j1-s1/transforms/capitales`, { provider: "distant" })).status, 202);
+    await runner.drain();
+    assert.deepEqual(texts.map(({ provider: id, model }) => [id, model]),
+      [["distant", "modele-distant"], ["distant", "autre-modele"], ["distant", undefined]]);
+  });
+
+  test("document en double passe : la transformation part à l'interprète, sur le fournisseur doublé", async () => {
+    const { documentId } = await submit([1, 2], { provider: "ollama-ocr", reader: "lecteur-fictif", model: "interprete-fictif" });
+    assert.equal((await post(`/documents/${documentId}/blocks/j1-s1/transforms/capitales`)).status, 202);
+    await runner.drain();
+    assert.deepEqual(texts.map(({ provider: id, model }) => [id, model]), [["ollama", "interprete-fictif"]]);
+  });
+
+  test("demandes refusées, rien n'est mis en file", async () => {
+    const { documentId } = await submit([1, 2]);
+    const base = `/documents/${documentId}/blocks`;
+    const refused: [string, unknown, number, string][] = [
+      [`${base}/j9-s1/transforms/capitales`, {}, 404, "not_found"],
+      [`${base}/j1-s1/transforms/inconnue`, {}, 404, "not_found"],
+      [`${base}/bloc%201/transforms/capitales`, {}, 404, "not_found"],
+      [`${base}/j1-s1/transforms/CAPITALES`, {}, 404, "not_found"],
+      [`/documents/999/blocks/j1-s1/transforms/capitales`, {}, 404, "not_found"],
+      [`${base}/j1-s1/transforms/capitales`, { fournisseur: "ollama" }, 400, "invalid_request"],
+      [`${base}/j1-s1/transforms/capitales`, { model: 3 }, 400, "invalid_request"],
+      [`${base}/j1-s1/transforms/capitales`, ["ollama"], 400, "invalid_request"],
+      [`${base}/j1-s1/transforms/capitales`, { provider: "inexistant" }, 400, "unknown_provider"],
+      [`${base}/j1-s1/transforms/capitales`, { provider: "muet" }, 400, "unsupported_provider"],
+    ];
+    for (const [path, body, status, code] of refused) {
+      const reply = await post(path, body);
+      assert.deepEqual([reply.status, reply.body?.error?.code], [status, code], `${path} ${JSON.stringify(body)}`);
+    }
+    const raw = await call(`${url}${base}/j1-s1/transforms/capitales`, { method: "POST", raw: "{ pas du json", headers: { "content-type": "application/json" } });
+    assert.equal(raw.status, 400);
+    assert.equal(store.queueStatus().transforms, undefined);
+    const wrong = await call(`${url}${base}/j1-s1/transforms/capitales`);
+    assert.deepEqual([wrong.status, wrong.headers.allow], [405, "POST"]);
+  });
+
+  test("bloc sans texte : refusé", async () => {
+    const { documentId } = await submit([4]);
+    const reply = await post(`/documents/${documentId}/blocks/j1-s1/transforms/capitales`);
+    assert.deepEqual([reply.status, reply.body.error.code], [409, "empty_block"]);
+    assert.equal(store.queueStatus().transforms, undefined);
+  });
+
+  test("annulation d'une transformation en attente ; plus rien à annuler ensuite", async () => {
+    const { documentId } = await submit([1, 2]);
+    store.setPaused(true);
+    await post(`/documents/${documentId}/blocks/j1-s1/transforms/capitales`);
+    const cancelled = await post(`/documents/${documentId}/blocks/j1-s1/transforms/capitales/cancel`);
+    assert.equal(cancelled.status, 200, cancelled.text);
+    assert.deepEqual(cancelled.body, { blockId: "j1-s1", transform: { id: "capitales", state: "absent" } });
+    const again = await post(`/documents/${documentId}/blocks/j1-s1/transforms/capitales/cancel`);
+    assert.deepEqual([again.status, again.body.error.code], [409, "conflict"]);
+    const unknown = await post(`/documents/${documentId}/blocks/j7-s1/transforms/capitales/cancel`);
+    assert.equal(unknown.status, 404);
+    store.setPaused(false);
+    await runner.drain();
+    assert.equal(texts.length, 0);
+  });
+
+  test("après une relecture, la transformation est rendue périmée", async () => {
+    const { documentId, jobIds } = await submit([1, 2]);
+    await post(`/documents/${documentId}/blocks/j1-s2/transforms/capitales`);
+    await runner.drain();
+    const review = await post(`/jobs/${jobIds[1]}/reviews`, { data: [{ numero: null, texte: "finit là.", suite: true }] });
+    assert.equal(review.status, 201, review.text);
+    const { body } = await call(`${url}/documents/${documentId}/blocks`);
+    assert.equal(body.blocks[1].text, "Le second commence et finit là.");
+    assert.deepEqual([body.blocks[1].transforms[0].state, body.blocks[1].transforms[0].result.stale], ["stale", true]);
+  });
+});
+
+describe("exports", () => {
+  async function prepared() {
+    const { documentId, jobIds } = await submit([1, 2, 3]);
+    await post(`/documents/${documentId}/blocks/j1-s1/transforms/capitales`);
+    await post(`/documents/${documentId}/blocks/j1-s2/transforms/capitales`);
+    await runner.drain();
+    // Le premier bloc est corrigé : sa transformation devient périmée.
+    await post(`/jobs/${jobIds[0]}/reviews`, { data: [{ numero: "1", texte: "Premier ordre corrigé.", suite: false }, { numero: "2", texte: "Le second commence et", suite: false }] });
+    return documentId;
+  }
+
+  test("texte : texte lu, transformation signalée comme reconstruction, périmée ou incertaine", async () => {
+    const documentId = await prepared();
+    const reply = await call(`${url}/documents/${documentId}/blocks.txt`);
+    assert.equal(reply.status, 200);
+    assert.equal(reply.headers["content-type"], "text/plain; charset=utf-8");
+    assert.match(String(reply.headers["content-disposition"]), /^attachment; filename="blocs-document-\d+\.txt"$/);
+    const [head, first, second] = reply.text.split(/^={20,}$/m);
+    assert.match(head, /Recueil fictif/);
+    assert.match(head, /2 blocs, dont 1 incertain/);
+    assert.match(first, /Bloc j1-s1 — 1\n/);
+    assert.match(first, /\[Texte lu\]\nPremier ordre corrigé\.\n/);
+    assert.match(first, /\[En capitales — RECONSTRUCTION par un modèle \(ollama, ollama-defaut, \d{4}-\d\d-\d\d\) : ce n'est pas le texte lu, l'image reste la référence\]/);
+    assert.match(first, /PÉRIMÉ : le texte lu a changé depuis cette transformation/);
+    assert.match(first, /RÉÉCRIT : Premier ordre\./);
+    assert.match(second, /INCERTAIN : .*suite.*fin nette.*\(page-3\.png\)/);
+    assert.match(second, /Pages : page-1\.png, page-2\.png, page-3\.png/);
+    assert.match(second, /RECONSTRUCTION/);
+    assert.match(second, /tiré d'un bloc incertain/);
+    assert.doesNotMatch(second, /PÉRIMÉ/);
+    assert.doesNotMatch(reply.text, /Résumé/, "une transformation sans résultat n'apparaît pas");
+  });
+
+  test("JSON : mêmes blocs, chaque transformation marquée reconstruite, périmée ou non", async () => {
+    const documentId = await prepared();
+    const reply = await call(`${url}/documents/${documentId}/blocks.json`);
+    assert.equal(reply.status, 200);
+    assert.match(String(reply.headers["content-type"]), /^application\/json/);
+    assert.match(String(reply.headers["content-disposition"]), /filename="blocs-document-\d+\.json"/);
+    assert.deepEqual(reply.body.document, { id: documentId, name: "Recueil fictif", profileId: "ordres", pages: { done: 3, total: 3 } });
+    const [first, second] = reply.body.blocks;
+    assert.deepEqual({ id: first.id, title: first.title, text: first.text, uncertain: first.uncertain }, { id: "j1-s1", title: "1", text: "Premier ordre corrigé.", uncertain: [] });
+    assert.deepEqual(first.pages.map((p: any) => p.name), ["page-1.png"]);
+    assert.deepEqual(first.transforms.map(({ createdAt, ...rest }: any) => rest), [{
+      id: "capitales", label: { fr: "En capitales", en: "Upper case" }, text: "RÉÉCRIT : Premier ordre.",
+      reconstructed: true, stale: true, uncertain: false, provider: "ollama", model: "ollama-defaut",
+    }]);
+    assert.deepEqual(second.uncertain.map((u: any) => [u.reason, u.name]), [["continuation_after_end", "page-3.png"]]);
+    assert.deepEqual([second.transforms[0].stale, second.transforms[0].uncertain], [false, true]);
+  });
+});

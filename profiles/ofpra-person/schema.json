@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "surname_firstname": { "type": ["string", "null"] },
+      "maiden_name": { "type": ["string", "null"] },
+      "birth_date": { "type": ["string", "null"] },
+      "birth_place": { "type": ["string", "null"] },
+      "nationality": { "type": ["string", "null"] },
+      "gender": { "type": ["string", "null"], "enum": ["H", "F", null] },
+      "family_situation": { "type": ["string", "null"], "enum": ["veuve", "veuf", "mariée", "marié", "célibataire", "divorcée", "divorcé", null] },
+      "partner_surname_firstname": { "type": ["string", "null"] },
+      "document_date": { "type": ["string", "null"] },
+      "father_name": { "type": ["string", "null"] },
+      "mother_name": { "type": ["string", "null"] },
+      "address": { "type": ["string", "null"] },
+      "profession": { "type": ["string", "null"] },
+      "producer": { "type": ["string", "null"] },
+      "language": { "type": ["string", "null"] },
+      "comments": { "type": ["string", "null"] }
+    },
+    "required": [
+      "surname_firstname",
+      "maiden_name",
+      "birth_date",
+      "birth_place",
+      "nationality",
+      "gender",
+      "family_situation",
+      "partner_surname_firstname",
+      "document_date",
+      "father_name",
+      "mother_name",
+      "address",
+      "profession",
+      "producer",
+      "language",
+      "comments"
+    ],
+    "additionalProperties": false
+  }
+}

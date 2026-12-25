@@ -3,4 +3,17 @@ node_modules/
 dist/
 *.sqlite*
 .env*
+# Jeux relus : noms et images.
+*.jsonl
+!.env.example
 .DS_Store
+tools/bin/
+# Copie locale du composant Screen AI de Chrome (fichiers de Google) : jamais dans le dépôt.
+vendor/
+# Contenu d'un dossier de données (VISION_DATA) placé ailleurs que dans data/ : jamais dans le dépôt.
+secret.key
+serve.lock
+store/
+prepared/
+# Le code du même nom reste suivi.
+!src/store/

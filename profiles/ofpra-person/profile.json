@@ -1,0 +1,7 @@
+{
+  "version": "1.0.0",
+  "settings": {
+    "provider": "ollama",
+    "timeoutMs": 900000
+  }
+}

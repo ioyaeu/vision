@@ -1,0 +1,143 @@
+// Accès à l'API locale. Les adresses sont relatives à la page, pour fonctionner derrière un proxy.
+
+export class ApiError extends Error {
+  constructor(status, code, message, details) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+const BASE = new URL(".", document.baseURI);
+
+function address(path, params) {
+  const url = new URL(path, BASE);
+  for (const [key, value] of Object.entries(params ?? {})) {
+    if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, String(value));
+  }
+  return url;
+}
+
+async function request(method, path, { params, body, signal } = {}) {
+  let response;
+  try {
+    response = await fetch(address(path, params), {
+      method,
+      signal,
+      headers: body === undefined ? { accept: "application/json" } : { accept: "application/json", "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    throw new ApiError(0, "network", "", undefined);
+  }
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = undefined;
+  }
+  if (!response.ok) {
+    const failure = payload?.error ?? {};
+    throw new ApiError(response.status, typeof failure.code === "string" ? failure.code : `http_${response.status}`,
+      typeof failure.message === "string" ? failure.message : "", failure.details);
+  }
+  return payload;
+}
+
+/** Réponse qui n'est pas du JSON (image) ; les erreurs, elles, sont en JSON comme ailleurs. */
+async function blob(path, params) {
+  let response;
+  try {
+    response = await fetch(address(path, params), { cache: "no-store", credentials: "same-origin" });
+  } catch {
+    throw new ApiError(0, "network", "", undefined);
+  }
+  if (response.ok) return response.blob();
+  const failure = (await response.json().catch(() => undefined))?.error ?? {};
+  throw new ApiError(response.status, typeof failure.code === "string" ? failure.code : `http_${response.status}`,
+    typeof failure.message === "string" ? failure.message : "", failure.details);
+}
+
+const get = (path, params, signal) => request("GET", path, { params, signal });
+const post = (path, body = {}, signal) => request("POST", path, { body, signal });
+const put = (path, body) => request("PUT", path, { body });
+const remove = (path, params) => request("DELETE", path, { params });
+// Le service refuse de supprimer des relectures sans cette confirmation explicite.
+const withReviews = (confirmed) => (confirmed ? { reviews: "delete" } : undefined);
+const segment = (value) => encodeURIComponent(String(value));
+
+export const api = {
+  profiles: () => get("profiles").then((result) => result.profiles ?? []),
+  providers: () => get("providers").then((result) => result.providers ?? []),
+  jobs: (params, signal) => get("jobs", params, signal),
+  job: (id, signal) => get(`jobs/${id}`, undefined, signal),
+  next: (id) => get(`jobs/${id}/next`, { reviewed: "false" }),
+  review: (id, data) => post(`jobs/${id}/reviews`, { data }),
+  cancel: (id) => post(`jobs/${id}/cancel`),
+  retry: (id) => post(`jobs/${id}/retry`),
+  // Essais : relancer une page, un document ou une sélection de pages avec une autre cible, sans rien effacer.
+  rerunJob: (id, target) => post(`jobs/${id}/attempts`, target),
+  rerunDocument: (id, target) => post(`documents/${id}/attempts`, target),
+  rerunJobs: (jobIds, target) => post("attempts", { ...target, jobIds }),
+  /** Essai complet, avec sa proposition. */
+  attempt: (id, attemptId) => get(`jobs/${id}/attempts/${attemptId}`),
+  retain: (id, attemptId) => put(`jobs/${id}/retained`, { attemptId }),
+  deleteAttempt: (id, attemptId) => remove(`jobs/${id}/attempts/${attemptId}`),
+  cancelAttempt: (id, attemptId) => post(`jobs/${id}/attempts/${attemptId}/cancel`),
+  retryAttempt: (id, attemptId) => post(`jobs/${id}/attempts/${attemptId}/retry`),
+  /** Essais terminés et dernière relecture, champ par champ. */
+  compare: (id) => get(`jobs/${id}/compare`),
+  queue: (signal) => get("queue", undefined, signal),
+  pause: () => post("queue/pause"),
+  resume: () => post("queue/resume"),
+  documents: (params) => get("documents", params),
+  createDocument: (body) => post("documents", body),
+  addPages: (id, pages) => post(`documents/${id}/pages`, { pages }),
+  /** Document créé par une tentative de soumission (jeton envoyé à la création) ; 404 s'il n'y en a pas. */
+  submission: (token) => get(`submissions/${segment(token)}`),
+  // Blocs assemblés d'un document et transformations d'un bloc.
+  blocks: (id, signal) => get(`documents/${id}/blocks`, undefined, signal),
+  startTransform: (id, blockId, transformId) => post(`documents/${id}/blocks/${segment(blockId)}/transforms/${segment(transformId)}`),
+  cancelTransform: (id, blockId, transformId) => post(`documents/${id}/blocks/${segment(blockId)}/transforms/${segment(transformId)}/cancel`),
+  /** Adresse de l'export (« txt » ou « json »), à ouvrir ou à télécharger. */
+  blocksExportUrl: (id, format) => address(`documents/${id}/blocks.${format}`).href,
+  /** Document et `counts` : ce que sa suppression emporterait. */
+  document: (id) => get(`documents/${id}`),
+  // Suppressions définitives ; `deleteReviews` vrai : les relectures partent aussi.
+  deleteDocument: (id, deleteReviews = false) => remove(`documents/${id}`, withReviews(deleteReviews)),
+  deleteDocuments: (ids, deleteReviews = false) => request("POST", "documents/delete", { params: withReviews(deleteReviews), body: { ids } }),
+  deleteJob: (id, deleteReviews = false) => remove(`jobs/${id}`, withReviews(deleteReviews)),
+  lookup: (sha256) => post("pages/lookup", { sha256 }).then((result) => result.known ?? []),
+  // Réglages : la clé n'est qu'envoyée, le service ne la rend jamais.
+  settingsProviders: () => get("settings/providers").then((result) => result.providers ?? []),
+  saveKey: (id, key) => put(`settings/providers/${segment(id)}/key`, { key }),
+  deleteKey: (id) => remove(`settings/providers/${segment(id)}/key`),
+  testProvider: (id) => post(`settings/providers/${segment(id)}/test`),
+  /**
+   * Modèles d'un fournisseur. La lecture ne rend que la liste gardée par le service et n'appelle jamais
+   * le fournisseur ; sans liste gardée, ou sur demande (`refresh`), une écriture la fait rafraîchir.
+   */
+  async models(id, refresh = false) {
+    if (!refresh) {
+      const known = await get(`providers/${segment(id)}/models`);
+      if (known?.fetchedAt) return known;
+    }
+    return post(`providers/${segment(id)}/models`);
+  },
+  presets: () => get("presets").then((result) => result.presets ?? []),
+  createPreset: (preset) => post("presets", preset),
+  updatePreset: (id, preset) => put(`presets/${segment(id)}`, preset),
+  deletePreset: (id) => remove(`presets/${segment(id)}`),
+  imageUrl: (id) => address(`jobs/${id}/image`).href,
+  // Préparation d'une page : la modifier ne relance rien.
+  setPreparation: (id, preparation) => put(`jobs/${id}/preparation`, preparation),
+  /** Image telle qu'elle part au modèle (tournée, recadrée). */
+  preparedImage: (id) => blob(`jobs/${id}/image`, { prepared: 1 }),
+  /** `{ data, rotation }` ou `{ jobId, rotation }` : cadre proposé `{ box, confidence }`, ou `{ box: null }`. */
+  detect: (body, signal) => post("images/detect", body, signal),
+};
