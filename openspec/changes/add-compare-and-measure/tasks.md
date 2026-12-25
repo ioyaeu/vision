@@ -1,7 +1,7 @@
 ## 1. Essais multiples
 
-- [ ] 1.1 Tests en échec : plusieurs essais par page, essai retenu, migration
-- [ ] 1.2 Implémenter, puis l'écran de comparaison
+- [x] 1.1 Tests en échec : plusieurs essais par page, essai retenu, migration
+- [x] 1.2 Implémenter, puis l'écran de comparaison
 
 ## 2. Évaluation
 

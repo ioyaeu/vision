@@ -80,6 +80,18 @@ export const api = {
   review: (id, data) => post(`jobs/${id}/reviews`, { data }),
   cancel: (id) => post(`jobs/${id}/cancel`),
   retry: (id) => post(`jobs/${id}/retry`),
+  // Essais : relancer une page, un document ou une sélection de pages avec une autre cible, sans rien effacer.
+  rerunJob: (id, target) => post(`jobs/${id}/attempts`, target),
+  rerunDocument: (id, target) => post(`documents/${id}/attempts`, target),
+  rerunJobs: (jobIds, target) => post("attempts", { ...target, jobIds }),
+  /** Essai complet, avec sa proposition. */
+  attempt: (id, attemptId) => get(`jobs/${id}/attempts/${attemptId}`),
+  retain: (id, attemptId) => put(`jobs/${id}/retained`, { attemptId }),
+  deleteAttempt: (id, attemptId) => remove(`jobs/${id}/attempts/${attemptId}`),
+  cancelAttempt: (id, attemptId) => post(`jobs/${id}/attempts/${attemptId}/cancel`),
+  retryAttempt: (id, attemptId) => post(`jobs/${id}/attempts/${attemptId}/retry`),
+  /** Essais terminés et dernière relecture, champ par champ. */
+  compare: (id) => get(`jobs/${id}/compare`),
   queue: (signal) => get("queue", undefined, signal),
   pause: () => post("queue/pause"),
   resume: () => post("queue/resume"),

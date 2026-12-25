@@ -30,9 +30,9 @@ Alternative écartée : un formulaire OFPRA écrit à la main, qu'il faudrait re
 - Plusieurs personnes : une fiche par personne, empilées, avec « ajouter » et « retirer ».
 - Une relecture déjà enregistrée : l'écran part de la dernière relecture et affiche la différence avec la proposition.
 - La réponse brute et, en double passe, la transcription sont dans un volet replié.
-- Enregistrer passe à la page suivante à relire du même document, puis au travail terminé suivant.
+- « Enregistrer » enregistre la relecture et reste sur la page ; « Enregistrer et continuer » passe ensuite à la page suivante à relire du même document, puis au travail terminé suivant.
 
-Clavier : Tab entre les champs, Cmd/Ctrl+Entrée enregistre et passe à la suite, Alt+flèches change de page, `+` et `-` règlent le zoom quand aucun champ n'a le focus.
+Clavier : Tab entre les champs, Cmd/Ctrl+Entrée ou Cmd/Ctrl+S enregistre et reste sur la page, Maj+Cmd/Ctrl+Entrée enregistre et passe à la suite, Alt+flèches change de page, `+` et `-` règlent le zoom quand aucun champ n'a le focus.
 Alternative écartée : l'image en fenêtre flottante, qui masque toujours quelque chose.
 
 ### D5. File des travaux

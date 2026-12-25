@@ -3,10 +3,11 @@ import { isObject } from "../shared/guards.ts";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { finished } from "node:stream/promises";
+import { compareAttempts } from "../eval/attempts.ts";
 import { ImageError, detectPage, parsePreparation } from "../images/index.ts";
 import { joinModel, splitModel } from "../shared/passes.ts";
 import type {
-  DeleteManyResult, DeleteOptions, DeleteResult, Job, JobFilter, JobState, ListRange, NewPage, NewPreset, PagePreparation, PresetResult, PresetStore, Profile, Provider,
+  AttemptRequest, DeleteManyResult, DeleteOptions, DeleteResult, Job, JobFilter, JobState, ListRange, NewPage, NewPreset, PagePreparation, PresetResult, PresetStore, Profile, Provider,
 } from "../types.ts";
 import { integer, WEB_DIR } from "./config.ts";
 import { detectImageMime } from "./images.ts";
@@ -50,6 +51,7 @@ const MAX_LIMIT = 1000;
 const MAX_OFFSET = 1_000_000_000;
 const MAX_DELETE = 500;
 const MAX_DELETE_BYTES = 16 * 1024;
+const MAX_ATTEMPTS = 500;
 const JOB_STATES: JobState[] = ["pending", "running", "done", "error", "cancelled"];
 
 class HttpError extends Error {
@@ -280,7 +282,10 @@ function findJob({ deps, params }: Context): Job {
 function jobView(deps: ApiDeps, id: number): unknown {
   const job = deps.store.getJob(id)!;
   const progress = deps.store.documentProgress(job.documentId);
-  return { ...withPasses(deps, job), progress, diff: deps.store.diff?.(id) ?? undefined };
+  return {
+    ...withPasses(deps, job), attempts: job.attempts.map((attempt) => withPasses(deps, attempt)), attemptCount: job.attempts.length,
+    progress, diff: deps.store.diff?.(id) ?? undefined,
+  };
 }
 
 const NO_PREPARATION: PagePreparation = { rotation: 0, crop: null };
@@ -397,6 +402,139 @@ function changeState(action: "cancel" | "retry", refusal: string): Handler {
     return [200, jobView(context.deps, id)];
   };
 }
+
+// --- Essais : relance d'une page avec une autre cible, essai retenu, comparaison ---
+
+const TARGET_KEYS = ["provider", "model", "reader", "withImage", "preset"];
+
+/**
+ * Cible d'une relance, validée comme à la soumission. Rend la cible à donner à chaque page : sans
+ * fournisseur dans la demande, celui de l'essai retenu de la page ; sans rien, toute sa cible.
+ */
+function attemptTarget(deps: ApiDeps, body: unknown, extraKeys: string[] = []): (job: Job) => { provider: string; model?: string } {
+  if (!isObject(body) || Array.isArray(body)) throw invalid("Un objet JSON est attendu.");
+  const unknown = Object.keys(body).find((key) => !TARGET_KEYS.includes(key) && !extraKeys.includes(key));
+  if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
+  let fields = targetFields(body);
+  const given = Object.values(fields).some((value) => value !== undefined);
+  if (body.preset !== undefined) {
+    if (given) throw invalid("« preset » remplace « provider », « model », « reader » et « withImage » : donnez l'un ou les autres.");
+    if (typeof body.preset !== "number" || !Number.isSafeInteger(body.preset) || body.preset < 1) throw invalid("« preset » doit être un identifiant de montage.");
+    const preset = presetsOf(deps).list().find((item) => item.id === body.preset);
+    if (!preset) throw new HttpError(400, "unknown_preset", `Montage inconnu : ${body.preset}`);
+    fields = { provider: preset.provider, model: preset.model, reader: preset.reader, ...(preset.reader !== undefined && { withImage: preset.withImage === true }) };
+  } else if (!given) {
+    return (job) => ({ provider: job.provider, ...(job.model !== undefined && { model: job.model }) });
+  }
+  const resolve = (providerId: string) => {
+    const provider = knownProvider(deps, providerId);
+    const model = composeModel(provider, fields);
+    return { provider: provider.id, ...(model !== undefined && { model }) };
+  };
+  if (fields.provider === undefined) return (job) => resolve(job.provider);
+  const target = resolve(fields.provider);
+  return () => target;
+}
+
+function createAttempts(deps: ApiDeps, jobs: Job[], target: (job: Job) => { provider: string; model?: string }): Result {
+  // Toutes les cibles sont résolues avant la première écriture.
+  const requests: AttemptRequest[] = jobs.map((job) => ({ jobId: job.id, ...target(job) }));
+  const result = deps.store.createAttempts(requests);
+  if (!result.ok) throw new HttpError(404, "not_found", "Travail introuvable : rien n'a été relancé.", { missing: result.missing });
+  return [201, { attempts: result.attempts }];
+}
+
+const rerunJob: Handler = async (context) => {
+  const job = findJob(context);
+  return createAttempts(context.deps, [job], attemptTarget(context.deps, await readJson(context.req, MAX_SETTINGS_BYTES)));
+};
+
+const rerunDocument: Handler = async ({ deps, req, params }) => {
+  const target = attemptTarget(deps, await readJson(req, MAX_SETTINGS_BYTES));
+  const ids = ID.test(params[0]) ? deps.store.documentJobIds(Number(params[0])) : null;
+  if (!ids) throw notFound(`Document introuvable : ${params[0]}`);
+  return createAttempts(deps, ids.flatMap((id) => deps.store.getJob(id) ?? []), target);
+};
+
+const rerunJobs: Handler = async ({ deps, req }) => {
+  const body = await readJson(req, MAX_DELETE_BYTES);
+  const target = attemptTarget(deps, body, ["jobIds"]);
+  const { jobIds } = body as Record<string, unknown>;
+  if (!Array.isArray(jobIds) || jobIds.length === 0 || jobIds.length > MAX_ATTEMPTS ||
+      !jobIds.every((id) => typeof id === "number" && Number.isSafeInteger(id) && id >= 1)) {
+    throw invalid(`« jobIds » doit lister de 1 à ${MAX_ATTEMPTS} identifiants de travail.`);
+  }
+  const ids = [...new Set(jobIds as number[])];
+  const jobs = ids.map((id) => deps.store.getJob(id));
+  const missing = ids.filter((_id, index) => jobs[index] === null);
+  if (missing.length > 0) throw new HttpError(404, "not_found", "Travail introuvable : rien n'a été relancé.", { missing });
+  return createAttempts(deps, jobs as Job[], target);
+};
+
+/** Identifiant d'essai de l'adresse ; 404 s'il n'en a pas la forme. */
+function attemptId(context: Context): number {
+  if (!ID.test(context.params[1])) throw notFound(`Essai introuvable : ${context.params[1]}`);
+  return Number(context.params[1]);
+}
+const noAttempt = (id: number) => notFound(`Essai introuvable : ${id}`);
+
+const getAttempt: Handler = (context) => {
+  const job = findJob(context);
+  const id = attemptId(context);
+  const attempt = context.deps.store.getAttempt(job.id, id);
+  if (!attempt) throw noAttempt(id);
+  return [200, withPasses(context.deps, attempt)];
+};
+
+const deleteAttempt: Handler = (context) => {
+  const job = findJob(context);
+  const id = attemptId(context);
+  const result = context.deps.store.deleteAttempt(job.id, id);
+  if (result.ok) return [200, { retainedAttemptId: result.retainedAttemptId }];
+  if (result.reason === "missing") throw noAttempt(id);
+  throw new HttpError(409, "last_attempt", "C'est le dernier essai de cette page : pour l'effacer, supprimez la page.");
+};
+
+function changeAttempt(action: "cancelAttempt" | "retryAttempt", refusal: string): Handler {
+  return (context) => {
+    const job = findJob(context);
+    const id = attemptId(context);
+    const changed = context.deps.store[action](job.id, id);
+    if (changed === null) throw noAttempt(id);
+    if (!changed) throw new HttpError(409, "conflict", refusal);
+    return [200, jobView(context.deps, job.id)];
+  };
+}
+
+const setRetained: Handler = async (context) => {
+  const job = findJob(context);
+  const body = await readJson(context.req, MAX_SETTINGS_BYTES);
+  const id = isObject(body) ? body.attemptId : undefined;
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) throw invalid("« attemptId » doit être un identifiant d'essai.");
+  const result = context.deps.store.retainAttempt(job.id, id);
+  if (!result.ok && result.reason === "missing") throw noAttempt(id);
+  if (!result.ok) throw new HttpError(409, "conflict", "Seul un essai terminé peut être retenu.");
+  return [200, jobView(context.deps, job.id)];
+};
+
+/** Essais terminés et dernière relecture, champ par champ ; les états n'existent que face à une relecture. */
+const compareJob: Handler = (context) => {
+  const { deps } = context;
+  const job = findJob(context);
+  const done = job.attempts.filter((attempt) => attempt.state === "done");
+  const proposals = done.flatMap((attempt) => {
+    const extraction = deps.store.getAttempt(job.id, attempt.id)?.extraction;
+    return extraction ? [{ id: attempt.id, data: extraction.data }] : [];
+  });
+  const review = job.reviews.at(-1);
+  const comparison = compareAttempts(deps.profiles.get(job.profileId)?.schema ?? {}, proposals, review?.data);
+  return [200, {
+    jobId: job.id,
+    review: review ? { author: review.author, createdAt: review.createdAt } : null,
+    attempts: done.filter((attempt) => proposals.some((proposal) => proposal.id === attempt.id)).map((attempt) => withPasses(deps, attempt)),
+    ...comparison,
+  }];
+};
 
 // --- Suppression de documents et de pages ---
 
@@ -575,6 +713,8 @@ const routes: [RegExp, Record<string, Handler>][] = [
     DELETE: deleteDocument,
   }],
   [/^\/documents\/([^/]+)\/pages$/, { POST: addPages }],
+  [/^\/documents\/([^/]+)\/attempts$/, { POST: rerunDocument }],
+  [/^\/attempts$/, { POST: rerunJobs }],
   [/^\/pages\/lookup$/, { POST: lookupPages }],
   [/^\/queue$/, { GET: ({ deps }) => [200, deps.store.queueStatus()] }],
   [/^\/queue\/pause$/, { POST: setPaused(true) }],
@@ -614,6 +754,12 @@ const routes: [RegExp, Record<string, Handler>][] = [
       return [201, jobView(context.deps, id)];
     },
   }],
+  [/^\/jobs\/([^/]+)\/attempts$/, { POST: rerunJob }],
+  [/^\/jobs\/([^/]+)\/attempts\/([^/]+)$/, { GET: getAttempt, DELETE: deleteAttempt }],
+  [/^\/jobs\/([^/]+)\/attempts\/([^/]+)\/cancel$/, { POST: changeAttempt("cancelAttempt", "Seul un essai en attente ou en cours peut être annulé.") }],
+  [/^\/jobs\/([^/]+)\/attempts\/([^/]+)\/retry$/, { POST: changeAttempt("retryAttempt", "Seul un essai en erreur ou annulé peut être relancé.") }],
+  [/^\/jobs\/([^/]+)\/retained$/, { PUT: setRetained }],
+  [/^\/jobs\/([^/]+)\/compare$/, { GET: compareJob }],
   [/^\/jobs\/([^/]+)\/cancel$/, { POST: changeState("cancel", "Seul un travail en attente ou en cours peut être annulé.") }],
   [/^\/jobs\/([^/]+)\/retry$/, { POST: changeState("retry", "Seul un travail en erreur ou annulé peut être relancé.") }],
 ];

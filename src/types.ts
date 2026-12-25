@@ -117,13 +117,49 @@ export interface JobContext {
   documentReference?: string;
   createdAt: string;
 }
+/**
+ * Essai d'extraction d'une page, sans donnée extraite ni réponse brute. Une page garde tous ses essais ;
+ * l'un est « retenu » : c'est lui que montrent la file et la relecture, et qui sert de base à la relecture.
+ */
+export interface AttemptSummary {
+  id: number;
+  provider: string;
+  model?: string;      // modèle demandé
+  usedModel?: string;  // modèle de la proposition
+  // Double passe (ajoutés par l'API), comme pour un travail.
+  reader?: string;
+  interpreter?: string;
+  withImage?: boolean;
+  state: JobState;
+  tries: number;       // nombre de prises par la file
+  retained: boolean;
+  durationMs?: number;
+  createdAt: string;
+  finishedAt?: string; // date de la proposition
+  errors: Omit<JobError, "raw">[];
+}
+/** Essai complet : erreurs avec la réponse brute, et proposition. */
+export type Attempt = Omit<AttemptSummary, "errors"> & { jobId: number; errors: JobError[]; extraction?: Extraction };
+/** Essai à créer pour la page d'un travail. */
+export interface AttemptRequest { jobId: number; provider: string; model?: string }
+export type DeleteAttemptResult =
+  | { ok: true; retainedAttemptId: number }
+  | { ok: false; reason: "missing" | "last" }; // « last » : dernier essai de la page, on supprime alors la page
+/**
+ * Un travail est une page à extraire : son identifiant ne change jamais. État, cible, erreurs et
+ * proposition sont ceux de son essai retenu ; les relectures sont rattachées à la page.
+ */
 export interface Job extends JobContext {
   id: number;
   documentId: number;
   pageIndex: number;
   pageName: string;
   state: JobState;
-  attempts: number;
+  /** Nombre de prises de l'essai retenu par la file. */
+  tries: number;
+  retainedAttemptId: number;
+  /** Tous les essais de la page, du plus ancien au plus récent. */
+  attempts: AttemptSummary[];
   errors: JobError[];
   author: string;
   extraction?: Extraction;
@@ -133,13 +169,16 @@ export interface Job extends JobContext {
   preparation?: PagePreparation;
 }
 /** Travail sans les données extraites, les relectures ni les réponses brutes des modèles. */
-export type JobSummary = Omit<Job, "extraction" | "reviews" | "errors"> & {
+export type JobSummary = Omit<Job, "extraction" | "reviews" | "errors" | "attempts"> & {
   errors: Omit<JobError, "raw">[];
   reviews: number; // nombre de relectures
+  attemptCount: number;
+  /** Essai en attente ou en cours autre que l'essai retenu (relance pas encore aboutie). */
+  activeAttempt?: { id: number; state: JobState; provider: string; model?: string };
 };
 export interface ListRange { limit?: number; offset?: number }
 export interface JobFilter {
-  state?: JobState;
+  state?: JobState;    // état de l'essai retenu ; « pending » et « running » : aussi celui d'un autre essai de la page
   reviewed?: boolean;  // avec ou sans relecture
   documentId?: number;
   q?: string;          // nom du document, référence ou nom de la page, sans tenir compte de la casse
@@ -189,7 +228,7 @@ export interface KnownPage {
 }
 export interface QueueStatus {
   paused: boolean;
-  current: { jobId: number; provider: string; model?: string; startedAt: string } | null;
+  current: { jobId: number; attemptId: number; provider: string; model?: string; startedAt: string } | null;
   pending: number;
   medianDurationMs: Record<string, number>; // par modèle utilisé
 }
@@ -217,8 +256,24 @@ export interface Store {
   /** En pause, le travail en cours se termine et aucun autre ne démarre ; l'état survit au redémarrage. */
   setPaused(paused: boolean): void;
   documentProgress(documentId: number): { done: number; total: number };
-  cancel(id: number): boolean;   // false si le job n'est ni pending ni running ; interrompt l'appel en cours
-  retry(id: number): boolean;    // false si le job n'est pas en erreur ou annulé
+  cancel(id: number): boolean;   // annule les essais en attente ou en cours de la page ; false s'il n'y en a pas
+  retry(id: number): boolean;    // relance l'essai retenu ; false s'il n'est pas en erreur ou annulé
+  /** Ajoute un essai en attente par demande. Tout ou rien : un travail inconnu, et rien n'est créé. */
+  createAttempts(requests: AttemptRequest[]): { ok: true; attempts: { jobId: number; attemptId: number }[] } | { ok: false; missing: number[] };
+  /** Travaux des pages d'un document, dans l'ordre des pages ; null si le document est inconnu. */
+  documentJobIds(documentId: number): number[] | null;
+  getAttempt(jobId: number, attemptId: number): Attempt | null;
+  /** Désigne l'essai retenu ; seul un essai terminé peut l'être. */
+  retainAttempt(jobId: number, attemptId: number): { ok: true } | { ok: false; reason: "missing" | "not_done" };
+  /**
+   * Suppression définitive d'un essai (proposition et erreurs), par le même chemin que la suppression
+   * d'une page. S'il était retenu, le plus récent essai terminé le devient.
+   */
+  deleteAttempt(jobId: number, attemptId: number): DeleteAttemptResult;
+  /** null : essai inconnu de ce travail ; false : son état ne le permet pas. */
+  cancelAttempt(jobId: number, attemptId: number): boolean | null;
+  retryAttempt(jobId: number, attemptId: number): boolean | null;
+  /** La relecture part de l'essai retenu et se rattache à la page. */
   addReview(jobId: number, data: unknown, author: string): Validation;
   /** Document et comptes de ce que sa suppression emporterait ; null si inconnu. */
   getDocument(id: number): DocumentDetail | null;

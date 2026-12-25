@@ -93,7 +93,7 @@ test("soumission d'un lot : un travail en attente par page, avec son auteur", ()
     assert.equal(job.documentId, documentId);
     assert.equal(job.state, "pending");
     assert.equal(job.author, "alice");
-    assert.equal(job.attempts, 0);
+    assert.equal(job.tries, 0);
     assert.deepEqual(job.errors, []);
     assert.equal(job.duplicateOf, undefined);
   }

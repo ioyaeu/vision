@@ -141,6 +141,48 @@ ressource externe.
 Trois écrans : la file des travaux (`#/travaux`), la soumission d'un dossier (`#/soumettre`) et
 les réglages (`#/reglages`).
 
+La file affiche d'abord les 100 travaux les plus récents ; la suite se charge d'elle-même quand
+la fin de la liste approche (un bouton « Afficher 100 de plus » reste là pour le clavier), et le
+total est toujours indiqué. Tant qu'un travail attend ou tourne, seule la partie récente est
+relue toutes les 5 secondes : le défilement et les cases cochées ne bougent pas. Supprimer se
+fait par une corbeille discrète ; le rouge est réservé au bouton final de la confirmation.
+
+Relecture d'une page (`#/travaux/<id>`) :
+
+| Action | Raccourci |
+| --- | --- |
+| Enregistrer la relecture et rester sur la page | Ctrl/⌘ + Entrée, ou Ctrl/⌘ + S |
+| Enregistrer puis passer à la page suivante à relire | Maj + Ctrl/⌘ + Entrée |
+| Page précédente, page suivante | Alt + flèche gauche, Alt + flèche droite |
+| Zoom de l'image (hors d'un champ) | `+` et `-` |
+
+Enregistrer sans rien modifier valide la proposition telle quelle. Quitter la page, changer de
+page ou changer d'essai affiché avec une saisie non enregistrée demande confirmation.
+
+### Essais : relancer avec un autre modèle et comparer
+
+Une page peut porter plusieurs **essais** d'extraction : relancer n'efface rien. Chaque essai a
+sa cible (fournisseur et modèle, ou lecteur, interprète et image), son état, ses erreurs, sa
+proposition, sa durée et sa date. Un essai par page est **retenu** : c'est lui que montrent la
+file et l'écran de relecture, et la relecture part de lui. Les relectures, elles, sont
+rattachées à la page : elles servent de référence à tous ses essais.
+
+- « Relancer avec un autre modèle » (écran de relecture), « Relancer » sur un document ou sur la
+  sélection (documents et pages cochés dans la file) : une boîte propose le même sélecteur qu'à
+  la soumission, pré-rempli avec la cible de l'essai retenu ; passer d'un fournisseur local à un
+  distant y affiche le même avertissement.
+- Un essai qui se termine devient l'essai retenu, **sauf si la page est déjà relue** : la
+  relecture a été faite à partir de l'essai retenu, c'est alors à vous de choisir (« Retenir »).
+  Enregistrer une relecture depuis un autre essai le retient d'abord.
+- « Voir » affiche la proposition d'un autre essai ; « Supprimer » efface un essai non concluant
+  (le dernier essai d'une page ne se supprime pas : on supprime alors la page).
+- « Comparer les essais » : un tableau par champ et par fiche, une colonne par essai terminé et
+  une pour la dernière relecture. Face à une relecture, chaque valeur porte un signe : `=`
+  identique, `≈` même valeur écrite autrement (casse, espaces, accents), `≠` différente, `−`
+  manquante, `+` en trop.
+- Le contexte de la page précédente transmis à un essai reste celui de la page précédente : sa
+  relecture si elle existe, sinon son essai retenu.
+
 ### Réglages
 
 L'écran des réglages montre une carte par fournisseur :
@@ -229,7 +271,7 @@ elle a changé depuis, un bandeau le dit.
 | `POST /documents/:id/pages` | ajoute des pages à la suite : `{"pages": [...]}` ; une image déjà dans le document rend son travail existant (et garde sa préparation) |
 | `POST /pages/lookup` | `{"sha256": [...]}` (1000 au plus) : pages déjà connues par l'empreinte de leur image, sans donnée extraite |
 | `GET /jobs` | résumé des travaux et `total` ; filtres `state`, `reviewed=true\|false`, `document=<id>`, `q=<texte>` ; `limit` (1 à 1000) et `offset` facultatifs |
-| `GET /jobs/:id` | état, avancement, extraction, relectures, différence ; `preparation` de la page et, dans `extraction`, celle avec laquelle elle a été lue et `context`, la provenance du contexte de la page précédente (`{"data": "review" \| "extraction" \| null, "tail": "review" \| "extraction" \| "transcription" \| null}`, sans aucune donnée) |
+| `GET /jobs/:id` | la page et son essai retenu : état, avancement, extraction, relectures, différence ; `attempts` : résumé de tous ses essais, sans données (identifiant, cible, état, erreurs, durée, date, `retained`) ; `retainedAttemptId` ; `preparation` de la page et, dans `extraction`, celle avec laquelle elle a été lue et `context`, la provenance du contexte de la page précédente (`{"data": "review" \| "extraction" \| null, "tail": "review" \| "extraction" \| "transcription" \| null}`, sans aucune donnée) |
 | `DELETE /jobs/:id[?reviews=delete]` | supprime définitivement une seule page ; les suivantes remontent d'un rang, un document vidé de sa dernière page est supprimé ; même réponse que pour un document |
 | `GET /jobs/:id/extraction` | proposition du modèle |
 | `GET /jobs/:id/image[?prepared=1]` | image de la page, octets d'origine ; avec `prepared=1`, l'image tournée et recadrée telle qu'elle part au modèle |
@@ -237,15 +279,31 @@ elle a changé depuis, un bandeau le dit.
 | `POST /images/detect` | cadre de la feuille : `{"data": "<base64>"}` ou `{"jobId": ...}`, `rotation` facultative ; rend `{"box": {...}, "confidence": 0..1}` ou `{"box": null}` si rien n'est sûr |
 | `GET /jobs/:id/next?reviewed=false` | `{"id": ...}` : travail terminé non relu suivant (suite du document, puis le plus ancien ailleurs) ou `null` |
 | `POST /jobs/:id/reviews` | enregistre une relecture : `{"data": ...}` |
-| `POST /jobs/:id/cancel` | annule un travail en attente ou en cours |
-| `POST /jobs/:id/retry` | relance un travail en erreur ou annulé |
+| `POST /jobs/:id/cancel` | annule les essais en attente ou en cours de la page |
+| `POST /jobs/:id/retry` | relance l'essai retenu, s'il est en erreur ou annulé |
+| `POST /jobs/:id/attempts` | relance la page : ajoute un essai en attente. `{"provider"?, "model"?, "reader"?, "withImage"?}` ou `{"preset": <id de montage>}`, validés comme à la soumission ; sans rien, la cible de l'essai retenu ; sans `provider`, celui de l'essai retenu. `201 {"attempts": [{"jobId", "attemptId"}]}` |
+| `POST /documents/:id/attempts` | même corps : un essai pour chaque page du document |
+| `POST /attempts` | même corps plus `"jobIds": [...]` (1 à 500) : un essai par page citée ; tout ou rien, `404` avec `details.missing` si un travail est inconnu |
+| `GET /jobs/:id/attempts/:attemptId` | un essai, avec ses erreurs et sa proposition complète |
+| `PUT /jobs/:id/retained` | `{"attemptId": ...}` : désigne l'essai retenu (un essai terminé, sinon `409`) ; rend le travail |
+| `DELETE /jobs/:id/attempts/:attemptId` | supprime définitivement un essai, sa proposition et ses erreurs ; `409 last_attempt` pour le dernier essai d'une page ; si l'essai était retenu, le plus récent essai terminé le devient. `{"retainedAttemptId": ...}` |
+| `POST /jobs/:id/attempts/:attemptId/cancel`, `…/retry` | annule un essai en attente ou en cours ; relance un essai en erreur ou annulé |
+| `GET /jobs/:id/compare` | `fields`, `attempts` (essais terminés), `review` (auteur et date de la dernière relecture, ou `null`) et `persons` : pour chaque fiche, les valeurs de la relecture et, par essai, `{present, values, statuses}` ; `statuses` n'existe que face à une relecture : `same`, `form`, `different`, `missing`, `extra`, `both_empty` |
 | `GET /queue` | état de la file : pause, travail en cours, travaux restants, durée médiane par modèle |
 | `POST /queue/pause`, `POST /queue/resume` | suspend ou reprend le traitement ; le travail en cours se termine, la pause survit au redémarrage |
 
 `q` cherche dans le nom du document, sa référence et le nom de la page (pour `/documents` :
 nom et référence), sans tenir compte de la casse. Le résumé d'un travail porte son profil, le
-modèle demandé et le modèle utilisé, la durée de l'extraction, le nombre de relectures, le nom
-et la référence de son document ; il ne contient aucune donnée extraite ou relue.
+modèle demandé et le modèle utilisé (ceux de l'essai retenu), la durée de l'extraction, le nombre
+de relectures, le nom et la référence de son document, le nombre d'essais (`attemptCount`) et,
+quand une relance n'a pas encore abouti, `activeAttempt` (identifiant, état, cible) ; il ne
+contient aucune donnée extraite ou relue. `tries` compte les prises de l'essai retenu par la
+file. Le filtre `state` porte sur l'essai retenu ; `pending` et `running` trouvent aussi les
+pages dont un autre essai attend ou tourne.
+
+Un travail est une page à extraire : son identifiant ne change jamais, quel que soit le nombre
+d'essais. Le premier essai d'une page porte le même identifiant que son travail ; les essais
+suivants prennent les identifiants libres de la même suite, jamais réattribués.
 
 ### Suppression
 
@@ -344,12 +402,22 @@ Variables d'environnement, ou fichier `.env` à la racine (modèle : `.env.examp
 Tout est sous `VISION_DATA` (`data/` par défaut). S'il n'existe pas, le dossier est créé lisible
 du seul propriétaire (mode 700) ; les droits d'un dossier existant ne sont pas modifiés.
 
-- `vision.sqlite` : documents, travaux, propositions des modèles, relectures, montages et clés d'API chiffrées ;
+- `vision.sqlite` : documents, travaux, essais, propositions des modèles, relectures, montages et clés d'API chiffrées ;
+- `vision-avant-essais.sqlite` : copie complète de la base, faite une fois, juste avant sa conversion aux
+  essais multiples (voir ci-dessous) ; elle contient les mêmes données personnelles et peut être
+  supprimée une fois la nouvelle version éprouvée ;
 - `secret.key` : clé de chiffrement des clés d'API, créée au premier démarrage si `VISION_SECRET_KEY` n'est pas définie (mode 600) ;
 - `store/` : copies des images d'origine, nommées par leur empreinte, jamais modifiées ;
 - `prepared/` : images tournées et recadrées, gardées pour ne pas les recalculer (nom : empreinte
   de l'originale et préparation) ; ce dossier peut être supprimé, il se reconstitue ;
 - `serve.lock` : verrou du service en cours.
+
+À la première ouverture par cette version, une base antérieure est convertie : chaque travail
+devient le premier essai, retenu, de sa page, sous le même identifiant (les liens
+`#/travaux/<id>` restent valables) ; les propositions ne sont ni recopiées ni modifiées, les
+relectures sont rattachées à la page. La conversion se fait en une transaction, vérifiée avant
+d'être validée (comptes, relectures identiques, rattachements) : au moindre écart elle est
+refusée et la base reste telle quelle.
 
 Git ignore `data/`, `vendor/` (copie locale de Screen AI) et les fichiers `*.jsonl`. Un autre dossier de données placé dans le dépôt
 ne serait pas ignoré.

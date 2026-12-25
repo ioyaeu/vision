@@ -28,7 +28,7 @@ type Node = Record<string, unknown>;
 const FULL_NAME = ["surname_firstname", "full_name", "name"];
 const NAME_PARTS = ["last_name", "surname", "first_name", "firstname"];
 
-function nameFieldsOf(fields: string[]): string[] {
+export function nameFieldsOf(fields: string[]): string[] {
   const full = FULL_NAME.find((field) => fields.includes(field));
   return full ? [full] : NAME_PARTS.filter((field) => fields.includes(field));
 }
@@ -127,6 +127,7 @@ function serialize(value: unknown, leaf: (scalar: unknown) => unknown): string {
 const strict = (scalar: unknown) => (typeof scalar === "string" ? scalar.normalize("NFC") : scalar);
 const loose = (scalar: unknown) =>
   scalar === null ? null : String(scalar).normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+const unaccented = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").normalize("NFC");
 
 export const emptyCounts = (): FieldCounts =>
   ({ compared: 0, agree: 0, formDiffs: 0, disagree: 0, bothEmpty: 0, missingValue: 0, extraValue: 0 });
@@ -136,63 +137,80 @@ const ALIASES: Record<string, Record<string, string>> = {
   gender: { femme: "f", "féminin": "f", homme: "h", masculin: "h" },
 };
 
-function compareValue(counts: FieldCounts, field: string, reference: unknown, proposal: unknown): void {
+/**
+ * État d'une valeur proposée face à la référence. `form` : mêmes valeurs à la casse, aux espaces et à
+ * l'écriture codée près ; avec `foldAccents`, aux accents près aussi (l'évaluation ne le fait pas).
+ */
+export type FieldStatus = "same" | "form" | "different" | "missing" | "extra" | "both_empty";
+
+export function fieldStatus(field: string, reference: unknown, proposal: unknown, options: { foldAccents?: boolean } = {}): FieldStatus {
   const aliases = ALIASES[field] ?? {};
   const canonical = (scalar: unknown) => {
     const text = loose(scalar);
-    return text === null ? null : aliases[text] ?? text;
+    if (text === null) return null;
+    const coded = aliases[text] ?? text;
+    return options.foldAccents ? unaccented(coded) : coded;
   };
-  counts.compared++;
   const noReference = isEmpty(reference);
   const noProposal = isEmpty(proposal);
-  if (noReference && noProposal) {
-    counts.agree++;
-    counts.bothEmpty++;
-  } else if (noReference) {
-    counts.disagree++;
-    counts.extraValue++;
-  } else if (noProposal) {
-    counts.disagree++;
-    counts.missingValue++;
-  } else if (serialize(reference, strict) === serialize(proposal, strict)) {
-    counts.agree++;
-  } else if (serialize(reference, canonical) === serialize(proposal, canonical)) {
-    counts.agree++;
-    counts.formDiffs++;
-  } else {
-    counts.disagree++;
-  }
+  if (noReference && noProposal) return "both_empty";
+  if (noReference) return "extra";
+  if (noProposal) return "missing";
+  if (serialize(reference, strict) === serialize(proposal, strict)) return "same";
+  return serialize(reference, canonical) === serialize(proposal, canonical) ? "form" : "different";
+}
+
+function compareValue(counts: FieldCounts, field: string, reference: unknown, proposal: unknown): void {
+  const status = fieldStatus(field, reference, proposal);
+  counts.compared++;
+  if (status === "both_empty") counts.bothEmpty++;
+  if (status === "extra") counts.extraValue++;
+  if (status === "missing") counts.missingValue++;
+  if (status === "form") counts.formDiffs++;
+  if (status === "same" || status === "form" || status === "both_empty") counts.agree++;
+  else counts.disagree++;
+}
+
+export interface PersonMatch {
+  /** Rangs appariés : [dans la référence, dans la proposition]. */
+  pairs: [reference: number, proposal: number][];
+  approximate: number;
 }
 
 // Les personnes sont appariées par nom identique, puis, parmi les restantes, à une
 // lettre près ; les homonymes et les sans-nom, dans l'ordre.
-// Les champs de la référence absents du profil sont ignorés.
-export function comparePage(reference: Person[], proposal: Person[], shape: PersonShape): PageComparison {
-  const free = proposal.map((person) => ({ person, key: nameKey(person, shape), taken: false }));
-  const pairs: [Person, Person][] = [];
-  const take = (expected: Person, accepts: (key: string) => boolean): boolean => {
+export function matchPersons(reference: Person[], proposal: Person[], shape: PersonShape): PersonMatch {
+  const free = proposal.map((person, index) => ({ index, key: nameKey(person, shape), taken: false }));
+  const pairs: [number, number][] = [];
+  const take = (expected: number, accepts: (key: string) => boolean): boolean => {
     const found = free.find((candidate) => !candidate.taken && accepts(candidate.key));
     if (!found) return false;
     found.taken = true;
-    pairs.push([expected, found.person]);
+    pairs.push([expected, found.index]);
     return true;
   };
-  const left = reference.filter((expected) => {
-    const wanted = nameKey(expected, shape);
-    return !take(expected, (key) => key === wanted);
+  const left = reference.map((_person, index) => index).filter((index) => {
+    const wanted = nameKey(reference[index]!, shape);
+    return !take(index, (key) => key === wanted);
   });
   // Les plus contraintes d'abord : aucune ne prend le seul candidat d'une autre.
   const choices = (wanted: string) => free.filter((c) => !c.taken && closeNames(wanted, c.key)).length;
   const constrained = left
-    .map((expected) => ({ expected, wanted: nameKey(expected, shape) }))
+    .map((index) => ({ index, wanted: nameKey(reference[index]!, shape) }))
     .sort((a, b) => choices(a.wanted) - choices(b.wanted));
   let approximate = 0;
-  for (const { expected, wanted } of constrained) {
-    if (take(expected, (key) => closeNames(wanted, key))) approximate++;
+  for (const { index, wanted } of constrained) {
+    if (take(index, (key) => closeNames(wanted, key))) approximate++;
   }
+  return { pairs, approximate };
+}
+
+// Les champs de la référence absents du profil sont ignorés.
+export function comparePage(reference: Person[], proposal: Person[], shape: PersonShape): PageComparison {
+  const { pairs, approximate } = matchPersons(reference, proposal, shape);
   const fields = Object.fromEntries(shape.fields.map((field) => [field, emptyCounts()]));
   for (const [expected, found] of pairs) {
-    for (const field of shape.fields) compareValue(fields[field]!, field, expected[field], found[field]);
+    for (const field of shape.fields) compareValue(fields[field]!, field, reference[expected]![field], proposal[found]![field]);
   }
   return {
     persons: {

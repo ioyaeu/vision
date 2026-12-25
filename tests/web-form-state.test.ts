@@ -159,4 +159,19 @@ describe("fiches", () => {
     const state = new FormState(OBJECT_FORM, { nom: "Registre", note: null, extra: 1 });
     assert.equal((state.toData() as Record<string, unknown>).extra, 1);
   });
+
+  test("après un enregistrement sur place, plus rien n'est à enregistrer tant que rien ne change", () => {
+    const form = buildForm({ type: "object", properties: { nom: { type: ["string", "null"] } } }, {}, "fr");
+    const state = new FormState(form, { nom: "Proposé" });
+    const [record] = state.records;
+    state.set(record!.id, "nom", "Corrigé");
+    assert.equal(state.isDirty(), true);
+    state.markSaved();
+    assert.equal(state.isDirty(), false);
+    assert.equal(state.isModified(record!.id, "nom"), true, "l'écart à la proposition du modèle reste marqué");
+    state.set(record!.id, "nom", "Corrigé encore");
+    assert.equal(state.isDirty(), true);
+    state.set(record!.id, "nom", "Corrigé");
+    assert.equal(state.isDirty(), false);
+  });
 });

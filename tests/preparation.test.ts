@@ -200,7 +200,7 @@ describe("stockage", () => {
       const columns = db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name);
       assert.deepEqual(columns.filter((name) => name === "rotation" || name === "crop"), ["rotation", "crop"], table);
     }
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 5);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 6);
     db.close();
   });
 
@@ -257,7 +257,7 @@ describe("file", () => {
     const job = store.getJob(id!)!;
     assert.equal(calls.length, 1);
     assert.equal(job.state, "done");
-    assert.equal(job.attempts, 1);
+    assert.equal(job.tries, 1);
     assert.deepEqual(job.preparation, changed);
     assert.deepEqual(job.extraction!.preparation, RIGHT_HALF);
     assert.equal(store.queueStatus().pending, 0);

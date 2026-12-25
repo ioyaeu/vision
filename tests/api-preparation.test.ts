@@ -105,7 +105,7 @@ describe("PUT /jobs/:id/preparation", () => {
     assert.equal(res.body.id, id);
     assert.deepEqual(res.body.preparation, { rotation: 180, crop: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 } });
     assert.equal(res.body.state, "done");
-    assert.equal(res.body.attempts, 1);
+    assert.equal(res.body.tries, 1);
     assert.deepEqual(res.body.extraction.preparation, NONE);
     assert.equal(store.queueStatus().pending, 0);
     // Remplacement entier : un champ absent revient à sa valeur neutre.

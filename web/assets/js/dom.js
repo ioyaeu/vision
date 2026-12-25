@@ -47,6 +47,14 @@ export function badge(kind, label) {
   return h("span", { class: `badge badge--${kind}` }, h("span", { class: "badge__dot", "aria-hidden": "true" }), h("span", { text: label }));
 }
 
+/** Corbeille discrète : neutre au repos, couleur destructive au survol et au focus. `label` : texte à côté de l'icône. */
+export function trashButton({ title, ariaLabel, label = null, key = null, onclick }) {
+  return h("button", {
+    type: "button", class: `btn btn--small btn--trash${label ? "" : " btn--icon-only"}`, title, "aria-label": ariaLabel,
+    dataset: key ? { key } : undefined, onclick,
+  }, h("span", { class: "icon icon--trash", "aria-hidden": "true" }), label ? h("span", { text: label }) : null);
+}
+
 /** Stockage du navigateur, sans erreur s'il est indisponible. */
 export const storage = {
   get(key) {

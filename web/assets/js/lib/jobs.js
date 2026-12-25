@@ -11,8 +11,11 @@ export function displayState(job) {
   return needsReview(job) ? "review" : "reviewed";
 }
 
+const ACTIVE = ["pending", "running"];
+
+/** Un travail en attente ou en cours, ou dont une relance n'a pas encore abouti. */
 export function hasActive(jobs) {
-  return jobs.some((job) => job.state === "pending" || job.state === "running");
+  return jobs.some((job) => ACTIVE.includes(job.state) || ACTIVE.includes(job.activeAttempt?.state));
 }
 
 /** La liste ne se rafraîchit que s'il reste du travail et si l'onglet est visible. */

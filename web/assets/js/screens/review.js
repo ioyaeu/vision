@@ -1,6 +1,7 @@
 // Relecture d'une page : image à gauche, formulaire tiré du profil à droite.
 import { confirmDeletion } from "../confirm-delete.js";
-import { badge, clear, h, isEditable } from "../dom.js";
+import { badge, clear, h, isEditable, trashButton } from "../dom.js";
+import { attemptModel, attemptTarget, attemptsSignature, comparisonRows, displayValue, hasActiveAttempt, STATUS_MARKS, tally } from "../lib/attempts.js";
 import { pageCounts } from "../lib/deletion.js";
 import { samePreparation } from "../lib/crop.js";
 import { FormState } from "../lib/form-state.js";
@@ -9,11 +10,13 @@ import { displayState, fieldErrors, neighbor, nextToReview, parseRaw } from "../
 import { errorMessage } from "../lib/messages.js";
 import { buildForm } from "../lib/schema-form.js";
 import { createPreparationTool } from "../preparation-tool.js";
+import { openRerunDialog } from "../rerun-dialog.js";
 
 const REFRESH_MS = 5000;
 /** Délai avant d'enregistrer la préparation, pour ne pas écrire à chaque touche du clavier. */
 const SAVE_PREPARATION_MS = 400;
-const BADGE = { pending: "neutral", running: "accent", review: "warning", reviewed: "success", error: "danger", cancelled: "neutral" };
+const BADGE = { pending: "neutral", running: "accent", review: "warning", reviewed: "success", error: "danger", cancelled: "neutral", done: "success" };
+const STATUSES = ["same", "form", "different", "missing", "extra"];
 
 export function mount(root, ctx, route) {
   const { t, api } = ctx;
@@ -32,11 +35,20 @@ export function mount(root, ctx, route) {
   let state = null;
   let form = null;
   let saving = false;
-  let saved = false;
   let timer = null;
   let save = null;
   /** Page supprimée : plus rien à enregistrer, l'écran se quitte sans question. */
   let deleted = false;
+  let profileList = [];
+  /** Essais de la page tels qu'affichés, pour ne redessiner que s'ils changent. */
+  let signature = null;
+  /** Essai choisi par « Voir » ; null : l'écran suit l'essai retenu. */
+  let viewing = null;
+  /** Essai dont le formulaire montre la proposition : { attemptId, state, retained, extraction, errors }. */
+  let source = null;
+  let displayed = null;
+  let comparing = false;
+  let busy = false;
   /** Champs dont le texte JSON est illisible : l'enregistrement attend leur correction. */
   const unreadable = new Set();
 
@@ -46,17 +58,30 @@ export function mount(root, ctx, route) {
   const subtitle = h("p", { class: "review__meta" });
   const previous = h("button", { type: "button", class: "btn", disabled: true, text: t("review.previous"), title: t("review.previous.hint"), onclick: () => go(-1) });
   const next = h("button", { type: "button", class: "btn", disabled: true, text: t("review.next"), title: t("review.next.hint"), onclick: () => go(1) });
-  const removeButton = h("button", {
-    type: "button", class: "btn btn--danger review__delete", text: t("review.delete"), title: t("review.delete.hint"), disabled: true,
-    onclick: () => removePage(),
+  const rerunButton = h("button", {
+    type: "button", class: "btn", text: t("review.rerun"), title: t("review.rerun.hint"), disabled: true, onclick: () => rerunPage(),
   });
+  const removeButton = trashButton({ title: t("review.delete.hint"), ariaLabel: t("review.delete"), onclick: () => removePage() });
+  removeButton.classList.add("review__delete");
+  removeButton.disabled = true;
   const bar = h("header", { class: "review__bar" },
     h("a", { class: "btn btn--quiet", href: "#/travaux", text: t("review.back") }),
     h("div", { class: "review__heading" }, title, subtitle),
-    h("div", { class: "review__pager" }, previous, next), removeButton);
+    h("div", { class: "review__pager" }, previous, next), rerunButton, removeButton);
   const viewerSlot = h("div", { class: "review__viewer" });
-  const pane = h("section", { class: "review__form", "aria-label": t("review.form") },
-    h("p", { class: "review__loading", text: t("common.loading") }));
+  // Volet de droite : les essais de la page, puis le formulaire ou, à sa place, la comparaison.
+  const attemptsList = h("ul", { class: "attempts__list" });
+  const attemptsSummary = h("summary", { class: "attempts__summary" });
+  const attemptsNotice = h("p", { class: "notice notice--info attempts__notice", role: "status", hidden: true });
+  const compareToggle = h("button", {
+    type: "button", class: "btn btn--small", "aria-pressed": "false", text: t("compare.open"), title: t("compare.open.hint"),
+    onclick: () => setComparing(!comparing),
+  });
+  const attemptsBox = h("details", { class: "attempts", hidden: true }, attemptsSummary,
+    attemptsNotice, attemptsList, h("div", { class: "attempts__foot" }, compareToggle));
+  const formView = h("div", { class: "review__view" }, h("p", { class: "review__loading", text: t("common.loading") }));
+  const compareView = h("div", { class: "review__view review__compare", hidden: true });
+  const pane = h("section", { class: "review__form", "aria-label": t("review.form") }, attemptsBox, formView, compareView);
   root.append(h("div", { class: "review" }, bar, h("div", { class: "review__panes" }, viewerSlot, pane)));
 
   function go(delta) {
@@ -93,11 +118,212 @@ export function mount(root, ctx, route) {
     }
   }
 
+  // --- Essais de la page : relance avec une autre cible, essai affiché, essai retenu, suppression ---
+  const dirty = () => Boolean(state?.isDirty());
+  /** Changer la proposition affichée repart d'un formulaire neuf : la saisie non enregistrée demande confirmation. */
+  const mayDiscard = () => !dirty() || window.confirm(t("review.attempt.leave"));
+  const attemptLabel = (attempt) => [attempt.provider, attemptModel(attempt)].filter((part, index, parts) => part && parts.indexOf(part) === index).join(" · ");
+
+  async function rerunPage() {
+    if (!job || busy) return;
+    busy = true;
+    try {
+      const retained = job.attempts?.find((attempt) => attempt.retained) ?? job;
+      const target = await openRerunDialog(ctx, { title: t("rerun.title.page"), names: [job.pageName], intro: t("rerun.intro.page"), target: attemptTarget(retained) });
+      if (destroyed || !target) return;
+      await api.rerunJob(id, target);
+      if (destroyed) return;
+      ctx.toast(t("rerun.done", { count: 1 }), "success");
+      attemptsBox.open = true;
+      await load(false);
+    } catch (error) {
+      if (!destroyed) ctx.toast(errorMessage(t, error), "error");
+    } finally {
+      busy = false;
+      if (!destroyed) rerunButton.focus();
+    }
+  }
+
+  /** Action sur un essai, puis relecture de la page ; `force` : le formulaire suit, la saisie ayant été abandonnée. */
+  async function attemptAction(work, force = false) {
+    if (busy) return;
+    busy = true;
+    try {
+      await work();
+    } catch (error) {
+      if (!destroyed) ctx.toast(errorMessage(t, error), "error");
+    } finally {
+      busy = false;
+    }
+    if (!destroyed) await load(false, force);
+  }
+
+  async function showAttempt(attemptId) {
+    if (!mayDiscard()) return;
+    viewing = attemptId === job.retainedAttemptId ? null : attemptId;
+    await load(false, true);
+    if (!destroyed) title.focus();
+  }
+
+  function retainAttempt(attempt) {
+    if (!mayDiscard()) return undefined;
+    return attemptAction(async () => {
+      await api.retain(id, attempt.id);
+      viewing = null;
+      ctx.toast(t("attempts.retained.done"), "success");
+    }, true);
+  }
+
+  async function removeAttempt(attempt) {
+    const shown = source?.attemptId === attempt.id;
+    if (shown && !mayDiscard()) return;
+    const answer = await confirmDeletion({
+      t, kind: "attempt", names: [attemptLabel(attempt)], keys: ["extractions"],
+      counts: { documents: 0, pages: 0, extractions: attempt.state === "done" ? 1 : 0, reviews: 0 },
+    });
+    if (destroyed || !answer.confirmed) return;
+    await attemptAction(async () => {
+      await api.deleteAttempt(id, attempt.id);
+      if (viewing === attempt.id) viewing = null;
+      ctx.toast(t("attempts.deleted"), "success");
+    }, shown);
+  }
+
+  function renderAttempts() {
+    const attempts = job.attempts ?? [];
+    attemptsBox.hidden = attempts.length === 0;
+    const retained = attempts.find((attempt) => attempt.retained);
+    clear(attemptsSummary).append(h("span", { class: "attempts__title", text: t("attempts.title", { count: attempts.length }) }),
+      retained ? h("span", { class: "attempts__retained", text: t("attempts.summary", { target: attemptLabel(retained) }), dir: "auto" }) : null);
+    const focused = attemptsList.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    clear(attemptsList);
+    for (const attempt of attempts) {
+      const shown = source?.attemptId === attempt.id;
+      const label = attemptLabel(attempt);
+      const actions = h("div", { class: "attempts__actions" });
+      const button = (key, onclick) => h("button", {
+        type: "button", class: "btn btn--small", text: t(`attempts.${key}`), "aria-label": t(`attempts.${key}.label`, { target: label }),
+        dataset: { key: `${key}-${attempt.id}` }, onclick,
+      });
+      if (!shown && (attempt.state === "done" || attempt.state === "error" || attempt.state === "cancelled")) actions.append(button("show", () => showAttempt(attempt.id)));
+      if (attempt.state === "done" && !attempt.retained) actions.append(button("retain", () => retainAttempt(attempt)));
+      if (attempt.state === "pending" || attempt.state === "running") actions.append(button("cancel", () => attemptAction(() => api.cancelAttempt(id, attempt.id))));
+      if (attempt.state === "error" || attempt.state === "cancelled") actions.append(button("retry", () => attemptAction(() => api.retryAttempt(id, attempt.id))));
+      // Le dernier essai d'une page ne se supprime pas : on supprime alors la page.
+      if (attempts.length > 1) {
+        actions.append(trashButton({
+          title: t("attempts.delete"), ariaLabel: t("attempts.delete.label", { target: label }), key: `delete-${attempt.id}`, onclick: () => removeAttempt(attempt),
+        }));
+      }
+      const failure = attempt.state === "error" ? attempt.errors?.at(-1) : null;
+      attemptsList.append(h("li", { class: `attempts__item${shown ? " is-shown" : ""}`, dataset: { attempt: String(attempt.id) } },
+        h("div", { class: "attempts__main" },
+          h("span", { class: "attempts__target", text: label, dir: "auto" }),
+          h("span", { class: "attempts__facts" },
+            badge(BADGE[attempt.state] ?? "neutral", t(`attempts.state.${attempt.state}`)),
+            attempt.retained ? h("span", { class: "tag tag--retained", text: t("attempts.retained") }) : null,
+            shown ? h("span", { class: "tag", text: t("attempts.shown") }) : null,
+            attempt.durationMs !== undefined ? h("span", { class: "tabular", text: formatDuration(attempt.durationMs, locale) }) : null,
+            h("span", { text: formatDateTime(attempt.finishedAt ?? attempt.createdAt, locale) })),
+          failure ? h("span", { class: "attempts__error", text: `${t.has(`joberror.${failure.code}`) ? t(`joberror.${failure.code}`) : failure.code}${failure.message ? ` — ${failure.message}` : ""}` }) : null),
+        actions));
+    }
+    if (focused) attemptsList.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+    compareToggle.disabled = !attempts.some((attempt) => attempt.state === "done");
+    // Le formulaire montre encore un essai qui n'est plus le retenu, parce qu'une saisie est en cours.
+    const behind = viewing === null && source !== null && source.attemptId !== job.retainedAttemptId;
+    attemptsNotice.hidden = !behind;
+    if (behind) {
+      clear(attemptsNotice).append(t("attempts.behind"), " ",
+        h("button", { type: "button", class: "btn btn--small", text: t("attempts.behind.show"), onclick: () => showAttempt(job.retainedAttemptId) }));
+    }
+  }
+
+  // --- Comparaison des essais terminés, entre eux et à la dernière relecture ---
+  function setComparing(value) {
+    comparing = value;
+    compareToggle.setAttribute("aria-pressed", String(comparing));
+    compareToggle.textContent = t(comparing ? "compare.close" : "compare.open");
+    formView.hidden = comparing;
+    compareView.hidden = !comparing;
+    if (comparing) loadComparison(true);
+  }
+
+  async function loadComparison(focus = false) {
+    if (focus) clear(compareView).append(h("p", { class: "review__loading", text: t("common.loading") }));
+    try {
+      const comparison = await api.compare(id);
+      if (destroyed || !comparing) return;
+      renderComparison(comparison);
+      if (focus) compareView.querySelector("h2")?.focus();
+    } catch (error) {
+      if (destroyed || !comparing) return;
+      clear(compareView).append(h("p", { class: "notice notice--error", role: "alert", text: errorMessage(t, error) }));
+    }
+  }
+
+  function renderComparison(comparison) {
+    const profile = profileList.find((item) => item.id === job.profileId);
+    const labels = new Map(profile ? buildForm(profile.schema, profile.labels ?? {}, locale).fields.map((field) => [field.name, field.label]) : []);
+    const reviewed = Boolean(comparison.review);
+    const heading = h("h2", { class: "compare__title", tabindex: "-1", text: t("compare.title") });
+    const intro = h("p", { class: "compare__intro", text: reviewed
+      ? t("compare.intro.reviewed", { date: formatDateTime(comparison.review.createdAt, locale) }) : t("compare.intro.unreviewed") });
+    clear(compareView).append(heading, intro);
+    if (comparison.attempts.length === 0) {
+      compareView.append(h("p", { class: "compare__empty", text: t("compare.empty") }));
+      return;
+    }
+    const head = h("tr", {}, h("th", { scope: "col", text: t("compare.col.field") }),
+      comparison.attempts.map((attempt) => {
+        const count = tally(comparison, attempt.id);
+        return h("th", { scope: "col" },
+          h("span", { class: "compare__target", text: attemptModel(attempt), dir: "auto" }),
+          attempt.retained ? h("span", { class: "tag tag--retained", text: t("attempts.retained") }) : null,
+          count ? h("span", { class: "compare__tally tabular", text: t("compare.tally", { agree: count.agree, compared: count.compared }) }) : null);
+      }),
+      reviewed ? h("th", { scope: "col", text: t("compare.col.review") }) : null);
+    const body = h("tbody");
+    const rows = comparisonRows(comparison);
+    const empty = () => h("span", { class: "compare__none", text: t("review.field.empty") });
+    const marked = (status, label) => h("span", { class: "compare__mark", title: label },
+      h("span", { "aria-hidden": "true", text: STATUS_MARKS[status] }), h("span", { class: "visually-hidden", text: label }));
+    comparison.persons.forEach((person, index) => {
+      if (comparison.persons.length > 1) {
+        body.append(h("tr", { class: "compare__person" }, h("th", { scope: "rowgroup", colspan: String(comparison.attempts.length + (reviewed ? 2 : 1)) },
+          t("review.record", { number: index + 1 }),
+          reviewed && person.review === null ? h("span", { class: "tag", text: t("compare.person.extra") }) : null)));
+      }
+      for (const row of rows.filter((item) => item.person === index)) {
+        body.append(h("tr", { class: row.differs ? "compare__row is-different" : "compare__row" },
+          // Sans relecture, c'est la ligne qui dit que les essais divergent.
+          h("th", { scope: "row" }, labels.get(row.field) ?? row.field, !reviewed && row.differs ? marked("different", t("compare.differs")) : null),
+          row.cells.map((cell) => {
+            const text = displayValue(cell.value);
+            return h("td", { class: `compare__cell${cell.status ? ` compare__cell--${cell.status}` : ""}` },
+              h("span", { class: "compare__value", dir: "auto" }, !cell.present ? h("span", { class: "compare__none", text: t("compare.person.absent") }) : text === "" ? empty() : text),
+              cell.status && STATUS_MARKS[cell.status] ? marked(cell.status, t(`compare.status.${cell.status}`)) : null);
+          }),
+          reviewed ? h("td", { class: "compare__cell compare__cell--review" }, h("span", { class: "compare__value", dir: "auto" },
+            !row.inReview ? h("span", { class: "compare__none", text: t("compare.person.unreviewed") }) : displayValue(row.review) === "" ? empty() : displayValue(row.review))) : null));
+      }
+    });
+    compareView.append(h("div", { class: "compare__scroll", tabindex: "0", role: "region", "aria-label": t("compare.title") },
+      h("table", { class: "compare" }, h("caption", { class: "visually-hidden", text: t("compare.title") }), h("thead", {}, head), body)));
+    if (reviewed) {
+      compareView.append(h("ul", { class: "compare__legend", "aria-label": t("compare.legend") }, STATUSES.map((status) =>
+        h("li", { class: `compare__cell--${status}` }, h("span", { class: "compare__mark", "aria-hidden": "true", text: STATUS_MARKS[status] }), " ", t(`compare.status.${status}`)))));
+    }
+  }
+
   function onKey(event) {
     if (event.defaultPrevented) return;
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    // Enregistrer : Ctrl/⌘ + Entrée ou Ctrl/⌘ + S (à la place de l'enregistrement de page du navigateur) ;
+    // avec Maj et Entrée, enregistrer puis passer à la page suivante à relire.
+    const saveKey = event.key === "Enter" || (event.key.toLowerCase() === "s" && !event.shiftKey && !event.altKey);
+    if ((event.metaKey || event.ctrlKey) && saveKey) {
       event.preventDefault();
-      save?.();
+      if (!comparing && !event.repeat) save?.(event.key === "Enter" && event.shiftKey);
       return;
     }
     if (event.altKey && !event.metaKey && !event.ctrlKey) {
@@ -133,7 +359,8 @@ export function mount(root, ctx, route) {
 
   function renderPreparationNotice() {
     // L'extraction garde la préparation avec laquelle elle a été faite : un écart est dit, rien n'est relancé.
-    preparationNotice.hidden = !job?.extraction || samePreparation(preparation, job.extraction.preparation);
+    const extraction = source?.extraction ?? job?.extraction;
+    preparationNotice.hidden = !extraction || samePreparation(preparation, extraction.preparation);
   }
 
   /** Enregistre tout de suite la préparation en attente ; les écritures se suivent dans l'ordre. */
@@ -188,18 +415,33 @@ export function mount(root, ctx, route) {
   function onVisibility() {
     // Onglet masqué ou fermé : la préparation en attente est enregistrée sans délai.
     if (document.visibilityState === "hidden") flushPreparation();
-    if (document.visibilityState === "visible" && job && (job.state === "pending" || job.state === "running")) load(false);
+    if (document.visibilityState === "visible" && hasActiveAttempt(job)) load(false);
   }
   document.addEventListener("visibilitychange", onVisibility);
 
-  async function load(first = true) {
+  const signatureOf = (loaded) => `${attemptsSignature(loaded)}:${loaded.state}:${loaded.reviews?.length ?? 0}`;
+
+  /** `force` : le formulaire est redessiné même si une saisie est en cours (elle vient d'être abandonnée). */
+  async function load(first = true, force = false) {
     clearTimeout(timer);
     try {
       const [loaded, profiles] = await Promise.all([api.job(id), ctx.profiles()]);
       if (destroyed) return;
-      const changed = !job || job.state !== loaded.state;
+      // Essai à montrer : celui choisi par « Voir » s'il existe encore, sinon l'essai retenu.
+      if (viewing !== null && !loaded.attempts?.some((attempt) => attempt.id === viewing && !attempt.retained)) viewing = null;
+      const seen = viewing === null ? null : await api.attempt(id, viewing).catch(() => null);
+      if (destroyed) return;
+      if (viewing !== null && !seen) viewing = null;
+      const wanted = seen
+        ? { attemptId: seen.id, state: seen.state, retained: false, extraction: seen.extraction, errors: seen.errors }
+        : { attemptId: loaded.retainedAttemptId ?? loaded.id, state: loaded.state, retained: true, extraction: loaded.extraction, errors: loaded.errors };
+      const fresh = signatureOf(loaded);
+      const changed = fresh !== signature;
+      signature = fresh;
       job = loaded;
+      profileList = profiles;
       removeButton.disabled = false;
+      rerunButton.disabled = false;
       if (first) {
         // Pages du même document, pour changer de page ; sans elles, l'écran reste utilisable.
         api.jobs({ document: job.documentId, limit: 1000 }).then((result) => {
@@ -218,12 +460,21 @@ export function mount(root, ctx, route) {
         tool.notice.append(preparationNotice);
         viewerSlot.append(tool.element);
       }
-      renderPreparationNotice();
-      if (changed) {
-        renderHeader();
+      const key = `${wanted.attemptId}:${wanted.state}`;
+      // Une saisie en cours n'est jamais remplacée d'office : le formulaire garde l'essai qu'il montrait.
+      if (first || force || (key !== displayed && !dirty())) {
+        source = wanted;
+        displayed = key;
         renderPane(profiles, first);
       }
-      if ((job.state === "pending" || job.state === "running") && document.visibilityState === "visible") {
+      renderPreparationNotice();
+      if (changed || force) {
+        renderHeader();
+        if (comparing) loadComparison();
+      }
+      renderAttempts();
+      if (first && (job.attempts?.length ?? 0) > 1) attemptsBox.open = true;
+      if (hasActiveAttempt(job) && document.visibilityState === "visible") {
         timer = setTimeout(() => load(false), REFRESH_MS);
       }
     } catch (error) {
@@ -253,20 +504,20 @@ export function mount(root, ctx, route) {
   // --- Travail sans extraction : attente, erreur, annulation ---
   function renderWaiting() {
     save = null;
-    const box = h("div", { class: "card waiting" }, h("h2", { text: t(`review.waiting.${job.state}`) }));
-    if (job.state === "error" || job.state === "cancelled") {
+    const box = h("div", { class: "card waiting" }, h("h2", { text: t(`review.waiting.${source.state}`) }));
+    if (source.state === "error" || source.state === "cancelled") {
       const errors = h("ul", { class: "waiting__errors" });
-      for (const failure of job.errors ?? []) {
+      for (const failure of source.errors ?? []) {
         const label = t.has(`joberror.${failure.code}`) ? t(`joberror.${failure.code}`) : failure.code;
         errors.append(h("li", {}, h("strong", { text: label }), failure.message ? ` — ${failure.message}` : "",
           h("span", { class: "waiting__date", text: formatDateTime(failure.at, locale) })));
       }
       if (errors.children.length > 0) box.append(errors);
-      box.append(actionButton("retry", t("queue.retry")));
+      box.append(actionButton("retryAttempt", t("queue.retry")));
     } else {
-      box.append(h("p", { text: t("review.waiting.hint") }), actionButton("cancel", t("queue.cancel")));
+      box.append(h("p", { text: t("review.waiting.hint") }), actionButton("cancelAttempt", t("queue.cancel")));
     }
-    clear(pane).append(box);
+    clear(formView).append(h("div", { class: "review__scroll" }, box));
   }
 
   function actionButton(action, label) {
@@ -275,11 +526,11 @@ export function mount(root, ctx, route) {
       onclick: async (event) => {
         event.currentTarget.disabled = true;
         try {
-          await api[action](id);
+          await api[action](id, source.attemptId);
         } catch (error) {
           ctx.toast(errorMessage(t, error), "error");
         }
-        load(false);
+        load(false, true);
       },
     });
   }
@@ -287,31 +538,35 @@ export function mount(root, ctx, route) {
   // --- Formulaire ---
   function renderPane(profiles, focusFirst) {
     unreadable.clear();
-    if (job.state !== "done" || !job.extraction) {
+    const extraction = source.extraction;
+    if (source.state !== "done" || !extraction) {
       state = null;
       renderWaiting();
       if (focusFirst) title.focus();
       return;
     }
-    const profileId = job.profileId ?? job.extraction.profileId;
+    const profileId = job.profileId ?? extraction.profileId;
     const profile = profiles.find((item) => item.id === profileId);
     if (!profile) {
-      clear(pane).append(h("p", { class: "notice notice--error", role: "alert", text: t("review.noProfile", { profile: profileId }) }));
+      clear(formView).append(h("p", { class: "notice notice--error", role: "alert", text: t("review.noProfile", { profile: profileId }) }));
       return;
     }
     form = buildForm(profile.schema, profile.labels ?? {}, locale);
     const reviews = Array.isArray(job.reviews) ? job.reviews : [];
     const last = reviews.at(-1);
-    state = new FormState(form, job.extraction.data, last ? last.data : job.extraction.data);
-    saved = false;
+    state = new FormState(form, extraction.data, last ? last.data : extraction.data);
 
     /** Références des champs affichés : fiche → nom → { control, decorate, setError }. */
     const refs = new Map();
     const alert = h("div", { class: "notice notice--error", role: "alert", tabindex: "-1", hidden: true });
     const records = h("div", { class: "records" });
     const summary = h("p", { class: "savebar__summary", "aria-live": "polite" });
-    const saveButton = h("button", { type: "button", class: "btn btn--primary", onclick: () => save() },
+    // Enregistrer reste sur la page ; « et continuer » passe à la page suivante à relire.
+    const saveButton = h("button", { type: "button", class: "btn btn--primary", dataset: { key: "save" }, onclick: () => save(false) },
       h("span", { text: t("review.save") }), h("kbd", { class: "kbd", text: t("review.save.shortcut") }));
+    const continueButton = h("button", { type: "button", class: "btn", dataset: { key: "save-continue" }, onclick: () => save(true) },
+      h("span", { text: t("review.save.continue") }), h("kbd", { class: "kbd", text: t("review.save.continue.shortcut") }));
+    const saveStatus = h("p", { class: "savebar__status", role: "status", "aria-live": "polite" });
 
     // Aide du champ en cours de saisie : dans une zone fixe au bas du volet, elle ne recouvre aucun champ.
     // Le texte reste aussi attaché au champ (aria-describedby) pour les lecteurs d'écran.
@@ -331,11 +586,17 @@ export function mount(root, ctx, route) {
     };
 
     const info = h("div", { class: "review__info" });
-    if (last) {
-      info.append(h("p", { class: "notice notice--info", text: t("review.existing", { date: formatDateTime(last.createdAt, locale), count: reviews.length }) }));
-    }
+    const existing = h("p", { class: "notice notice--info", hidden: true });
+    const showExisting = (count, date) => {
+      existing.hidden = count === 0;
+      existing.textContent = count === 0 ? "" : t("review.existing", { date: formatDateTime(date, locale), count });
+    };
+    showExisting(reviews.length, last?.createdAt);
+    info.append(existing);
+    // La relecture part de l'essai retenu : enregistrer depuis un autre essai le retient d'abord.
+    if (!source.retained) info.append(h("p", { class: "notice notice--warning", text: t("review.attempt.other") }));
     info.append(h("p", { class: "review__facts" },
-      [`${profileId} ${job.extraction.profileVersion ?? ""}`.trim(), job.extraction.model, formatDuration(job.extraction.durationMs, locale)]
+      [`${profileId} ${extraction.profileVersion ?? ""}`.trim(), extraction.model, formatDuration(extraction.durationMs, locale)]
         .filter(Boolean).join(" · ")));
 
     function control(record, field, fieldId, onChange) {
@@ -531,7 +792,8 @@ export function mount(root, ctx, route) {
       (first ?? alert).focus();
     }
 
-    save = async () => {
+    save = async (thenContinue = false) => {
+      // Un second déclenchement pendant l'envoi est ignoré.
       if (saving || !state) return;
       if (unreadable.size > 0) {
         const [recordId, name] = unreadable.values().next().value.split(/:(.*)/s);
@@ -539,12 +801,36 @@ export function mount(root, ctx, route) {
         return;
       }
       saving = true;
-      saveButton.disabled = true;
+      saveButton.disabled = continueButton.disabled = true;
       alert.hidden = true;
+      saveStatus.textContent = "";
       for (const fields of refs.values()) for (const ref of fields.values()) ref.setError(null);
+      const sent = state;
       try {
-        await api.review(id, state.toData());
-        saved = true;
+        if (!source.retained) {
+          await api.retain(id, source.attemptId);
+          source = { ...source, retained: true };
+          viewing = null;
+        }
+        const updated = await api.review(id, sent.toData());
+        // Ce qui vient d'être enregistré devient le point de départ : plus rien à perdre en quittant la page.
+        sent.markSaved();
+        if (destroyed) return;
+        if (!thenContinue) {
+          // On reste sur la page, focus et saisie inchangés ; la confirmation est annoncée sans déranger.
+          const count = Array.isArray(updated?.reviews) ? updated.reviews.length : reviews.length + 1;
+          const at = updated?.reviews?.at(-1)?.createdAt ?? new Date().toISOString();
+          if (updated?.attempts) {
+            job = updated;
+            signature = signatureOf(updated);
+            displayed = `${source.attemptId}:${source.state}`;
+            renderHeader();
+            renderAttempts();
+          }
+          showExisting(count, at);
+          saveStatus.textContent = t("review.saved.here", { time: new Intl.DateTimeFormat(locale, { timeStyle: "medium" }).format(new Date(at)) });
+          return;
+        }
         let target;
         try {
           target = (await api.next(id)).id ?? null;
@@ -561,11 +847,11 @@ export function mount(root, ctx, route) {
         else showErrors(undefined, errorMessage(t, error));
       } finally {
         saving = false;
-        saveButton.disabled = false;
+        saveButton.disabled = continueButton.disabled = false;
       }
     };
 
-    const raw = parseRaw(job.extraction.raw);
+    const raw = parseRaw(extraction.raw);
     const details = h("details", { class: "card raw" }, h("summary", { class: "raw__summary", text: t("review.raw") }));
     if (raw.transcription !== null) {
       details.append(h("h3", { class: "raw__title", text: t("review.raw.transcription") }),
@@ -575,9 +861,10 @@ export function mount(root, ctx, route) {
       h("pre", { class: "raw__text", tabindex: "0", dir: "auto", text: raw.answer }));
 
     renderRecords();
-    clear(pane).append(
+    clear(formView).append(
       h("div", { class: "review__scroll" }, info, alert, records, details),
-      h("div", { class: "review__foot" }, helpbar, h("div", { class: "savebar" }, summary, saveButton)));
+      h("div", { class: "review__foot" }, helpbar, h("div", { class: "savebar" }, h("div", { class: "savebar__text" }, summary, saveStatus),
+        h("div", { class: "savebar__actions" }, continueButton, saveButton))));
     if (focusFirst) {
       const firstRecord = state.records[0];
       const target = firstRecord ? refs.get(firstRecord.id)?.values().next().value?.control : null;
@@ -588,7 +875,7 @@ export function mount(root, ctx, route) {
   load();
 
   return {
-    canLeave: () => deleted || saved || !state || !state.isDirty(),
+    canLeave: () => deleted || !state || !state.isDirty(),
     destroy() {
       destroyed = true;
       clearTimeout(timer);

@@ -274,7 +274,7 @@ describe("réglages du profil", () => {
     await used.process("A", "B");
     used.store.close();
     const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    const row = db.prepare("SELECT context FROM extractions WHERE job_id = ?").get(used.jobs.B!) as { context: string };
+    const row = db.prepare("SELECT context FROM extractions WHERE attempt_id = ?").get(used.jobs.B!) as { context: string };
     db.close();
     assert.equal(row.context, '{"data":"extraction","tail":"extraction"}');
   });
@@ -304,7 +304,7 @@ describe("migration et API", () => {
     db = new DatabaseSync(join(dataDir, "vision.sqlite"));
     const columns = db.prepare("PRAGMA table_info(extractions)").all().map((row) => row.name);
     assert.deepEqual(columns.filter((name) => name === "context"), ["context"]);
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 5);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 6);
     db.close();
 
     // La page suivante, traitée après la migration, s'appuie sur l'extraction d'avant.

@@ -107,7 +107,7 @@ test("enregistre la proposition avec sa provenance et normalise les vides", asyn
   await runnerFor(store, provider, "http://autre-mac:11434").drain();
 
   const job = store.getJob(id)!;
-  assert.equal(job.attempts, 1);
+  assert.equal(job.tries, 1);
   const { createdAt, ...extraction } = job.extraction!;
   assert.ok(!Number.isNaN(Date.parse(createdAt)));
   assert.deepEqual(extraction, {
@@ -186,7 +186,7 @@ test("après un arrêt brutal, le travail en cours repasse en attente sans relan
   assert.deepEqual(second.listJobs().map((j) => j.state), ["done", "pending", "pending"]);
   await runner.drain();
   assert.deepEqual(calls.map((c) => c.page), ["b", "c"]);
-  assert.deepEqual(second.listJobs().map((j) => j.attempts), [1, 2, 1]);
+  assert.deepEqual(second.listJobs().map((j) => j.tries), [1, 2, 1]);
   second.close();
 });
 
@@ -261,7 +261,7 @@ test("une erreur du fournisseur est conservée ; la relance fait une nouvelle te
   await runner.drain();
   job = store.getJob(id)!;
   assert.equal(job.state, "done");
-  assert.equal(job.attempts, 2);
+  assert.equal(job.tries, 2);
   assert.equal(job.errors[0]!.code, "timeout");
   assert.equal(store.retry(id), false);
   store.close();

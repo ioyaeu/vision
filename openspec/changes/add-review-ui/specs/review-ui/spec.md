@@ -52,8 +52,12 @@ Le formulaire MUST être construit à partir du schéma du profil du travail, sa
 ### Requirement: Usage au clavier
 La relecture SHALL pouvoir se faire entièrement au clavier.
 
-#### Scenario: Enregistrer et continuer
+#### Scenario: Enregistrer
 - **WHEN** le relecteur utilise le raccourci d'enregistrement
+- **THEN** la relecture est enregistrée, l'écran reste sur la page avec le focus inchangé, et quitter la page ne demande plus de confirmation
+
+#### Scenario: Enregistrer et continuer
+- **WHEN** le relecteur utilise le raccourci d'enregistrement avec la touche Majuscule
 - **THEN** la relecture est enregistrée et le premier champ de la page suivante reçoit le focus
 
 ### Requirement: Soumission d'un document

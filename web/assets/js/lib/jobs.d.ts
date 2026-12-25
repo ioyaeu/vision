@@ -6,6 +6,8 @@ export interface JobLike {
   pageName: string;
   state: JobState;
   reviews?: number;
+  attemptCount?: number;
+  activeAttempt?: { id: number; state: JobState; provider?: string; model?: string };
   documentName?: string;
   documentReference?: string;
   createdAt?: string;

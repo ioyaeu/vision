@@ -1,4 +1,4 @@
-// Traitement de la file : un travail à la fois, dans l'ordre de soumission.
+// Traitement de la file : un essai à la fois, dans l'ordre de création.
 import { setTimeout as delay } from "node:timers/promises";
 import { ImageError, isIdentity } from "../images/index.ts";
 import { renderPrompt, validateData } from "../profiles/index.ts";
@@ -118,14 +118,14 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
     if (!validation.ok) {
       const message = `sortie non conforme au schéma : ${validation.errors.join(" ; ")}`;
       const failure = "invalid_output";
-      return { write: () => queue.fail(task.jobId, { code: failure, message, raw: result.raw }), failure };
+      return { write: () => queue.fail(task.attemptId, { code: failure, message, raw: result.raw }), failure };
     }
     const extraction = {
       data: validation.data, raw: result.raw, provider: provider.id, model: result.model,
       profileId: profile.id, profileVersion: profile.version, durationMs: result.durationMs,
       preparation: task.preparation, context: task.contextTrace,
     };
-    return { write: () => queue.complete(task.jobId, extraction) };
+    return { write: () => queue.complete(task.attemptId, extraction) };
   }
 
   async function runTask(task: Task): Promise<void> {
@@ -133,9 +133,10 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
     const { signal } = controller;
     const model = plannedModel(task);
     const started = Date.now();
-    const name = `travail ${task.jobId}`;
+    // Premier essai d'une page : même identifiant que le travail.
+    const name = task.attemptId === task.jobId ? `travail ${task.jobId}` : `travail ${task.jobId}, essai ${task.attemptId}`;
     current = controller;
-    queue.track(task.jobId, controller, model);
+    queue.track(task.attemptId, controller, model);
     // Le modèle vient d'une demande : pas de caractère de contrôle dans le journal.
     log(`${name} : début, ${[task.provider, model].filter(Boolean).join(" ").replace(/\p{Cc}+/gu, " ")}`);
     let outcome = "interrompu";
@@ -146,14 +147,14 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
       if (!signal.aborted) outcome = failure ? `en erreur (${failure})` : `terminé en ${Math.round((Date.now() - started) / 1000)} s`;
     } catch (error) {
       // Interrompu par cancel() (déjà « annulé ») ou par stop() (retour en attente) : pas une erreur.
-      if (signal.aborted) queue.requeue(task.jobId);
+      if (signal.aborted) queue.requeue(task.attemptId);
       else {
         const jobError = toJobError(error, logError);
-        await persist(() => queue.fail(task.jobId, jobError), signal);
+        await persist(() => queue.fail(task.attemptId, jobError), signal);
         outcome = `en erreur (${jobError.code})`;
       }
     } finally {
-      queue.release(task.jobId);
+      queue.release(task.attemptId);
       current = undefined;
       log(`${name} : ${outcome}`);
     }

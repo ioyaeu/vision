@@ -63,12 +63,12 @@ function counts(): Record<string, number> {
 function assertImmutable(): void {
   const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
   try {
-    const { id } = db.prepare("SELECT MIN(job_id) AS id FROM extractions").get() as { id: number | null };
+    const { id } = db.prepare("SELECT MIN(attempt_id) AS id FROM extractions").get() as { id: number | null };
     assert.ok(id !== null, "il reste une proposition à protéger");
     assert.throws(() => db.exec("UPDATE extractions SET data = '{}'"), /immuable/);
     assert.throws(() => db.exec("DELETE FROM extractions"), /immuable/);
-    assert.throws(() => db.prepare("DELETE FROM extractions WHERE job_id = ?").run(id), /immuable/);
-    assert.throws(() => db.prepare("UPDATE extractions SET raw = '' WHERE job_id = ?").run(id), /immuable/);
+    assert.throws(() => db.prepare("DELETE FROM extractions WHERE attempt_id = ?").run(id), /immuable/);
+    assert.throws(() => db.prepare("UPDATE extractions SET raw = '' WHERE attempt_id = ?").run(id), /immuable/);
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM deletions").get() as { n: number }).n, 0, "aucune suppression déclarée ne reste");
   } finally {
     db.close();
@@ -250,7 +250,7 @@ describe("immuabilité des propositions", () => {
     await drain(store);
     store.close();
     const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    db.prepare("INSERT INTO deletions (job_id) VALUES (?)").run(jobIds[0]);
+    db.prepare("INSERT INTO deletions (attempt_id) VALUES (?)").run(jobIds[0]);
     db.close();
     open().close();
     assertImmutable();
@@ -271,7 +271,7 @@ describe("immuabilité des propositions", () => {
     assert.equal(migrated.deleteDocument(1).ok, true);
     migrated.close();
     const check = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    assert.equal((check.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 5);
+    assert.equal((check.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 6);
     check.close();
   });
 });

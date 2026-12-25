@@ -9,6 +9,11 @@ n'est reproduite ici.
 résultat est encourageant, et un ajustement de la consigne le rapprocherait sûrement encore de la
 relecture, mais 25 minutes par page, à un demi-jeton par seconde, c'est trop.
 
+**`qwen3.5:9b` en lecture directe est acceptable sur Mac Intel.** Constat du relecteur sur deux
+pages OFPRA le 25/12/2026 : peu d'erreurs, environ 5 minutes par page (311 et 323 s). C'est un modèle
+généraliste doté de la vision, utilisé seul, sans double passe. Constat à l'usage, pas encore une
+mesure sur un échantillon relu.
+
 Le service peut rester sur une machine et viser un Ollama sur une autre avec `VISION_OLLAMA_URL` (les
 images y sont alors envoyées).
 

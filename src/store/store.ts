@@ -1,12 +1,13 @@
 // Base SQLite et stockage des images. Seul accès aux données par node:sqlite
 // (api/lock.ts s'en sert aussi, pour le verrou du service).
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isIdentity, parsePreparation, prepare } from "../images/index.ts";
 import { pageContext, validateData } from "../profiles/index.ts";
 import type {
-  DeleteManyResult, DeleteOptions, DeleteResult, Deleted, DocumentDetail, DocumentSummary, Extraction, ExtractionContext, Job, JobContext, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
+  Attempt, AttemptRequest, AttemptSummary, DeleteAttemptResult, DeleteManyResult, DeleteOptions, DeleteResult, Deleted, DocumentDetail, DocumentSummary, Extraction, ExtractionContext, Job, JobContext,
+  JobError, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
   NewPage, NewPreset, PagePreparation, Preset, PresetResult, PresetStore, Profile, PromptContext, QueueStatus,
   SecretStore, Store,
 } from "../types.ts";
@@ -17,7 +18,9 @@ import { readImage, saveImage } from "./images.ts";
 import { createPreparedCache } from "./prepared.ts";
 import type { PrepareImage } from "./prepared.ts";
 
-const SCHEMA = `
+// Schéma de la première version : un travail par page, une proposition par travail. Les versions
+// suivantes le complètent, jusqu'à la version 6 qui le convertit (voir ATTEMPTS).
+const LEGACY_SCHEMA = `
 CREATE TABLE IF NOT EXISTS documents (
   id INTEGER PRIMARY KEY,
   profile_id TEXT NOT NULL,
@@ -111,34 +114,110 @@ const PREPARATION_COLUMNS: [table: string, column: string, type: string][] = [
 // Version 5 : suppression de documents. Une proposition reste immuable : son effacement n'est admis que
 // pour un travail déclaré dans « deletions », table que seule la suppression remplit et vide, dans sa
 // propre transaction. Hors de là elle est vide, et tout DELETE sur « extractions » est refusé.
-const DELETION_GUARD = `
-CREATE TABLE IF NOT EXISTS deletions (job_id INTEGER PRIMARY KEY);
+// `key` : colonne qui identifie la proposition (« job_id » avant la version 6, « attempt_id » ensuite).
+const deletionGuard = (key: "job_id" | "attempt_id") => `
+CREATE TABLE IF NOT EXISTS deletions (${key} INTEGER PRIMARY KEY);
 DROP TRIGGER IF EXISTS extractions_no_delete;
 CREATE TRIGGER extractions_no_delete BEFORE DELETE ON extractions
-  WHEN NOT EXISTS (SELECT 1 FROM deletions WHERE job_id = OLD.job_id)
+  WHEN NOT EXISTS (SELECT 1 FROM deletions WHERE ${key} = OLD.${key})
   BEGIN SELECT RAISE(ABORT, 'proposition immuable'); END;
 `;
-const SCHEMA_VERSION = 5;
+// Version 6 : plusieurs essais d'extraction par page. Un travail (« jobs ») reste l'identité stable d'une
+// page ; chaque essai (« attempts ») a sa cible, son état, ses erreurs et sa proposition ; le travail
+// désigne son essai retenu. Les relectures sont rattachées au travail, donc à la page.
+// Conversion : l'ancienne table des travaux devient celle des essais (chaque travail est le premier
+// essai, retenu, de sa page, sous le même identifiant) ; les propositions ne sont ni recopiées ni
+// modifiées, seule leur colonne de rattachement est renommée. Les relectures sont recopiées telles quelles
+// dans une table rattachée au travail. Tout se fait dans une transaction, vérifiée avant d'être validée.
+const ATTEMPTS = `
+DROP TRIGGER IF EXISTS extractions_no_update;
+DROP TRIGGER IF EXISTS extractions_no_delete;
+DROP TABLE IF EXISTS deletions;
+ALTER TABLE jobs RENAME TO attempts;
+CREATE TABLE jobs (
+  id INTEGER PRIMARY KEY,
+  page_id INTEGER NOT NULL UNIQUE REFERENCES pages(id),
+  retained_attempt_id INTEGER NOT NULL REFERENCES attempts(id) DEFERRABLE INITIALLY DEFERRED,
+  created_at TEXT NOT NULL
+);
+INSERT INTO jobs (id, page_id, retained_attempt_id, created_at)
+  SELECT a.id, a.page_id, a.id, COALESCE(a.created_at, d.created_at)
+  FROM attempts a JOIN pages p ON p.id = a.page_id JOIN documents d ON d.id = p.document_id;
+CREATE TABLE attempts_new (
+  id INTEGER PRIMARY KEY,
+  job_id INTEGER NOT NULL REFERENCES jobs(id),
+  provider TEXT NOT NULL,
+  model TEXT,
+  state TEXT NOT NULL CHECK (state IN ('pending', 'running', 'done', 'error', 'cancelled')),
+  tries INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  started_at TEXT
+);
+INSERT INTO attempts_new (id, job_id, provider, model, state, tries, created_at, started_at)
+  SELECT a.id, a.id, d.provider, d.model, a.state, a.attempts, COALESCE(a.created_at, d.created_at), a.started_at
+  FROM attempts a JOIN pages p ON p.id = a.page_id JOIN documents d ON d.id = p.document_id;
+DROP TABLE attempts;
+ALTER TABLE attempts_new RENAME TO attempts;
+CREATE INDEX attempts_state ON attempts (state, id);
+CREATE INDEX attempts_job ON attempts (job_id);
+CREATE TABLE reviews_new (
+  id INTEGER PRIMARY KEY,
+  job_id INTEGER NOT NULL REFERENCES jobs(id),
+  data TEXT NOT NULL,
+  author TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+INSERT INTO reviews_new (id, job_id, data, author, created_at) SELECT id, job_id, data, author, created_at FROM reviews;
+`;
+const ATTEMPTS_END = `
+DROP TABLE reviews;
+ALTER TABLE reviews_new RENAME TO reviews;
+CREATE INDEX reviews_job ON reviews (job_id);
+ALTER TABLE extractions RENAME COLUMN job_id TO attempt_id;
+DROP INDEX IF EXISTS job_errors_job;
+ALTER TABLE job_errors RENAME COLUMN job_id TO attempt_id;
+CREATE INDEX job_errors_job ON job_errors (attempt_id);
+CREATE TRIGGER extractions_no_update BEFORE UPDATE ON extractions
+  BEGIN SELECT RAISE(ABORT, 'proposition immuable'); END;
+${deletionGuard("attempt_id")}
+`;
+const SCHEMA_VERSION = 6;
+/** Copie de la base faite avant la conversion à la version 6, dans le dossier de données. */
+const BACKUP_BEFORE_ATTEMPTS = "vision-avant-essais.sqlite";
 
 // Un document sans nom porte celui de sa première page.
 const DOCUMENT_NAME =
   "COALESCE(d.name, (SELECT f.name FROM pages f WHERE f.document_id = d.id ORDER BY f.page_index LIMIT 1))";
 const HAS_REVIEW = "EXISTS (SELECT 1 FROM reviews r WHERE r.job_id = j.id)";
+// Un travail et sa page ; « a » est son essai retenu : c'est lui qui donne l'état, la cible et la proposition.
+const FROM_JOBS = `FROM jobs j JOIN attempts a ON a.id = j.retained_attempt_id
+JOIN pages p ON p.id = j.page_id JOIN documents d ON d.id = p.document_id`;
 
 const SELECT_JOBS = `
-SELECT j.id, j.state, j.attempts, COALESCE(j.created_at, d.created_at) AS created_at,
+SELECT j.id, a.id AS attempt_id, a.state, a.tries, j.created_at,
        p.document_id, p.page_index, p.name, p.sha256, p.rotation, p.crop,
-       d.author, d.profile_id, d.profile_version, d.provider, d.model, d.reference, ${DOCUMENT_NAME} AS document_name,
+       d.author, d.profile_id, d.profile_version, a.provider, a.model, d.reference, ${DOCUMENT_NAME} AS document_name,
        e.model AS used_model, e.duration_ms,
-       (SELECT COUNT(*) FROM reviews r WHERE r.job_id = j.id) AS reviews
-FROM jobs j JOIN pages p ON p.id = j.page_id JOIN documents d ON d.id = p.document_id
-LEFT JOIN extractions e ON e.job_id = j.id`;
+       (SELECT COUNT(*) FROM reviews r WHERE r.job_id = j.id) AS reviews,
+       (SELECT COUNT(*) FROM attempts x WHERE x.job_id = j.id) AS attempt_count
+${FROM_JOBS}
+LEFT JOIN extractions e ON e.attempt_id = a.id`;
 
 interface JobRow {
-  id: number; state: JobState; attempts: number; created_at: string; document_id: number; page_index: number;
+  id: number; attempt_id: number; state: JobState; tries: number; created_at: string; document_id: number; page_index: number;
   name: string; sha256: string; author: string; profile_id: string; profile_version: string; provider: string;
   model: string | null; reference: string | null; document_name: string; used_model: string | null;
-  duration_ms: number | null; reviews: number; rotation: number; crop: string | null;
+  duration_ms: number | null; reviews: number; attempt_count: number; rotation: number; crop: string | null;
+}
+
+const SELECT_ATTEMPTS = `
+SELECT a.id, a.job_id, a.provider, a.model, a.state, a.tries, a.created_at, e.model AS used_model, e.duration_ms,
+       e.created_at AS finished_at, a.id = j.retained_attempt_id AS retained
+FROM attempts a JOIN jobs j ON j.id = a.job_id LEFT JOIN extractions e ON e.attempt_id = a.id`;
+
+interface AttemptRow {
+  id: number; job_id: number; provider: string; model: string | null; state: JobState; tries: number; created_at: string;
+  used_model: string | null; duration_ms: number | null; finished_at: string | null; retained: number;
 }
 
 /** Préparation lue de la base. Une valeur abîmée à la main vaut une absence de préparation. */
@@ -190,7 +269,9 @@ function enableWal(db: DatabaseSync): void {
 }
 
 export interface Task {
+  /** Travail (page) et essai traité ; pour le premier essai d'une page, les deux identifiants sont égaux. */
   jobId: number;
+  attemptId: number;
   sha256: string;
   mime: string;
   profileId: string;
@@ -211,14 +292,16 @@ export interface Queue {
   readImage(sha256: string): Buffer;
   /** Image tournée et recadrée, tirée du cache ou calculée ; lève une ImageError si c'est impossible. */
   preparedImage(sha256: string, preparation: PagePreparation): Promise<Buffer>;
+  // Les opérations qui suivent désignent un essai (Task.attemptId).
   /** Pour que cancel() interrompe l'appel ; `model` : modèle réellement appelé, montré dans l'état de la file. */
-  track(jobId: number, controller: AbortController, model?: string): void;
+  track(attemptId: number, controller: AbortController, model?: string): void;
   isPaused(): boolean;
-  release(jobId: number): void;
-  // Sans effet si le travail n'est plus « en cours » (annulé entre-temps).
-  complete(jobId: number, extraction: Omit<Extraction, "createdAt">): void;
-  fail(jobId: number, error: { code: string; message: string; raw?: string }): void;
-  requeue(jobId: number): void;
+  release(attemptId: number): void;
+  // Sans effet si l'essai n'est plus « en cours » (annulé ou supprimé entre-temps).
+  /** L'essai terminé devient l'essai retenu de sa page, sauf si elle est relue à partir d'un essai terminé. */
+  complete(attemptId: number, extraction: Omit<Extraction, "createdAt">): void;
+  fail(attemptId: number, error: { code: string; message: string; raw?: string }): void;
+  requeue(attemptId: number): void;
   onQueued(listener: () => void): () => void;
 }
 
@@ -255,9 +338,9 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   db.exec("PRAGMA busy_timeout = 5000");
   enableWal(db);
   db.exec("PRAGMA foreign_keys = ON");
-  db.exec(SCHEMA);
   db.function("fold", { deterministic: true }, fold);
 
+  /** Appels en cours, par essai. */
   const active = new Map<number, { controller: AbortController; model?: string }>();
   const listeners = new Set<() => void>();
   const notify = () => listeners.forEach((listener) => listener());
@@ -284,16 +367,27 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
 
   // Idempotent, et sûr si deux processus ouvrent la base au même instant : la version est relue sous verrou.
   const version = () => get<{ user_version: number }>("PRAGMA user_version")!.user_version;
+  // Avant la version 6 (et pour une base neuve, créée puis convertie) : pas encore de table des essais.
+  const isLegacy = () => get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attempts'") === undefined;
+  if (isLegacy()) {
+    transaction(() => {
+      if (isLegacy()) db.exec(LEGACY_SCHEMA);
+    });
+  }
   if (version() < 1) {
     transaction(() => {
       if (version() >= 1) return;
       db.exec(SETTINGS);
+      const legacy = isLegacy();
       for (const [table, column] of ADDED_COLUMNS) {
+        if (table === "jobs" && !legacy) continue;
         const known = all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
         if (!known) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
       }
-      run(`UPDATE jobs SET created_at = (SELECT d.created_at FROM pages p JOIN documents d ON d.id = p.document_id
-           WHERE p.id = jobs.page_id) WHERE created_at IS NULL`);
+      if (legacy) {
+        run(`UPDATE jobs SET created_at = (SELECT d.created_at FROM pages p JOIN documents d ON d.id = p.document_id
+             WHERE p.id = jobs.page_id) WHERE created_at IS NULL`);
+      }
       db.exec("PRAGMA user_version = 1");
     });
   }
@@ -324,30 +418,99 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       db.exec("PRAGMA user_version = 4");
     });
   }
-  if (version() < SCHEMA_VERSION) {
+  if (version() < 5) {
     transaction(() => {
-      if (version() >= SCHEMA_VERSION) return;
-      db.exec(DELETION_GUARD);
-      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      if (version() >= 5) return;
+      db.exec(deletionGuard(isLegacy() ? "job_id" : "attempt_id"));
+      db.exec("PRAGMA user_version = 5");
     });
+  }
+  if (version() < SCHEMA_VERSION) {
+    // Une base qui porte des travaux est d'abord copiée en entier à côté d'elle : la conversion touche
+    // aux tables des travaux et des relectures. Sans cette copie, pas de conversion.
+    const backup = join(dataDir, BACKUP_BEFORE_ATTEMPTS);
+    if (isLegacy() && get("SELECT 1 FROM jobs LIMIT 1") && !existsSync(backup)) {
+      db.prepare("VACUUM INTO ?").run(backup);
+      chmodSync(backup, 0o600);
+    }
+    // Les clés étrangères se coupent hors transaction ; elles sont vérifiées avant de valider.
+    db.exec("PRAGMA foreign_keys = OFF");
+    try {
+      transaction(() => {
+        if (version() >= SCHEMA_VERSION) return;
+        if (isLegacy()) {
+          const count = (table: string) => get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`)!.n;
+          const refuse = (reason: string) => {
+            throw new Error(`migration vers les essais multiples refusée (${reason}) : la base n'a pas été modifiée`);
+          };
+          const before = { jobs: count("jobs"), reviews: count("reviews"), extractions: count("extractions"), errors: count("job_errors") };
+          db.exec(ATTEMPTS);
+          if (count("jobs") !== before.jobs || count("attempts") !== before.jobs) refuse("travail sans page ni document");
+          const same = get<{ n: number }>(
+            `SELECT COUNT(*) AS n FROM reviews o JOIN reviews_new n ON n.id = o.id
+             WHERE n.job_id = o.job_id AND n.data = o.data AND n.author = o.author AND n.created_at = o.created_at`)!.n;
+          if (same !== before.reviews || count("reviews_new") !== before.reviews) refuse("relectures non recopiées à l'identique");
+          db.exec(ATTEMPTS_END);
+          if (count("extractions") !== before.extractions || count("job_errors") !== before.errors) refuse("propositions ou erreurs manquantes");
+          if (all("PRAGMA foreign_key_check").length > 0) refuse("rattachements incohérents");
+        }
+        db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      });
+    } finally {
+      db.exec("PRAGMA foreign_keys = ON");
+    }
   }
   // Une déclaration de suppression ne survit jamais à sa transaction ; une ligne posée à la main est retirée.
   if (get("SELECT 1 FROM deletions LIMIT 1")) run("DELETE FROM deletions");
 
-  // Change l'état d'un travail seulement s'il est dans l'un des états attendus.
-  const move = (jobId: number, to: JobState, ...from: JobState[]): boolean =>
-    run(`UPDATE jobs SET state = ? WHERE id = ? AND state IN (${from.map(() => "?")})`, to, jobId, ...from)
+  // Change l'état d'un essai seulement s'il est dans l'un des états attendus.
+  const move = (attemptId: number, to: JobState, ...from: JobState[]): boolean =>
+    run(`UPDATE attempts SET state = ? WHERE id = ? AND state IN (${from.map(() => "?")})`, to, attemptId, ...from)
       .changes > 0;
 
-  function extractionOf(jobId: number): Extraction | undefined {
+  function extractionOf(attemptId: number): Extraction | undefined {
     const row = get<Record<string, string> & { duration_ms: number; rotation: number; crop: string | null }>(
-      "SELECT * FROM extractions WHERE job_id = ?", jobId);
+      "SELECT * FROM extractions WHERE attempt_id = ?", attemptId);
     return row && {
       data: JSON.parse(row.data!), raw: row.raw!, provider: row.provider!, model: row.model!,
       profileId: row.profile_id!, profileVersion: row.profile_version!,
       durationMs: row.duration_ms, createdAt: row.created_at!, preparation: toPreparation(row),
       ...(row.context != null && { context: toContextTrace(row.context) }),
     };
+  }
+
+  function errorsOf(attemptId: number): JobError[] {
+    return all<{ code: string; message: string; raw: string | null; at: string }>(
+      "SELECT code, message, raw, at FROM job_errors WHERE attempt_id = ? ORDER BY id", attemptId,
+    ).map(({ code, message, raw, at }) => ({ code, message, ...(raw === null ? {} : { raw }), at }));
+  }
+  const withoutRaw = (errors: JobError[]) => errors.map(({ code, message, at }) => ({ code, message, at }));
+
+  function toAttemptSummary(row: AttemptRow): AttemptSummary {
+    return {
+      id: row.id,
+      provider: row.provider,
+      ...(row.model !== null && { model: row.model }),
+      ...(row.used_model !== null && { usedModel: row.used_model }),
+      state: row.state,
+      tries: row.tries,
+      retained: row.retained === 1,
+      ...(row.duration_ms !== null && { durationMs: row.duration_ms }),
+      createdAt: row.created_at,
+      ...(row.finished_at !== null && { finishedAt: row.finished_at }),
+      errors: withoutRaw(errorsOf(row.id)),
+    };
+  }
+  const attemptsOf = (jobId: number) =>
+    all<AttemptRow>(`${SELECT_ATTEMPTS} WHERE a.job_id = ? ORDER BY a.id`, jobId).map(toAttemptSummary);
+  const attemptRow = (jobId: number, attemptId: number) =>
+    get<AttemptRow>(`${SELECT_ATTEMPTS} WHERE a.job_id = ? AND a.id = ?`, jobId, attemptId);
+
+  function getAttempt(jobId: number, attemptId: number): Attempt | null {
+    const row = attemptRow(jobId, attemptId);
+    if (!row) return null;
+    const extraction = extractionOf(row.id);
+    return { ...toAttemptSummary(row), jobId: row.job_id, errors: errorsOf(row.id), ...(extraction && { extraction }) };
   }
 
   function contextOf(row: JobRow): JobContext {
@@ -367,15 +530,17 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   // Champs communs au travail complet et à son résumé, sans les erreurs.
   function baseOf(row: JobRow) {
     const duplicate = get<{ id: number | null }>(
-      `SELECT MIN(e.job_id) AS id FROM pages p JOIN jobs j ON j.page_id = p.id
-       JOIN extractions e ON e.job_id = j.id WHERE p.sha256 = ? AND j.id < ?`, row.sha256, row.id)!.id;
+      `SELECT MIN(j.id) AS id FROM pages p JOIN jobs j ON j.page_id = p.id
+       WHERE p.sha256 = ? AND j.id < ? AND EXISTS (SELECT 1 FROM attempts a JOIN extractions e ON e.attempt_id = a.id WHERE a.job_id = j.id)`,
+      row.sha256, row.id)!.id;
     return {
       id: row.id,
       documentId: row.document_id,
       pageIndex: row.page_index,
       pageName: row.name,
       state: row.state,
-      attempts: row.attempts,
+      tries: row.tries,
+      retainedAttemptId: row.attempt_id,
       author: row.author,
       ...contextOf(row),
       ...(duplicate !== null && { duplicateOf: duplicate }),
@@ -384,19 +549,23 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   }
 
   function toSummary(row: JobRow): JobSummary {
-    const errors = all<{ code: string; message: string; at: string }>(
-      "SELECT code, message, at FROM job_errors WHERE job_id = ? ORDER BY id", row.id);
-    return { ...baseOf(row), errors: errors.map((error) => ({ ...error })), reviews: row.reviews };
+    // Essai en attente ou en cours autre que l'essai retenu : une relance qui n'a pas encore abouti.
+    const waiting = row.attempt_count > 1 ? get<{ id: number; state: JobState; provider: string; model: string | null }>(
+      `SELECT id, state, provider, model FROM attempts WHERE job_id = ? AND id <> ? AND state IN ('pending', 'running')
+       ORDER BY state = 'running' DESC, id LIMIT 1`, row.id, row.attempt_id) : undefined;
+    return {
+      ...baseOf(row), errors: withoutRaw(errorsOf(row.attempt_id)), reviews: row.reviews, attemptCount: row.attempt_count,
+      ...(waiting && { activeAttempt: { id: waiting.id, state: waiting.state, provider: waiting.provider, ...(waiting.model !== null && { model: waiting.model }) } }),
+    };
   }
 
   function toJob(row: JobRow): Job {
-    const extraction = extractionOf(row.id);
+    const extraction = extractionOf(row.attempt_id);
     return {
       ...baseOf(row),
-      errors: all<{ code: string; message: string; raw: string | null; at: string }>(
-        "SELECT code, message, raw, at FROM job_errors WHERE job_id = ? ORDER BY id", row.id,
-      ).map(({ code, message, raw, at }) => ({ code, message, ...(raw === null ? {} : { raw }), at })),
+      errors: errorsOf(row.attempt_id),
       ...(extraction && { extraction }),
+      attempts: attemptsOf(row.id),
       reviews: all<{ data: string; author: string; created_at: string }>(
         "SELECT data, author, created_at FROM reviews WHERE job_id = ? ORDER BY id", row.id,
       ).map((review) => ({ data: JSON.parse(review.data), author: review.author, createdAt: review.created_at })),
@@ -424,8 +593,11 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   // Un identifiant supprimé n'est jamais réattribué : un onglet resté ouvert sur un travail supprimé ne
   // doit pas écrire dans un autre. SQLite reprendrait sinon le plus grand identifiant libéré.
   const setting = (key: string) => get<{ value: string }>("SELECT value FROM settings WHERE key = ?", key)?.value;
+  // Travaux et essais partagent une même suite : le premier essai d'une page porte l'identifiant du travail.
   function nextId(table: "documents" | "jobs"): number {
-    const { id } = get<{ id: number }>(`SELECT COALESCE(MAX(id), 0) AS id FROM ${table}`)!;
+    const { id } = get<{ id: number }>(table === "documents"
+      ? "SELECT COALESCE(MAX(id), 0) AS id FROM documents"
+      : "SELECT MAX(COALESCE((SELECT MAX(id) FROM jobs), 0), COALESCE((SELECT MAX(id) FROM attempts), 0)) AS id")!;
     return Math.max(id, Number(setting(`last_id.${table}`) ?? 0)) + 1;
   }
   function keepIds(): void {
@@ -435,13 +607,24 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     }
   }
 
-  function insertPage(documentId: number, index: number, page: ReturnType<typeof savePages>[number]): number {
+  function insertAttempt(id: number, jobId: number, target: { provider: string; model?: string | null }, at: string): void {
+    run("INSERT INTO attempts (id, job_id, provider, model, state, created_at) VALUES (?, ?, ?, ?, 'pending', ?)",
+      id, jobId, target.provider, target.model ?? null, at);
+  }
+
+  type Target = { provider: string; model?: string | null };
+  function insertPage(documentId: number, index: number, page: ReturnType<typeof savePages>[number], target: Target): number {
     const pageId = insert(
       `INSERT INTO pages (document_id, page_index, name, sha256, mime, source_url, rotation, crop)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       documentId, index, page.name, page.sha256, page.mime, page.sourceUrl ?? null,
       page.preparation?.rotation ?? 0, cropColumn(page.preparation));
-    return insert("INSERT INTO jobs (id, page_id, state, created_at) VALUES (?, ?, 'pending', ?)", nextId("jobs"), pageId, now());
+    const id = nextId("jobs");
+    const at = now();
+    // Le travail désigne son premier essai avant qu'il existe : le rattachement est vérifié à la validation.
+    run("INSERT INTO jobs (id, page_id, retained_attempt_id, created_at) VALUES (?, ?, ?, ?)", id, pageId, id, at);
+    insertAttempt(id, id, target, at);
+    return id;
   }
 
   function submit(document: NewDocument) {
@@ -456,7 +639,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         nextId("documents"), document.profileId, document.profileVersion, document.provider, document.model ?? null,
         document.author, now(), document.name?.trim() || null, document.reference?.trim() || null);
-      const jobIds = pages.map((page, index) => insertPage(documentId, index, page));
+      const jobIds = pages.map((page, index) => insertPage(documentId, index, page, document));
       ensureImages(pages);
       return { documentId, jobIds };
     });
@@ -471,7 +654,9 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     const pages = savePages(added);
     let created = 0;
     const jobIds = transaction(() => {
-      if (!exists()) return null;
+      // Les pages ajoutées prennent la cible du document.
+      const target = get<{ provider: string; model: string | null }>("SELECT provider, model FROM documents WHERE id = ?", documentId);
+      if (!target) return null;
       let next = get<{ next: number }>(
         "SELECT COALESCE(MAX(page_index), -1) + 1 AS next FROM pages WHERE document_id = ?", documentId)!.next;
       const ids = pages.map((page) => {
@@ -481,7 +666,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
            WHERE p.document_id = ? AND p.sha256 = ? ORDER BY p.page_index LIMIT 1`, documentId, page.sha256);
         if (known) return known.id;
         created++;
-        return insertPage(documentId, next++, page);
+        return insertPage(documentId, next++, page, target);
       });
       ensureImages(pages);
       return ids;
@@ -494,8 +679,9 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     const clauses: string[] = [];
     const params: Param[] = [];
     if (filter.state) {
-      clauses.push("j.state = ?");
-      params.push(filter.state);
+      // L'état est celui de l'essai retenu ; une page dont un autre essai attend ou tourne se trouve aussi par là.
+      clauses.push("(a.state = ? OR (? IN ('pending', 'running') AND EXISTS (SELECT 1 FROM attempts x WHERE x.job_id = j.id AND x.state = ?)))");
+      params.push(filter.state, filter.state, filter.state);
     }
     if (filter.reviewed !== undefined) clauses.push(`${filter.reviewed ? "" : "NOT "}${HAS_REVIEW}`);
     if (filter.documentId !== undefined) {
@@ -517,10 +703,11 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     created_at: string; total: number; done: number; reviewed: number;
   }
   const countPages = (condition = "") =>
-    `(SELECT COUNT(*) FROM pages p JOIN jobs j ON j.page_id = p.id WHERE p.document_id = d.id ${condition})`;
+    `(SELECT COUNT(*) FROM pages p JOIN jobs j ON j.page_id = p.id JOIN attempts a ON a.id = j.retained_attempt_id
+      WHERE p.document_id = d.id ${condition})`;
   const SELECT_DOCUMENTS =
     `SELECT d.id, ${DOCUMENT_NAME} AS name, d.reference, d.profile_id, d.provider, d.model, d.created_at,
-            ${countPages()} AS total, ${countPages("AND j.state = 'done'")} AS done, ${countPages(`AND ${HAS_REVIEW}`)} AS reviewed
+            ${countPages()} AS total, ${countPages("AND a.state = 'done'")} AS done, ${countPages(`AND ${HAS_REVIEW}`)} AS reviewed
      FROM documents d`;
   const toDocument = (row: DocumentRow): DocumentSummary => ({
     id: row.id,
@@ -549,7 +736,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   interface Doomed { job_id: number; page_id: number; document_id: number; page_index: number; sha256: string; extractions: number; reviews: number }
   const SELECT_DOOMED = `
     SELECT j.id AS job_id, p.id AS page_id, p.document_id, p.page_index, p.sha256,
-           (SELECT COUNT(*) FROM extractions e WHERE e.job_id = j.id) AS extractions,
+           (SELECT COUNT(*) FROM extractions e JOIN attempts a ON a.id = e.attempt_id WHERE a.job_id = j.id) AS extractions,
            (SELECT COUNT(*) FROM reviews r WHERE r.job_id = j.id) AS reviews
     FROM jobs j JOIN pages p ON p.id = j.page_id`;
 
@@ -574,22 +761,38 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   }
 
   /**
-   * Seul chemin par lequel une proposition disparaît. À appeler dans une transaction : les travaux sont
-   * déclarés dans « deletions », effacés avec tout ce qui en dépend, puis la déclaration est retirée.
+   * Seul chemin par lequel une proposition disparaît. À appeler dans une transaction : les essais sont
+   * déclarés dans « deletions », effacés avec leur proposition et leurs erreurs, puis la déclaration est
+   * retirée. `between` s'exécute quand plus rien ne dépend des essais, juste avant leur effacement.
    * Un échec en route annule tout, déclaration comprise.
    */
-  function erase(doomed: Doomed[]): void {
+  function eraseAttempts(attemptIds: number[], between: () => void = () => {}): void {
     keepIds();
-    const declare = db.prepare("INSERT INTO deletions (job_id) VALUES (?)");
-    for (const { job_id } of doomed) declare.run(job_id);
-    const declared = "(SELECT job_id FROM deletions)";
-    run(`DELETE FROM reviews WHERE job_id IN ${declared}`);
-    run(`DELETE FROM extractions WHERE job_id IN ${declared}`);
-    run(`DELETE FROM job_errors WHERE job_id IN ${declared}`);
-    run(`DELETE FROM jobs WHERE id IN ${declared}`);
-    const removePage = db.prepare("DELETE FROM pages WHERE id = ?");
-    for (const { page_id } of doomed) removePage.run(page_id);
+    const declare = db.prepare("INSERT INTO deletions (attempt_id) VALUES (?)");
+    for (const id of attemptIds) declare.run(id);
+    const declared = "(SELECT attempt_id FROM deletions)";
+    run(`DELETE FROM extractions WHERE attempt_id IN ${declared}`);
+    run(`DELETE FROM job_errors WHERE attempt_id IN ${declared}`);
+    between();
+    run(`DELETE FROM attempts WHERE id IN ${declared}`);
     run("DELETE FROM deletions");
+  }
+
+  /** Pages entières : tous leurs essais, leurs relectures, puis le travail et la page. Rend les essais effacés. */
+  function erase(doomed: Doomed[]): number[] {
+    const attemptsOfJob = db.prepare("SELECT id FROM attempts WHERE job_id = ?");
+    const attemptIds = doomed.flatMap(({ job_id }) => (attemptsOfJob.all(job_id) as { id: number }[]).map((row) => row.id));
+    const removeReviews = db.prepare("DELETE FROM reviews WHERE job_id = ?");
+    eraseAttempts(attemptIds, () => {
+      for (const { job_id } of doomed) removeReviews.run(job_id);
+    });
+    const removeJob = db.prepare("DELETE FROM jobs WHERE id = ?");
+    const removePage = db.prepare("DELETE FROM pages WHERE id = ?");
+    for (const { job_id, page_id } of doomed) {
+      removeJob.run(job_id);
+      removePage.run(page_id);
+    }
+    return attemptIds;
   }
 
   const countOf = (doomed: Doomed[], documents: number): Deleted => ({
@@ -622,16 +825,17 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     }
   }
 
-  /** Après la transaction : l'appel en cours d'un travail supprimé est interrompu, puis les fichiers partent. */
-  function afterErase(doomed: Doomed[]): void {
-    // Le travail n'existe plus : le résultat tardif de l'appel, s'il arrive, ne trouve rien à compléter.
-    for (const { job_id } of doomed) active.get(job_id)?.controller.abort();
+  /** Après la transaction : l'appel en cours d'un essai supprimé est interrompu, puis les fichiers partent. */
+  function afterErase(doomed: Doomed[], attemptIds: number[]): void {
+    // L'essai n'existe plus : le résultat tardif de l'appel, s'il arrive, ne trouve rien à compléter.
+    for (const id of attemptIds) active.get(id)?.controller.abort();
     removeUnreferenced(doomed.map((page) => page.sha256));
   }
 
   function deleteDocuments(requested: number[], options: DeleteOptions = {}): DeleteManyResult {
     const ids = [...new Set(requested)];
     let doomed: Doomed[] = [];
+    let erased: number[] = [];
     const result = transaction((): DeleteManyResult => {
       const exists = db.prepare("SELECT 1 FROM documents WHERE id = ?");
       const missing = ids.filter((id) => exists.get(id) === undefined);
@@ -643,7 +847,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       if (options.unlessReviewed && reviewed.length > 0) {
         return { ok: false, reason: "has_reviews", reviews: reviewed.reduce((sum, document) => sum + document.reviews, 0), documents: reviewed };
       }
-      erase(found);
+      erased = erase(found);
       const removeDocument = db.prepare("DELETE FROM documents WHERE id = ?");
       for (const id of ids) removeDocument.run(id);
       doomed = found;
@@ -653,7 +857,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         documents: perDocument.map((document) => ({ id: document.id, deleted: countOf(document.pages, 1) })),
       };
     });
-    if (result.ok) afterErase(doomed);
+    if (result.ok) afterErase(doomed, erased);
     return result;
   }
 
@@ -664,13 +868,14 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
 
   function deletePage(jobId: number, options: DeleteOptions = {}): DeleteResult {
     let doomed: Doomed[] = [];
+    let erased: number[] = [];
     const result = transaction((): DeleteResult => {
       const page = get<Doomed>(`${SELECT_DOOMED} WHERE j.id = ?`, jobId);
       if (!page) return { ok: false, reason: "missing", missing: [jobId] };
       if (options.unlessReviewed && page.reviews > 0) {
         return { ok: false, reason: "has_reviews", reviews: page.reviews, documents: reviewsByDocument([page]) };
       }
-      erase([page]);
+      erased = erase([page]);
       // Les pages suivantes remontent d'un rang, en deux temps : l'unicité (document, rang) est vérifiée
       // ligne à ligne, et l'ordre de mise à jour n'est pas garanti.
       run("UPDATE pages SET page_index = -page_index WHERE document_id = ? AND page_index > ?", page.document_id, page.page_index);
@@ -680,8 +885,77 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       doomed = [page];
       return { ok: true, deleted: countOf(doomed, emptied ? 1 : 0) };
     });
-    if (result.ok) afterErase(doomed);
+    if (result.ok) afterErase(doomed, erased);
     return result;
+  }
+
+  // --- Essais ---
+
+  function createAttempts(requests: AttemptRequest[]) {
+    const result = transaction(() => {
+      const exists = db.prepare("SELECT 1 FROM jobs WHERE id = ?");
+      const missing = [...new Set(requests.map((request) => request.jobId))].filter((id) => exists.get(id) === undefined);
+      if (missing.length > 0) return { ok: false as const, missing };
+      const at = now();
+      return {
+        ok: true as const,
+        attempts: requests.map((request) => {
+          const attemptId = nextId("jobs");
+          insertAttempt(attemptId, request.jobId, request, at);
+          return { jobId: request.jobId, attemptId };
+        }),
+      };
+    });
+    if (result.ok && result.attempts.length > 0) notify();
+    return result;
+  }
+
+  function documentJobIds(documentId: number): number[] | null {
+    if (get("SELECT 1 FROM documents WHERE id = ?", documentId) === undefined) return null;
+    return all<{ id: number }>(
+      "SELECT j.id FROM pages p JOIN jobs j ON j.page_id = p.id WHERE p.document_id = ? ORDER BY p.page_index", documentId,
+    ).map((row) => row.id);
+  }
+
+  function retainAttempt(jobId: number, attemptId: number) {
+    return transaction(() => {
+      const row = attemptRow(jobId, attemptId);
+      if (!row) return { ok: false as const, reason: "missing" as const };
+      if (row.state !== "done") return { ok: false as const, reason: "not_done" as const };
+      run("UPDATE jobs SET retained_attempt_id = ? WHERE id = ?", attemptId, jobId);
+      return { ok: true as const };
+    });
+  }
+
+  function deleteAttempt(jobId: number, attemptId: number): DeleteAttemptResult {
+    const result = transaction((): DeleteAttemptResult => {
+      const row = attemptRow(jobId, attemptId);
+      if (!row) return { ok: false, reason: "missing" };
+      // Le plus récent essai terminé, sinon le plus récent tout court, prend la place de l'essai retenu.
+      const heir = get<{ id: number }>(
+        "SELECT id FROM attempts WHERE job_id = ? AND id <> ? ORDER BY state = 'done' DESC, id DESC LIMIT 1", jobId, attemptId);
+      if (!heir) return { ok: false, reason: "last" };
+      if (row.retained === 1) run("UPDATE jobs SET retained_attempt_id = ? WHERE id = ?", heir.id, jobId);
+      eraseAttempts([attemptId]);
+      return { ok: true, retainedAttemptId: row.retained === 1 ? heir.id : get<{ id: number }>("SELECT retained_attempt_id AS id FROM jobs WHERE id = ?", jobId)!.id };
+    });
+    if (result.ok) active.get(attemptId)?.controller.abort();
+    return result;
+  }
+
+  /** null : essai inconnu de ce travail ; false : son état ne le permet pas. */
+  function cancelAttempt(jobId: number, attemptId: number): boolean | null {
+    if (!attemptRow(jobId, attemptId)) return null;
+    if (!move(attemptId, "cancelled", "pending", "running")) return false;
+    active.get(attemptId)?.controller.abort();
+    return true;
+  }
+
+  function retryAttempt(jobId: number, attemptId: number): boolean | null {
+    if (!attemptRow(jobId, attemptId)) return null;
+    if (!move(attemptId, "pending", "error", "cancelled")) return false;
+    notify();
+    return true;
   }
 
   function lookupPages(hashes: string[]): KnownPage[] {
@@ -697,15 +971,15 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   }
 
   function nextToReview(jobId: number): number | null {
-    const toReview = `j.state = 'done' AND NOT ${HAS_REVIEW}`;
+    const toReview = `a.state = 'done' AND NOT ${HAS_REVIEW}`;
     const here = get<{ document_id: number; page_index: number }>(
       "SELECT p.document_id, p.page_index FROM jobs j JOIN pages p ON p.id = j.page_id WHERE j.id = ?", jobId);
     if (!here) return null;
     const next = get<{ id: number }>(
-      `SELECT j.id FROM jobs j JOIN pages p ON p.id = j.page_id
+      `SELECT j.id ${FROM_JOBS}
        WHERE p.document_id = ? AND p.page_index > ? AND ${toReview} ORDER BY p.page_index LIMIT 1`,
       here.document_id, here.page_index,
-    ) ?? get<{ id: number }>(`SELECT j.id FROM jobs j WHERE j.id <> ? AND ${toReview} ORDER BY j.id LIMIT 1`, jobId);
+    ) ?? get<{ id: number }>(`SELECT j.id ${FROM_JOBS} WHERE j.id <> ? AND ${toReview} ORDER BY j.id LIMIT 1`, jobId);
     return next?.id ?? null;
   }
 
@@ -746,9 +1020,8 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   const isPaused = () => get("SELECT 1 FROM settings WHERE key = 'paused' AND value = '1'") !== undefined;
 
   function queueStatus(): QueueStatus {
-    const running = get<{ id: number; provider: string; model: string | null; started_at: string | null }>(
-      `SELECT j.id, d.provider, d.model, j.started_at FROM jobs j JOIN pages p ON p.id = j.page_id
-       JOIN documents d ON d.id = p.document_id WHERE j.state = 'running' ORDER BY j.id LIMIT 1`);
+    const running = get<{ id: number; job_id: number; provider: string; model: string | null; started_at: string | null }>(
+      "SELECT id, job_id, provider, model, started_at FROM attempts WHERE state = 'running' ORDER BY id LIMIT 1");
     const model = running && (active.get(running.id)?.model ?? running.model ?? undefined);
     const durations = new Map<string, number[]>();
     for (const row of all<{ model: string; duration_ms: number }>(
@@ -758,9 +1031,9 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     return {
       paused: isPaused(),
       current: running
-        ? { jobId: running.id, provider: running.provider, ...(model !== undefined && { model }), startedAt: running.started_at ?? now() }
+        ? { jobId: running.job_id, attemptId: running.id, provider: running.provider, ...(model !== undefined && { model }), startedAt: running.started_at ?? now() }
         : null,
-      pending: get<{ pending: number }>("SELECT COUNT(*) AS pending FROM jobs WHERE state = 'pending'")!.pending,
+      pending: get<{ pending: number }>("SELECT COUNT(*) AS pending FROM attempts WHERE state = 'pending'")!.pending,
       medianDurationMs: Object.fromEntries([...durations].map(([name, sorted]) => [name, median(sorted)])),
     };
   }
@@ -815,68 +1088,75 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     delete: (id) => run("DELETE FROM presets WHERE id = ?", id).changes > 0,
   };
 
-  const hasPending = () => get("SELECT 1 FROM jobs WHERE state = 'pending' LIMIT 1") !== undefined;
+  const hasPending = () => get("SELECT 1 FROM attempts WHERE state = 'pending' LIMIT 1") !== undefined;
 
   const queue: Queue = {
-    recover: () => void run("UPDATE jobs SET state = 'pending' WHERE state = 'running'"),
+    recover: () => void run("UPDATE attempts SET state = 'pending' WHERE state = 'running'"),
     hasPending,
     claim() {
       // Lecture seule quand la file est vide : pas de verrou d'écriture à chaque interrogation.
       if (!hasPending() || isPaused()) return null;
-      const claimed = get<{ id: number }>(
-        `UPDATE jobs SET state = 'running', attempts = attempts + 1, started_at = ?
-         WHERE id = (SELECT id FROM jobs WHERE state = 'pending' ORDER BY id LIMIT 1) RETURNING id`, now());
+      const claimed = get<{ id: number; job_id: number; provider: string; model: string | null }>(
+        `UPDATE attempts SET state = 'running', tries = tries + 1, started_at = ?
+         WHERE id = (SELECT id FROM attempts WHERE state = 'pending' ORDER BY id LIMIT 1)
+         RETURNING id, job_id, provider, model`, now());
       if (!claimed) return null;
       const row = get<{
-        document_id: number; page_index: number; sha256: string; mime: string; rotation: number; crop: string | null;
-        profile_id: string; provider: string; model: string | null;
+        document_id: number; page_index: number; sha256: string; mime: string; rotation: number; crop: string | null; profile_id: string;
       }>(
-        `SELECT p.document_id, p.page_index, p.sha256, p.mime, p.rotation, p.crop, d.profile_id, d.provider, d.model
+        `SELECT p.document_id, p.page_index, p.sha256, p.mime, p.rotation, p.crop, d.profile_id
          FROM jobs j JOIN pages p ON p.id = j.page_id JOIN documents d ON d.id = p.document_id
-         WHERE j.id = ?`, claimed.id)!;
-      // Page précédente : sa proposition et, quand elle a été relue, sa dernière relecture.
-      const previous = get<{ data: string; raw: string; review: string | null }>(
-        `SELECT e.data, e.raw, (SELECT r.data FROM reviews r WHERE r.job_id = e.job_id ORDER BY r.id DESC LIMIT 1) AS review
-         FROM pages p JOIN jobs j ON j.page_id = p.id JOIN extractions e ON e.job_id = j.id
+         WHERE j.id = ?`, claimed.job_id)!;
+      // Page précédente : sa dernière relecture si elle a été relue, et la proposition de son essai retenu.
+      const previous = get<{ data: string | null; raw: string | null; review: string | null }>(
+        `SELECT e.data, e.raw, (SELECT r.data FROM reviews r WHERE r.job_id = j.id ORDER BY r.id DESC LIMIT 1) AS review
+         FROM pages p JOIN jobs j ON j.page_id = p.id LEFT JOIN extractions e ON e.attempt_id = j.retained_attempt_id
          WHERE p.document_id = ? AND p.page_index = ?`, row.document_id, row.page_index - 1);
-      const { prompt, trace } = pageContext(deps.profiles.get(row.profile_id), previous && {
-        data: JSON.parse(previous.data), raw: previous.raw,
-        ...(previous.review !== null && { review: { data: JSON.parse(previous.review) } }),
+      const known = previous && (previous.data !== null || previous.review !== null) ? previous : undefined;
+      const { prompt, trace } = pageContext(deps.profiles.get(row.profile_id), known && {
+        data: known.data === null ? null : JSON.parse(known.data), raw: known.raw ?? "",
+        ...(known.review !== null && { review: { data: JSON.parse(known.review) } }),
       });
       return {
-        jobId: claimed.id, sha256: row.sha256, mime: row.mime, profileId: row.profile_id,
-        provider: row.provider, model: row.model ?? undefined,
+        jobId: claimed.job_id, attemptId: claimed.id, sha256: row.sha256, mime: row.mime, profileId: row.profile_id,
+        provider: claimed.provider, model: claimed.model ?? undefined,
         context: prompt, contextTrace: trace,
         preparation: toPreparation(row),
       };
     },
     readImage: (sha256) => readImage(imageDir, sha256),
     preparedImage: (sha256, preparation) => prepared(sha256, preparation, () => readImage(imageDir, sha256)),
-    track: (jobId, controller, model) => void active.set(jobId, { controller, model }),
+    track: (attemptId, controller, model) => void active.set(attemptId, { controller, model }),
     isPaused,
-    release: (jobId) => void active.delete(jobId),
-    complete(jobId, extraction) {
+    release: (attemptId) => void active.delete(attemptId),
+    complete(attemptId, extraction) {
       transaction(() => {
-        if (!move(jobId, "done", "running")) return;
+        if (!move(attemptId, "done", "running")) return;
         run(
           `INSERT INTO extractions
-             (job_id, data, raw, provider, model, profile_id, profile_version, duration_ms, created_at, rotation, crop,
+             (attempt_id, data, raw, provider, model, profile_id, profile_version, duration_ms, created_at, rotation, crop,
               context)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          jobId, JSON.stringify(extraction.data), extraction.raw, extraction.provider, extraction.model,
+          attemptId, JSON.stringify(extraction.data), extraction.raw, extraction.provider, extraction.model,
           extraction.profileId, extraction.profileVersion, extraction.durationMs, now(),
           extraction.preparation?.rotation ?? 0, cropColumn(extraction.preparation),
           extraction.context ? JSON.stringify({ data: extraction.context.data, tail: extraction.context.tail }) : null);
+        // Une page relue garde l'essai terminé à partir duquel elle l'a été : l'utilisateur choisit.
+        run(
+          `UPDATE jobs SET retained_attempt_id = ?1
+           WHERE id = (SELECT job_id FROM attempts WHERE id = ?1)
+             AND NOT (EXISTS (SELECT 1 FROM reviews r WHERE r.job_id = jobs.id)
+                      AND (SELECT state FROM attempts WHERE id = jobs.retained_attempt_id) = 'done')`, attemptId);
       });
     },
-    fail(jobId, error) {
+    fail(attemptId, error) {
       transaction(() => {
-        if (!move(jobId, "error", "running")) return;
-        run("INSERT INTO job_errors (job_id, code, message, raw, at) VALUES (?, ?, ?, ?, ?)",
-          jobId, error.code, error.message, error.raw ?? null, now());
+        if (!move(attemptId, "error", "running")) return;
+        run("INSERT INTO job_errors (attempt_id, code, message, raw, at) VALUES (?, ?, ?, ?, ?)",
+          attemptId, error.code, error.message, error.raw ?? null, now());
       });
     },
-    requeue: (jobId) => void move(jobId, "pending", "running"),
+    requeue: (attemptId) => void move(attemptId, "pending", "running"),
     onQueued(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -898,8 +1178,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     countJobs(filter = {}) {
       const { where, params } = whereJobs(filter);
       return get<{ total: number }>(
-        `SELECT COUNT(*) AS total FROM jobs j JOIN pages p ON p.id = j.page_id
-         JOIN documents d ON d.id = p.document_id ${where}`, ...params)!.total;
+        `SELECT COUNT(*) AS total ${FROM_JOBS} ${where}`, ...params)!.total;
     },
     readPageImage,
     setPreparation,
@@ -916,23 +1195,35 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     setPaused,
     documentProgress(documentId) {
       const { done, total } = get<{ done: number; total: number }>(
-        `SELECT COUNT(*) FILTER (WHERE j.state = 'done') AS done, COUNT(*) AS total
-         FROM pages p JOIN jobs j ON j.page_id = p.id WHERE p.document_id = ?`, documentId)!;
+        `SELECT COUNT(*) FILTER (WHERE a.state = 'done') AS done, COUNT(*) AS total ${FROM_JOBS} WHERE p.document_id = ?`, documentId)!;
       return { done, total };
     },
+    createAttempts,
+    documentJobIds,
+    getAttempt,
+    retainAttempt,
+    deleteAttempt,
+    cancelAttempt,
+    retryAttempt,
     cancel(id) {
-      if (!move(id, "cancelled", "pending", "running")) return false;
-      active.get(id)?.controller.abort();
-      return true;
+      // Tous les essais en attente ou en cours de la page.
+      const cancelled = all<{ id: number }>(
+        "UPDATE attempts SET state = 'cancelled' WHERE job_id = ? AND state IN ('pending', 'running') RETURNING id", id);
+      for (const attempt of cancelled) active.get(attempt.id)?.controller.abort();
+      return cancelled.length > 0;
     },
     retry(id) {
-      if (!move(id, "pending", "error", "cancelled")) return false;
+      // L'essai retenu.
+      const retained = get<{ id: number }>("SELECT retained_attempt_id AS id FROM jobs WHERE id = ?", id);
+      if (!retained || !move(retained.id, "pending", "error", "cancelled")) return false;
       notify();
       return true;
     },
     addReview(jobId, data, author) {
       if (!author.trim()) return { ok: false, errors: ["auteur requis"] };
-      const extraction = extractionOf(jobId);
+      // La relecture part de l'essai retenu et se rattache à la page.
+      const retained = get<{ id: number }>("SELECT retained_attempt_id AS id FROM jobs WHERE id = ?", jobId);
+      const extraction = retained && extractionOf(retained.id);
       if (!extraction) return { ok: false, errors: [`aucune extraction à relire pour le travail ${jobId}`] };
       const profile = deps.profiles.get(extraction.profileId);
       if (!profile) return { ok: false, errors: [`profil inconnu : ${extraction.profileId}`] };

@@ -219,7 +219,7 @@ describe("travaux", () => {
     const { createdAt, ...summary } = list.body.jobs[0];
     assert.ok(!Number.isNaN(Date.parse(createdAt)));
     assert.deepEqual(summary, {
-      id: jobIds[0], documentId: 1, pageIndex: 0, pageName: "page-1.png", state: "done", attempts: 1, author: "local",
+      id: jobIds[0], documentId: 1, pageIndex: 0, pageName: "page-1.png", state: "done", tries: 1, retainedAttemptId: jobIds[0], attemptCount: 1, author: "local",
       profileId: "fiche", profileVersion: "2", provider: "ollama", model: "demande", usedModel: "demande",
       durationMs: 9, reviews: 1, documentName: "Dossier", errors: [], preparation: { rotation: 0, crop: null },
     });
@@ -342,7 +342,7 @@ describe("file", () => {
       let body: any;
       for (let i = 0; i < 400 && !(body = (await call(`${url}/queue`)).body).current; i++) await new Promise((resolve) => setTimeout(resolve, 5));
       const { startedAt, ...current } = body.current;
-      assert.deepEqual(current, { jobId: jobIds[0], provider: "ollama", model: "demande" });
+      assert.deepEqual(current, { jobId: jobIds[0], attemptId: jobIds[0], provider: "ollama", model: "demande" });
       assert.ok(!Number.isNaN(Date.parse(startedAt)));
       assert.equal(body.pending, 1);
     } finally {

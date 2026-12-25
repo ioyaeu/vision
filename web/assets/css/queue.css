@@ -43,15 +43,35 @@
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-4);
+  min-height: var(--target);
+}
+
+/* Barre d'actions de la sélection : n'apparaît qu'avec une sélection, sans aplat de couleur. */
+.queue__actions {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+}
+
+.queue__actions[hidden] {
+  display: none;
 }
 
 .queue__selected {
   flex: 1;
-  color: var(--text-secondary);
+  color: var(--text);
   font-size: var(--text-small);
+  font-weight: 500;
 }
 
-.group__select {
+.group__select,
+.jobs__select {
   width: 20px;
   height: 20px;
   margin: 0;
@@ -60,9 +80,46 @@
   accent-color: var(--accent);
 }
 
-.group__header .group__delete {
+.jobs__select {
+  width: 16px;
+  height: 16px;
+}
+
+.group__header .group__rerun,
+.group__header .btn--trash {
   align-self: center;
-  border-color: currentColor;
+}
+
+.jobs__name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.jobs__attempts {
+  display: block;
+  font-size: var(--text-small);
+}
+
+.jobs__states {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.queue__sentinel {
+  height: 1px;
+}
+
+.queue__loading {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+
+.queue__loading:empty {
+  display: none;
 }
 
 .queue__count {
@@ -79,7 +136,9 @@
 
 .queue__more {
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .group {

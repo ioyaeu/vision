@@ -3,7 +3,7 @@ import { request } from "node:http";
 import type { IncomingHttpHeaders } from "node:http";
 import { connect } from "node:net";
 import type {
-  DeleteManyResult, DeleteResult, DocumentDetail, DocumentSummary, Job, JobFilter, JobState, JobSummary, KnownPage, NewDocument, NewPage, PagePreparation, Profile, Provider,
+  Attempt, AttemptRequest, DeleteAttemptResult, DeleteManyResult, DeleteResult, DocumentDetail, DocumentSummary, Job, JobFilter, JobState, JobSummary, KnownPage, NewDocument, NewPage, PagePreparation, Profile, Provider,
   QueueStatus, Store, Validation,
 } from "../src/types.ts";
 
@@ -46,7 +46,8 @@ export class FakeStore implements Store {
     const id = this.#nextJob++;
     this.jobs.set(id, {
       id, documentId, pageIndex, pageName: page.name, state: "pending",
-      attempts: 0, errors: [], author: document.author, reviews: [],
+      tries: 0, retainedAttemptId: id, errors: [], author: document.author, reviews: [],
+      attempts: [{ id, provider: document.provider, state: "pending", tries: 0, retained: true, createdAt: "2026-01-01T00:00:00.000Z", errors: [] }],
       profileId: document.profileId, profileVersion: document.profileVersion, provider: document.provider,
       ...(document.model !== undefined && { model: document.model }),
       documentName: document.name ?? document.pages[0].name,
@@ -81,8 +82,8 @@ export class FakeStore implements Store {
     const { limit, offset = 0 } = page;
     return this.#filtered(filter)
       .slice(offset, limit === undefined ? undefined : offset + limit)
-      .map(({ extraction, reviews, errors, ...job }) => ({
-        ...job, errors: errors.map(({ code, message, at }) => ({ code, message, at })), reviews: reviews.length,
+      .map(({ extraction, reviews, errors, attempts, ...job }) => ({
+        ...job, attemptCount: attempts.length, errors: errors.map(({ code, message, at }) => ({ code, message, at })), reviews: reviews.length,
         ...(extraction && { usedModel: extraction.model, durationMs: extraction.durationMs }),
       }));
   }
@@ -139,6 +140,28 @@ export class FakeStore implements Store {
     }
     job.reviews.push({ data, author, createdAt: "2026-01-01T00:00:00.000Z" });
     return { ok: true, data };
+  }
+  /** Doublure simple : les essais sont éprouvés sur une vraie base (voir api-attempts.test.ts). */
+  createAttempts(requests: AttemptRequest[]): { ok: false; missing: number[] } {
+    return { ok: false, missing: requests.map((request) => request.jobId) };
+  }
+  documentJobIds(): number[] | null {
+    return null;
+  }
+  getAttempt(): Attempt | null {
+    return null;
+  }
+  retainAttempt(): { ok: false; reason: "missing" } {
+    return { ok: false, reason: "missing" };
+  }
+  deleteAttempt(): DeleteAttemptResult {
+    return { ok: false, reason: "missing" };
+  }
+  cancelAttempt(): boolean | null {
+    return null;
+  }
+  retryAttempt(): boolean | null {
+    return null;
   }
   /** Doublure simple : la suppression est essayée sur une vraie base (voir api-deletion.test.ts). */
   getDocument(): DocumentDetail | null {

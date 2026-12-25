@@ -5,14 +5,16 @@ import { h } from "./dom.js";
 import { canConfirm } from "./lib/deletion.js";
 
 const MAX_NAMES = 5;
+const COUNT_KEYS = ["documents", "pages", "extractions", "reviews"];
 let serial = 0;
 
 /**
- * `kind` : « documents » ou « page » ; `names` : ce qui est visé, pour le relire avant de confirmer ;
- * `counts` : `{ documents, pages, extractions, reviews }`, annoncés tels quels.
+ * `kind` : « documents », « page » ou « attempt » (un essai) ; `names` : ce qui est visé, pour le relire
+ * avant de confirmer ; `counts` : `{ documents, pages, extractions, reviews }`, annoncés tels quels
+ * (`keys` : ceux à annoncer, tous par défaut).
  * Rend `{ confirmed, deleteReviews }` ; fermer la boîte de n'importe quelle autre façon annule.
  */
-export function confirmDeletion({ t, kind, names, counts }) {
+export function confirmDeletion({ t, kind, names, counts, keys = COUNT_KEYS }) {
   const id = `confirm-delete-${++serial}`;
   const hasReviews = counts.reviews > 0;
   let settle = () => {};
@@ -20,12 +22,12 @@ export function confirmDeletion({ t, kind, names, counts }) {
   const finish = (confirmed) => settle(confirmed);
 
   const title = h("h2", { class: "confirm__title", id: `${id}-title`,
-    text: kind === "page" ? t("delete.title.page") : t("delete.title.documents", { count: counts.documents }) });
+    text: kind === "page" ? t("delete.title.page") : kind === "attempt" ? t("delete.title.attempt") : t("delete.title.documents", { count: counts.documents }) });
   const shown = names.slice(0, MAX_NAMES);
   const targets = h("ul", { class: "confirm__names" }, shown.map((name) => h("li", { text: name, dir: "auto" })),
     names.length > shown.length ? h("li", { class: "confirm__rest", text: t("delete.names.more", { count: names.length - shown.length }) }) : null);
   const summary = h("ul", { class: "confirm__counts" },
-    ["documents", "pages", "extractions", "reviews"].map((key) =>
+    keys.map((key) =>
       h("li", { text: t(`delete.count.${key}`, { count: counts[key] }), dataset: { count: key } })));
   const description = h("div", { id: `${id}-text`, class: "confirm__text" },
     h("p", { text: t("delete.intro") }), summary);

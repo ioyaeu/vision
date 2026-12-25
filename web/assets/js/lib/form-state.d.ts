@@ -14,6 +14,7 @@ export class FormState {
   removeRecord(id: number): void;
   restoreRecord(id: number): FormRecord;
   modifiedCount(): number;
+  markSaved(): void;
   isDirty(): boolean;
   toData(): any;
 }

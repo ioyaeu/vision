@@ -486,3 +486,68 @@
 .confirm .btn--destructive:hover:not(:disabled) {
   background: #A61F16;
 }
+
+/* Icône tracée dans la couleur du texte : un seul dessin pour les deux thèmes. */
+.icon {
+  display: inline-block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  background-color: currentColor;
+  -webkit-mask: center / contain no-repeat;
+  mask: center / contain no-repeat;
+}
+
+.icon--trash {
+  -webkit-mask-image: url("../img/trash.png");
+  mask-image: url("../img/trash.png");
+}
+
+/* Corbeille discrète : neutre au repos, la couleur destructive n'apparaît qu'au survol et au focus clavier.
+   Le rouge plein reste réservé au bouton final de la boîte de confirmation. */
+.btn--trash,
+.card .btn--trash {
+  gap: var(--space-1);
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.btn--icon-only {
+  min-width: var(--target-dense);
+  padding: 0;
+}
+
+.btn--trash:hover:not(:disabled),
+.card .btn--trash:hover:not(:disabled),
+.btn--trash:focus-visible {
+  background: var(--hover);
+  color: var(--danger-text);
+}
+
+.btn:not(.btn--primary) .kbd {
+  background: var(--hover);
+}
+
+/* Étiquette sobre : « Retenu », « Affiché ». */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px var(--space-2);
+  border: 1px solid var(--divider);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.tag--retained {
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+}
+
+/* Boîte de relance : le sélecteur de modèle demande plus de place qu'une confirmation. */
+.rerun {
+  width: min(640px, calc(100vw - 2 * var(--space-4)));
+}

@@ -105,7 +105,12 @@ export class FormState {
     return count;
   }
 
-  /** Vrai si quelque chose a changé depuis l'ouverture de l'écran. */
+  /** Les valeurs en cours viennent d'être enregistrées : elles deviennent le point de départ. */
+  markSaved() {
+    this.#initial = JSON.stringify(this.toData());
+  }
+
+  /** Vrai si quelque chose a changé depuis l'ouverture de l'écran ou le dernier enregistrement. */
   isDirty() {
     return JSON.stringify(this.toData()) !== this.#initial;
   }

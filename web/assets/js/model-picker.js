@@ -214,6 +214,9 @@ export function createModelPicker(ctx, options = {}) {
 
   function readFields() {
     if (!selection) return;
+    // Liste en cours de chargement : les champs sont vides en attendant, la sélection garde ses modèles.
+    const entry = lists.get(listId());
+    if (!entry || entry.status === "loading") return;
     if (isDouble()) {
       selection.reader = readerControl.value;
       selection.interpreter = interpreterControl.value;
