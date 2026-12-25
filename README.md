@@ -11,9 +11,9 @@ L'objectif est un **site privé auto-hébergé** (NAS, Docker), accessible à di
 comptes et interface de relecture. Le noyau actuel s'utilise seul sur un poste.
 
 1. **Noyau, API locale, évaluation** (itération en cours).
-2. Authentification et interface web de relecture, image Docker pour NAS derrière son proxy HTTPS.
+2. Interface web (relecture, fournisseurs et clés, éditeur de profils, comparaison et mesures), puis authentification et image Docker pour NAS derrière son proxy HTTPS.
 3. Profil et connecteur WordPress.
-4. Branchement de l'extension Chrome, positions Apple Vision, Geneanet.
+4. Branchement de l'extension Chrome, positions Apple Vision, Geneanet, PDF en entrée.
 
 Le détail est dans `openspec/changes/add-extraction-core/`.
 
