@@ -3,10 +3,11 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isIdentity, parsePreparation, prepare } from "../images/index.ts";
-import { validateData } from "../profiles/index.ts";
+import { pageContext, validateData } from "../profiles/index.ts";
 import type {
-  DocumentSummary, Extraction, Job, JobContext, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
-  NewPage, NewPreset, PagePreparation, Preset, PresetResult, PresetStore, Profile, QueueStatus, SecretStore, Store,
+  DocumentSummary, Extraction, ExtractionContext, Job, JobContext, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
+  NewPage, NewPreset, PagePreparation, Preset, PresetResult, PresetStore, Profile, PromptContext, QueueStatus,
+  SecretStore, Store,
 } from "../types.ts";
 import { createDataDir } from "./data-dir.ts";
 import { diffData, type FieldDiff } from "./diff.ts";
@@ -104,7 +105,8 @@ const PREPARATION_COLUMNS: [table: string, column: string, type: string][] = [
   ["pages", "rotation", "INTEGER NOT NULL DEFAULT 0"], ["pages", "crop", "TEXT"],
   ["extractions", "rotation", "INTEGER NOT NULL DEFAULT 0"], ["extractions", "crop", "TEXT"],
 ];
-const SCHEMA_VERSION = 3;
+// Version 4 : provenance du contexte de la page précédente joint à chaque extraction (JSON, sans donnée).
+const SCHEMA_VERSION = 4;
 
 // Un document sans nom porte celui de sa première page.
 const DOCUMENT_NAME =
@@ -134,6 +136,19 @@ function toPreparation(row: { rotation: number; crop: string | null }): PagePrep
   } catch {
     return { rotation: 0, crop: null };
   }
+}
+/** Provenance lue de la base ; une valeur abîmée à la main vaut « rien n'a été joint ». */
+function toContextTrace(text: string): ExtractionContext {
+  const one = <T extends string>(value: unknown, allowed: readonly T[]): T | null =>
+    allowed.includes(value as T) ? (value as T) : null;
+  let parsed: { data?: unknown; tail?: unknown } = {};
+  try {
+    parsed = Object(JSON.parse(text));
+  } catch { /* valeur illisible */ }
+  return {
+    data: one(parsed.data, ["review", "extraction"] as const),
+    tail: one(parsed.tail, ["review", "extraction", "transcription"] as const),
+  };
 }
 const cropColumn = (preparation: PagePreparation | undefined) =>
   preparation?.crop ? JSON.stringify(preparation.crop) : null;
@@ -169,7 +184,9 @@ export interface Task {
   profileId: string;
   provider: string;
   model?: string;
-  previous?: unknown; // données extraites de la page précédente du document
+  /** Contexte de la page précédente du document, prêt pour la consigne, et sa provenance. */
+  context: PromptContext;
+  contextTrace: ExtractionContext;
   /** Préparation de la page au moment où le travail est pris. */
   preparation: PagePreparation;
 }
@@ -266,13 +283,23 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       db.exec("PRAGMA user_version = 2");
     });
   }
+  const addColumns = (columns: [table: string, column: string, type: string][]) => {
+    for (const [table, column, type] of columns) {
+      const known = all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
+      if (!known) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
+  };
+  if (version() < 3) {
+    transaction(() => {
+      if (version() >= 3) return;
+      addColumns(PREPARATION_COLUMNS);
+      db.exec("PRAGMA user_version = 3");
+    });
+  }
   if (version() < SCHEMA_VERSION) {
     transaction(() => {
       if (version() >= SCHEMA_VERSION) return;
-      for (const [table, column, type] of PREPARATION_COLUMNS) {
-        const known = all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
-        if (!known) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-      }
+      addColumns([["extractions", "context", "TEXT"]]);
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
   }
@@ -289,6 +316,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       data: JSON.parse(row.data!), raw: row.raw!, provider: row.provider!, model: row.model!,
       profileId: row.profile_id!, profileVersion: row.profile_version!,
       durationMs: row.duration_ms, createdAt: row.created_at!, preparation: toPreparation(row),
+      ...(row.context != null && { context: toContextTrace(row.context) }),
     };
   }
 
@@ -608,13 +636,19 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         `SELECT p.document_id, p.page_index, p.sha256, p.mime, p.rotation, p.crop, d.profile_id, d.provider, d.model
          FROM jobs j JOIN pages p ON p.id = j.page_id JOIN documents d ON d.id = p.document_id
          WHERE j.id = ?`, claimed.id)!;
-      const previous = get<{ data: string }>(
-        `SELECT e.data FROM pages p JOIN jobs j ON j.page_id = p.id JOIN extractions e ON e.job_id = j.id
+      // Page précédente : sa proposition et, quand elle a été relue, sa dernière relecture.
+      const previous = get<{ data: string; raw: string; review: string | null }>(
+        `SELECT e.data, e.raw, (SELECT r.data FROM reviews r WHERE r.job_id = e.job_id ORDER BY r.id DESC LIMIT 1) AS review
+         FROM pages p JOIN jobs j ON j.page_id = p.id JOIN extractions e ON e.job_id = j.id
          WHERE p.document_id = ? AND p.page_index = ?`, row.document_id, row.page_index - 1);
+      const { prompt, trace } = pageContext(deps.profiles.get(row.profile_id), previous && {
+        data: JSON.parse(previous.data), raw: previous.raw,
+        ...(previous.review !== null && { review: { data: JSON.parse(previous.review) } }),
+      });
       return {
         jobId: claimed.id, sha256: row.sha256, mime: row.mime, profileId: row.profile_id,
         provider: row.provider, model: row.model ?? undefined,
-        previous: previous && JSON.parse(previous.data),
+        context: prompt, contextTrace: trace,
         preparation: toPreparation(row),
       };
     },
@@ -628,11 +662,13 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         if (!move(jobId, "done", "running")) return;
         run(
           `INSERT INTO extractions
-             (job_id, data, raw, provider, model, profile_id, profile_version, duration_ms, created_at, rotation, crop)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (job_id, data, raw, provider, model, profile_id, profile_version, duration_ms, created_at, rotation, crop,
+              context)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           jobId, JSON.stringify(extraction.data), extraction.raw, extraction.provider, extraction.model,
           extraction.profileId, extraction.profileVersion, extraction.durationMs, now(),
-          extraction.preparation?.rotation ?? 0, cropColumn(extraction.preparation));
+          extraction.preparation?.rotation ?? 0, cropColumn(extraction.preparation),
+          extraction.context ? JSON.stringify({ data: extraction.context.data, tail: extraction.context.tail }) : null);
       });
     },
     fail(jobId, error) {

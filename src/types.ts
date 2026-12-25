@@ -10,13 +10,20 @@ export interface Profile {
   version: string;
   schema: JsonSchema;
   prompt: string;
-  settings: { provider?: string; model?: string; timeoutMs?: number };
+  settings: {
+    provider?: string; model?: string; timeoutMs?: number;
+    /** Contexte de la page précédente joint à la consigne ; `previous: false` le désactive en entier. */
+    context?: { previous?: boolean; tailChars?: number };
+    /** Champ de texte du schéma dont la fin est rappelée à la page suivante. */
+    textField?: string;
+  };
   /** Libellés des champs par langue (profiles/<id>/labels.json, facultatif). */
   labels?: ProfileLabels;
 }
 export type ProfileLabels = Record<string, Record<string, { label?: string; help?: string }>>;
 export type Validation = { ok: true; data: unknown } | { ok: false; errors: string[] };
-export interface PromptContext { existing?: unknown; previous?: unknown }
+/** `previous_tail` : fin du texte de la page précédente. */
+export interface PromptContext { existing?: unknown; previous?: unknown; previous_tail?: string }
 // Exports attendus :
 //   loadProfiles(dir: string): Map<string, Profile>        // lève une erreur nommant le profil si invalide
 //   renderPrompt(profile: Profile, ctx?: PromptContext): string
@@ -75,11 +82,18 @@ export interface NewDocument {
   name?: string;      // à défaut : le nom de la première page
   reference?: string; // cote libre
 }
+/** D'où venait le contexte de la page précédente joint à la consigne ; null : rien n'a été joint. */
+export interface ExtractionContext {
+  data: "review" | "extraction" | null;
+  tail: "review" | "extraction" | "transcription" | null;
+}
 export interface Extraction {
   data: unknown; raw: string; provider: string; model: string;
   profileId: string; profileVersion: string; durationMs: number; createdAt: string;
   /** Préparation avec laquelle la page a été lue ; absente : image d'origine. */
   preparation?: PagePreparation;
+  /** Provenance du contexte ; absente pour une extraction antérieure à cette trace. */
+  context?: ExtractionContext;
 }
 export interface Review { data: unknown; author: string; createdAt: string }
 export interface JobError { code: string; message: string; raw?: string; at: string }

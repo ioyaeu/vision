@@ -4,10 +4,15 @@ import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { ErrorObject, ValidateFunction } from "ajv/dist/2020.js";
 import type { JsonSchema, Profile, PromptContext, Validation } from "../types.ts";
+import { MAX_TAIL_CHARS, isEmpty, textFieldError } from "./context.ts";
+
+export { DEFAULT_TAIL_CHARS, MAX_TAIL_CHARS, pageContext, textTail } from "./context.ts";
+export type { PageContext, PreviousPage } from "./context.ts";
 
 // {{#nom}} ... {{/nom}} : bloc supprimé quand la variable est vide. {{nom}} : valeur en JSON.
-const SECTION = /\{\{#(existing|previous)\}\}\n?([\s\S]*?)\{\{\/\1\}\}\n?/g;
-const VARIABLE = /\{\{(existing|previous)\}\}/g;
+// Les blocs ne s'imbriquent pas. Les valeurs insérées ne sont jamais relues comme gabarit.
+const SECTION = /\{\{#(existing|previous|previous_tail)\}\}\n?([\s\S]*?)\{\{\/\1\}\}\n?/g;
+const VARIABLE = /\{\{(existing|previous|previous_tail)\}\}/g;
 const TAG = /\{\{\s*[#/]?\s*\w+\s*\}\}/;
 
 const MANIFEST_SCHEMA: JsonSchema = {
@@ -20,6 +25,17 @@ const MANIFEST_SCHEMA: JsonSchema = {
         provider: { type: "string" },
         model: { type: "string" },
         timeoutMs: { type: "integer", minimum: 1 },
+        // Contexte de la page précédente : données et fin du texte (0 caractère : pas de fin de texte).
+        context: {
+          type: "object",
+          properties: {
+            previous: { type: "boolean" },
+            tailChars: { type: "integer", minimum: 0, maximum: MAX_TAIL_CHARS },
+          },
+          additionalProperties: false,
+        },
+        // Champ de texte du schéma dont la fin est rappelée à la page suivante.
+        textField: { type: "string", minLength: 1 },
       },
       additionalProperties: false,
     },
@@ -94,6 +110,9 @@ function loadProfile(dir: string, id: string): Profile {
     const manifest = JSON.parse(read("profile.json"));
     const errors = check(MANIFEST_SCHEMA, manifest);
     if (errors.length > 0) throw new Error(errors.join(" ; "));
+    const { textField } = manifest.settings ?? {};
+    const fieldError = textField === undefined ? undefined : textFieldError(schema, textField);
+    if (fieldError) throw new Error(fieldError);
 
     // Libellés facultatifs des champs, par langue, pour l'interface de relecture.
     let labels = {};
@@ -115,11 +134,6 @@ export function loadProfiles(dir: string): Map<string, Profile> {
     .map((entry) => entry.name)
     .sort();
   return new Map(ids.map((id) => [id, loadProfile(dir, id)]));
-}
-
-function isEmpty(value: unknown): boolean {
-  if (value === undefined || value === null || value === "") return true;
-  return typeof value === "object" && Object.keys(value).length === 0;
 }
 
 export function renderPrompt(profile: Profile, ctx: PromptContext = {}): string {

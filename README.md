@@ -212,7 +212,7 @@ elle a changé depuis, un bandeau le dit.
 | Méthode et chemin | Effet |
 | --- | --- |
 | `GET /`, `GET /assets/...` | interface web |
-| `GET /profiles` | profils (identifiant, version, réglages, schéma, libellés des champs par langue) |
+| `GET /profiles` | profils (identifiant, version, réglages dont `context` et `textField`, schéma, libellés des champs par langue) |
 | `GET /providers` | fournisseurs ; `doublePassOf` nomme le fournisseur dont celui-ci est la double passe |
 | `GET /providers/:id/models[?refresh=1]` | modèles disponibles, gardés en mémoire : `{"models": [...], "fetchedAt": ...}` ; pour `ollama-ocr` : `{"readers": [...], "interpreters": [...], "fetchedAt": ...}` |
 | `GET /settings/providers` | par fournisseur : `id`, `local`, `defaultModel` et `key` (`source` : `"env"`, `"stored"` ou `null` ; `lastFour`, `updatedAt` ; `unreadable` si la clé enregistrée ne se déchiffre plus) |
@@ -226,7 +226,7 @@ elle a changé depuis, un bandeau le dit.
 | `POST /documents/:id/pages` | ajoute des pages à la suite : `{"pages": [...]}` ; une image déjà dans le document rend son travail existant (et garde sa préparation) |
 | `POST /pages/lookup` | `{"sha256": [...]}` (1000 au plus) : pages déjà connues par l'empreinte de leur image, sans donnée extraite |
 | `GET /jobs` | résumé des travaux et `total` ; filtres `state`, `reviewed=true\|false`, `document=<id>`, `q=<texte>` ; `limit` (1 à 1000) et `offset` facultatifs |
-| `GET /jobs/:id` | état, avancement, extraction, relectures, différence ; `preparation` de la page et, dans `extraction`, celle avec laquelle elle a été lue |
+| `GET /jobs/:id` | état, avancement, extraction, relectures, différence ; `preparation` de la page et, dans `extraction`, celle avec laquelle elle a été lue et `context`, la provenance du contexte de la page précédente (`{"data": "review" \| "extraction" \| null, "tail": "review" \| "extraction" \| "transcription" \| null}`, sans aucune donnée) |
 | `GET /jobs/:id/extraction` | proposition du modèle |
 | `GET /jobs/:id/image[?prepared=1]` | image de la page, octets d'origine ; avec `prepared=1`, l'image tournée et recadrée telle qu'elle part au modèle |
 | `PUT /jobs/:id/preparation` | remplace la préparation : `{"rotation"?: 0\|90\|180\|270, "crop"?: {"x", "y", "width", "height"} \| null}` ; rend le travail, ne relance rien |
@@ -343,7 +343,69 @@ Un profil est un dossier `profiles/<id>/` : `schema.json` (JSON Schema), `prompt
 (consigne) et `profile.json` (version, réglages). Un fichier facultatif `labels.json` donne les
 libellés des champs par langue : `{"fr": {"<champ>": {"label": "...", "help": "..."}}, "en": {...}}`.
 En ajouter un ne demande aucun code.
-Un schéma invalide empêche le démarrage.
+Un schéma, une consigne ou un réglage invalide empêche le démarrage, avec une erreur qui nomme le profil.
+
+### Variables de consigne
+
+`prompt.md` peut employer trois variables. `{{nom}}` insère la valeur en JSON (un texte arrive donc
+entre guillemets, sauts de ligne échappés) ; `{{#nom}} … {{/nom}}` délimite une section retirée
+quand la variable est vide. Les sections ne s'imbriquent pas. Une valeur insérée n'est jamais relue
+comme gabarit : des accolades venues d'un document ne déclenchent rien.
+
+| Variable | Contenu |
+| --- | --- |
+| `existing` | éléments déjà indexés pour la page ; reconnue par le gabarit, mais le service ne la renseigne pas aujourd'hui (section toujours retirée) |
+| `previous` | données de la page précédente du document : sa dernière relecture quand elle existe, sinon la proposition du modèle |
+| `previous_tail` | fin du texte de la page précédente (300 caractères par défaut), espaces de fin retirés, sans couper un caractère |
+
+Le texte de `previous_tail` vient du champ désigné par `textField` (dans une liste, celui du dernier
+élément où il n'est pas vide), lu dans la relecture quand elle existe, sinon dans la proposition ; à
+défaut, de la transcription gardée par la double passe. Rien de disponible : la section disparaît.
+`previous_tail` ne dépend pas de `previous` : elle reste disponible quand les données précédentes
+sont vides. Une page précédente sans extraction (en erreur, annulée, pas encore traitée) ne donne
+ni l'une ni l'autre, comme la première page. En double passe, ce contexte part à l'interprète ; le
+lecteur ne reçoit que l'image. L'évaluation (`vision eval`) traite des pages isolées, sans contexte.
+
+Chaque extraction garde la provenance de son contexte (`extraction.context` dans `GET /jobs/:id`),
+jamais son contenu ; seul ce que la consigne emploie y figure.
+
+### Réglages (`profile.json`)
+
+```json
+{
+  "version": "1.0.0",
+  "settings": {
+    "provider": "ollama",
+    "timeoutMs": 900000,
+    "textField": "text",
+    "context": { "previous": true, "tailChars": 300 }
+  }
+}
+```
+
+| Réglage | Effet |
+| --- | --- |
+| `provider`, `model`, `timeoutMs` | fournisseur, modèle et délai par défaut du profil |
+| `textField` | nom d'un champ de type texte du schéma, source de `previous_tail` ; un champ inconnu ou non textuel empêche le démarrage |
+| `context.previous` | `true` par défaut ; `false` ne joint ni `previous` ni `previous_tail` |
+| `context.tailChars` | longueur de `previous_tail`, entier de 0 à 2000, 300 par défaut ; 0 la désactive |
+
+### Exemple : texte suivi sur plusieurs pages
+
+Pour un texte qui court d'une page à l'autre, la consigne peut rappeler la fin de la page précédente :
+
+```
+{{#previous_tail}}
+END OF THE PREVIOUS PAGE (context only):
+{{previous_tail}}
+This is how the text of the previous page ends. Use it ONLY to understand how the current page
+begins: a sentence or a word may have been cut at the page break and continue at the top of this
+page. Do NOT copy this reminder into your answer: transcribe only what is visible on the current
+image, starting at its first word, even if that word completes one from the reminder.
+{{/previous_tail}}
+```
+
+Le profil `ofpra-person` n'emploie pas `previous_tail` : ses pages sont des formulaires.
 
 ## Tester
 

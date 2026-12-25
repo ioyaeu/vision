@@ -105,7 +105,7 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
     const result = await provider.extract({
       image,
       mime: task.mime,
-      prompt: renderPrompt(profile, { previous: task.previous }),
+      prompt: renderPrompt(profile, task.context),
       schema: profile.schema,
       model: requestedModel(task, profile, provider),
       baseUrl: provider.local ? deps.ollamaUrl : undefined,
@@ -122,7 +122,7 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
     const extraction = {
       data: validation.data, raw: result.raw, provider: provider.id, model: result.model,
       profileId: profile.id, profileVersion: profile.version, durationMs: result.durationMs,
-      preparation: task.preparation,
+      preparation: task.preparation, context: task.contextTrace,
     };
     return { write: () => queue.complete(task.jobId, extraction) };
   }

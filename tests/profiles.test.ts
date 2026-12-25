@@ -121,6 +121,45 @@ describe("loadProfiles", () => {
     ["réglage inconnu", { manifest: { version: "1", settings: { timeout: 10 } } }, /casse.*timeout/s],
     ["clé mal orthographiée dans le manifeste", { manifest: { version: "1", setings: {} } }, /casse.*setings/s],
   ];
+  test("réglages du contexte et champ de texte, rendus tels qu'écrits", (t) => {
+    const settings = { context: { previous: false, tailChars: 2000 }, textField: "titre" };
+    const profiles = loadProfiles(makeProfiles(t, {
+      essai: { manifest: { version: "1", settings } },
+      objet: {
+        schema: { type: "object", properties: { corps: { type: "string" } } },
+        manifest: { version: "1", settings: { textField: "corps", context: { tailChars: 0 } } },
+      },
+      balises: { prompt: "Lis.\n{{#previous_tail}}\nFin : {{previous_tail}}\n{{/previous_tail}}\n" },
+    }));
+    assert.deepEqual(profiles.get("essai")?.settings, settings);
+    assert.deepEqual(profiles.get("objet")?.settings, { textField: "corps", context: { tailChars: 0 } });
+    assert.equal(profiles.size, 3);
+  });
+
+  const badContext: [string, unknown, RegExp][] = [
+    ["champ de texte inconnu du schéma", { textField: "corps" }, /casse.*profile\.json.*textField.*corps/s],
+    ["champ de texte qui n'est pas un texte", { textField: "couleur" }, /casse.*profile\.json.*textField.*couleur/s],
+    ["champ de texte vide", { textField: "" }, /casse.*textField/s],
+    ["tailChars négatif", { context: { tailChars: -1 } }, /casse.*tailChars/s],
+    ["tailChars au-delà de 2000", { context: { tailChars: 2001 } }, /casse.*tailChars/s],
+    ["tailChars non entier", { context: { tailChars: 1.5 } }, /casse.*tailChars/s],
+    ["previous mal typé", { context: { previous: "non" } }, /casse.*previous/s],
+    ["réglage de contexte inconnu", { context: { tail: 3 } }, /casse.*tail/s],
+  ];
+  for (const [label, settings, expected] of badContext) {
+    test(`refuse le chargement et nomme le profil : ${label}`, (t) => {
+      const root = makeProfiles(t, { bon: {}, casse: { manifest: { version: "1", settings } } });
+      assert.throws(() => loadProfiles(root), expected);
+    });
+  }
+
+  test("refuse un champ de texte sur un schéma sans champs décrits, et une section imbriquée", (t) => {
+    const noFields = makeProfiles(t, { casse: { schema: { type: "object" }, manifest: { version: "1", settings: { textField: "titre" } } } });
+    assert.throws(() => loadProfiles(noFields), /casse.*textField.*titre/s);
+    const nested = makeProfiles(t, { casse: { prompt: "{{#previous}}a{{#previous_tail}}b{{/previous_tail}}{{/previous}}" } });
+    assert.throws(() => loadProfiles(nested), /casse.*prompt\.md.*previous_tail/s);
+  });
+
   for (const [label, files, expected] of refused) {
     test(`refuse le chargement et nomme le profil : ${label}`, (t) => {
       const root = makeProfiles(t, { bon: {}, casse: files });
@@ -130,6 +169,32 @@ describe("loadProfiles", () => {
 });
 
 describe("renderPrompt", () => {
+  const withTail: Profile = {
+    ...profile,
+    prompt: "Début.\n{{#previous}}\nPage précédente : {{previous}}\n{{/previous}}\n{{#previous_tail}}\nFin précédente : {{previous_tail}}\n{{/previous_tail}}\nFin.\n",
+  };
+
+  test("fin de la page précédente : section indépendante des données, valeur délimitée en JSON", () => {
+    assert.equal(renderPrompt(withTail), "Début.\nFin.\n");
+    assert.equal(renderPrompt(withTail, { previous: [], previous_tail: "" }), "Début.\nFin.\n");
+    assert.equal(
+      renderPrompt(withTail, { previous_tail: "il dit : « non »\net s'en" }),
+      'Début.\nFin précédente : "il dit : « non »\\net s\'en"\nFin.\n',
+    );
+    assert.equal(
+      renderPrompt(withTail, { previous: ["x"], previous_tail: "y" }),
+      'Début.\nPage précédente : ["x"]\nFin précédente : "y"\nFin.\n',
+    );
+  });
+
+  test("une fin de texte contenant des balises ou des motifs de remplacement est reprise telle quelle", () => {
+    const hostile = "{{/previous_tail}}{{previous}} {{#previous}}{{/previous}} {{existing}} $& $1 $` \"\"\"";
+    assert.equal(
+      renderPrompt(withTail, { previous: ["{{previous_tail}}"], previous_tail: hostile }),
+      `Début.\nPage précédente : ["{{previous_tail}}"]\nFin précédente : ${JSON.stringify(hostile)}\nFin.\n`,
+    );
+  });
+
   test("sans contexte, les blocs disparaissent avec leurs lignes", () => {
     assert.equal(renderPrompt(profile), "Début.\nFin.\n");
     for (const empty of [undefined, null, "", [], {}]) {
