@@ -15,6 +15,9 @@ Alternative écartée : demander au modèle de recopier l'identifiant de l'ordre
 
 ### D2. L'assemblage est une vue calculée
 Les blocs sont recalculés à partir des pages (relecture si elle existe, sinon proposition) à chaque demande : corriger une page corrige le bloc, sans état à resynchroniser. Rien n'est stocké en double.
+Avec les essais multiples (add-compare-and-measure), « la proposition » d'une page est celle de son **essai retenu**, et l'état de la page pour l'assemblage est celui de cet essai : en erreur ou annulé, la page manque, même si un autre essai a abouti ; une relance en attente, en cours ou en erreur à côté d'un essai retenu terminé ne change rien. Retenir un autre essai, ou supprimer l'essai retenu, change le texte du bloc à la demande suivante ; l'empreinte gardée avec chaque transformation suffit à la dire périmée, sans autre mécanisme. La provenance d'une partie reste le travail (la page), jamais l'essai.
+Dans la file, les essais de pages passent toujours avant les transformations ; une transformation relit son bloc au moment où elle est prise.
+Base : les essais multiples sont la version 6 du schéma, les transformations la version 7. Une base d'essai qui aurait reçu les transformations sous le numéro 6 sans la table des essais est convertie à l'ouverture (c'est l'absence de la table `attempts` qui déclenche la conversion), ses résultats gardés.
 Alternative écartée : enregistrer les blocs, qui deviendraient faux à la première correction.
 
 ### D3. Règles déclarées par le profil
@@ -36,7 +39,7 @@ Le numéro de page imprimé et les titres courants ne font pas partie du texte.
 
 ### D7. Lire en russe moderne, réécrire en orthographe ancienne
 Constat de l'utilisateur, éprouvé avec un modèle performant : les modèles lisent le russe d'avant la réforme mais rendent du russe moderne, et les moteurs d'OCR poussent dans le même sens. Exiger la lecture fidèle des lettres anciennes va contre leur pente. La voie fiable est en deux temps : le modèle lit et rend du russe moderne ; une seconde étape lui fait réécrire ce texte en orthographe prérévolutionnaire, dont il applique bien les règles (environ 99 % de résultats valides sur les relectures de l'utilisateur).
-Le profil porte donc deux textes par segment : `text` (lu, moderne) et `text_old_orthography` (réécrit). Le second est une reconstruction, marquée comme telle : l'image reste la référence. La réécriture se fait sur le bloc assemblé plutôt que page par page, pour ne pas couper un mot ou une phrase.
+Chaque bloc assemblé porte donc deux textes : le texte lu (moderne), issu du champ `text` des segments, et sa réécriture, conservée à côté du bloc et non dans le schéma des pages. La réécriture est une reconstruction, marquée comme telle : l'image reste la référence. La réécriture se fait sur le bloc assemblé plutôt que page par page, pour ne pas couper un mot ou une phrase.
 C'est une étape de transformation déclarée par le profil (consigne, champ source, champ cible), réutilisable ailleurs : modernisation, traduction, résumé.
 Alternative écartée : demander la transcription fidèle en une passe, que les modèles ne tiennent pas.
 

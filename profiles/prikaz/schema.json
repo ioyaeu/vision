@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "number": { "type": ["string", "null"] },
+      "title": { "type": ["string", "null"] },
+      "date": { "type": ["string", "null"] },
+      "place": { "type": ["string", "null"] },
+      "text": { "type": "string" },
+      "continues_previous": { "type": "boolean" },
+      "signature": { "type": ["string", "null"] }
+    },
+    "required": ["number", "title", "date", "place", "text", "continues_previous", "signature"],
+    "additionalProperties": false
+  }
+}

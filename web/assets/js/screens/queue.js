@@ -2,6 +2,7 @@
 import { confirmDeletion } from "../confirm-delete.js";
 import { badge, clear, h, trashButton } from "../dom.js";
 import { attemptTarget } from "../lib/attempts.js";
+import { declaresAssembly } from "../lib/blocks.js";
 import { documentCounts, pruneSelection, selectionState, sumCounts, toggleAll } from "../lib/deletion.js";
 import { formatDuration, formatNumber } from "../lib/format.js";
 import { displayState, estimateRemainingMs, groupByDocument, queriesFor, shouldRefresh } from "../lib/jobs.js";
@@ -42,13 +43,22 @@ export function mount(root, ctx, route) {
   let generation = 0;
   let loadingOlder = null;
   let olderFailed = false;
+  /** Groupes affichés : identifiant de document → { element, snapshot }. */
+  const rendered = new Map();
+  // Profils du service : un document dont le profil déclare un assemblage reçoit un lien vers ses blocs.
+  let profiles = [];
+  ctx.profiles().then((found) => {
+    if (destroyed) return;
+    profiles = found;
+    // Les groupes déjà affichés sont redessinés, avec leur lien.
+    for (const known of rendered.values()) known.snapshot = "";
+    if (jobs.length > 0) render();
+  }).catch(() => {});
   /** Documents et pages cochés (identifiants), et ce qui est affiché, dans l'ordre de la liste. */
   let selected = new Set();
   let selectedPages = new Set();
   let shownDocuments = [];
   let busy = false;
-  /** Groupes affichés : identifiant de document → { element, snapshot }. */
-  const rendered = new Map();
 
   ctx.setTitle(t("queue.title"));
 
@@ -514,8 +524,11 @@ export function mount(root, ctx, route) {
       pauseButton.hidden = true;
       return;
     }
+    // Un essai de page ou, quand aucun n'attend, la transformation d'un bloc.
+    const transform = queue.transforms?.current ?? null;
+    const running = queue.current ?? transform;
     progressBadge.append(queue.paused ? badge("warning", t("queue.paused"))
-      : queue.current ? badge("accent", t("state.running")) : badge("neutral", t("queue.idle")));
+      : running ? badge("accent", t("state.running")) : badge("neutral", t("queue.idle")));
     pauseButton.hidden = false;
     pauseButton.textContent = t(queue.paused ? "queue.resume" : "queue.pause");
 
@@ -527,17 +540,26 @@ export function mount(root, ctx, route) {
           h("a", { class: "link", href: `#/travaux/${queue.current.jobId}`, text: t("queue.current", { id: queue.current.jobId }) }),
           ` · ${queue.current.model ?? queue.current.provider} · `,
           h("span", { class: "tabular", text: formatDuration(Math.max(0, elapsed), locale) }));
+      } else if (transform) {
+        const elapsed = Date.now() - Date.parse(transform.startedAt);
+        progressText.append(
+          h("a", { class: "link", href: `#/documents/${transform.documentId}/blocs`, text: t("queue.currentTransform", { id: transform.documentId }) }),
+          ` · ${transform.model ?? transform.provider} · `,
+          h("span", { class: "tabular", text: formatDuration(Math.max(0, elapsed), locale) }));
       } else {
-        progressText.textContent = t(queue.paused && queue.pending > 0 ? "queue.pausedWaiting" : "queue.nothingRunning");
+        const waiting = queue.pending + (queue.transforms?.pending ?? 0);
+        progressText.textContent = t(queue.paused && waiting > 0 ? "queue.pausedWaiting" : "queue.nothingRunning");
       }
       const parts = [t("queue.pending", { count: queue.pending })];
       const remaining = queue.paused ? null : estimateRemainingMs(queue, Date.now());
       if (remaining !== null) parts.push(t("queue.estimate", { duration: formatDuration(Math.max(remaining, 1000), locale) }));
-      if (queue.paused && queue.current) parts.push(t("queue.pausedAfterCurrent"));
+      if (queue.paused && running) parts.push(t("queue.pausedAfterCurrent"));
+      const transforms = (queue.transforms?.pending ?? 0) + (queue.transforms?.current ? 1 : 0);
+      if (transforms > 0) parts.push(t("queue.transforms", { count: transforms }));
       progressDetail.textContent = parts.join(" · ");
     };
     update();
-    if (queue.current && document.visibilityState === "visible") ticker = setInterval(update, 1000);
+    if (running && document.visibilityState === "visible") ticker = setInterval(update, 1000);
   }
 
   function renderGroup(group) {
@@ -558,6 +580,12 @@ export function mount(root, ctx, route) {
       h("h2", { class: "group__title", text: title, dir: "auto" }),
       group.reference !== "" ? h("span", { class: "group__reference", text: group.reference, dir: "auto" }) : null,
       h("span", { class: "group__count", text: t("queue.group.count", { done, count: group.jobs.length }) }),
+      declaresAssembly(profiles, group.jobs[0]?.profileId)
+        ? h("a", {
+          class: "link group__blocks", href: `#/documents/${group.documentId}/blocs`, text: t("queue.blocks"),
+          "aria-label": t("queue.blocks.label", { document: title }), dataset: { key: `blocks-${group.documentId}` },
+        })
+        : null,
       h("button", {
         type: "button", class: "btn btn--small group__rerun", text: t("queue.rerun"),
         title: t("queue.rerun.hint"), "aria-label": t("queue.rerun.label", { name: title }), dataset: { key: `rerun-${id}` },

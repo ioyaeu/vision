@@ -174,4 +174,29 @@ describe("fiches", () => {
     state.set(record!.id, "nom", "Corrigé");
     assert.equal(state.isDirty(), false);
   });
+
+  test("case à cocher : la marque de modification et l'enregistrement sur place la suivent", () => {
+    const form = buildForm({
+      type: "array",
+      items: { type: "object", required: ["texte", "suite"], properties: { texte: { type: "string" }, suite: { type: "boolean" } } },
+    }, {}, "fr");
+    assert.equal(form.fields.find((field) => field.name === "suite")!.kind, "checkbox");
+    const state = new FormState(form, [{ texte: "Suite du texte", suite: false }]);
+    const [record] = state.records;
+    assert.equal(state.isDirty(), false);
+    state.set(record!.id, "suite", true);
+    assert.equal(state.isModified(record!.id, "suite"), true);
+    assert.equal(state.modifiedCount(), 1);
+    assert.equal(state.isDirty(), true);
+    state.markSaved();
+    assert.equal(state.isDirty(), false);
+    assert.equal(state.isModified(record!.id, "suite"), true, "l'écart à la proposition reste marqué");
+    assert.deepEqual(state.toData(), [{ texte: "Suite du texte", suite: true }]);
+    state.set(record!.id, "suite", false);
+    assert.equal(state.isModified(record!.id, "suite"), false);
+    assert.equal(state.isDirty(), true, "décochée depuis l'enregistrement");
+    assert.equal(state.reset(record!.id, "suite"), false);
+    // Une fiche ajoutée part décochée, et non vide.
+    assert.equal(state.addRecord().values.suite, false);
+  });
 });

@@ -18,10 +18,10 @@ export function hasActive(jobs) {
   return jobs.some((job) => ACTIVE.includes(job.state) || ACTIVE.includes(job.activeAttempt?.state));
 }
 
-/** La liste ne se rafraîchit que s'il reste du travail et si l'onglet est visible. */
+/** La liste ne se rafraîchit que s'il reste du travail (essais ou transformations de blocs) et si l'onglet est visible. */
 export function shouldRefresh({ jobs, queue, visible }) {
   if (!visible) return false;
-  return hasActive(jobs) || Boolean(queue && (queue.pending > 0 || queue.current));
+  return hasActive(jobs) || Boolean(queue && (queue.pending > 0 || queue.current || queue.transforms));
 }
 
 const FILTERS = {

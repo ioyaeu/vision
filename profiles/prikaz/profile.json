@@ -1,0 +1,23 @@
+{
+  "version": "1.0.0",
+  "settings": {
+    "timeoutMs": 900000,
+    "textField": "text",
+    "context": { "previous": true, "tailChars": 300 }
+  },
+  "assembly": {
+    "textField": "text",
+    "continuesField": "continues_previous",
+    "keyFields": ["number", "date"]
+  },
+  "transforms": [
+    {
+      "id": "old-orthography",
+      "label": {
+        "fr": "Orthographe d'avant la réforme",
+        "en": "Pre-reform orthography"
+      },
+      "prompt": "old-orthography.md"
+    }
+  ]
+}

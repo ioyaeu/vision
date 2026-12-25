@@ -288,7 +288,8 @@ describe("serve", () => {
     const lock = new URL("../src/api/lock.ts", import.meta.url).href;
     const holder = spawn(process.execPath, ["--input-type=module", "-e", `
       import { acquireServeLock } from ${JSON.stringify(lock)};
-      acquireServeLock(${JSON.stringify(dataDir)});
+      // La référence est gardée : sans elle, le ramasse-miettes peut fermer la connexion, donc lâcher le verrou.
+      globalThis.held = acquireServeLock(${JSON.stringify(dataDir)});
       console.log("pris");
       setInterval(() => {}, 1000);
     `], { stdio: ["ignore", "pipe", "ignore"] });

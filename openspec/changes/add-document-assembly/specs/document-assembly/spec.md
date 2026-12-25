@@ -23,11 +23,15 @@ L'identifiant d'un bloc MUST être calculé par le service à partir de l'ordre 
 - **THEN** les blocs et leurs identifiants sont les mêmes
 
 ### Requirement: Relecture prise en compte
-L'assemblage SHALL utiliser la relecture d'une page quand elle existe, et refléter toute correction sans autre action.
+L'assemblage SHALL utiliser la dernière relecture d'une page quand elle existe, sinon la proposition de son essai retenu, et refléter toute correction ou tout changement d'essai retenu sans autre action.
 
 #### Scenario: Correction d'une page
 - **WHEN** le texte d'un segment est corrigé à la relecture
 - **THEN** le bloc assemblé contient le texte corrigé
+
+#### Scenario: Autre essai retenu
+- **WHEN** une page non relue porte plusieurs essais et qu'un autre essai terminé est retenu
+- **THEN** le bloc assemblé contient le texte de la proposition de cet essai, et la provenance désigne toujours la page
 
 ### Requirement: Jointure entre pages
 Le système SHALL joindre les segments en recollant un mot coupé par un trait d'union en fin de page, et conserver la provenance de chaque partie.
@@ -46,6 +50,14 @@ Le système SHALL marquer un bloc comme incertain quand la continuité entre deu
 #### Scenario: Page manquante
 - **WHEN** une page du document est en erreur ou absente au milieu d'un bloc
 - **THEN** le bloc est marqué incertain, avec la page en cause
+
+#### Scenario: Essai retenu sans proposition
+- **WHEN** l'essai retenu d'une page est en erreur ou annulé
+- **THEN** la page compte comme manquante pour l'assemblage
+
+#### Scenario: Relance à côté d'un essai retenu terminé
+- **WHEN** une page dont l'essai retenu est terminé est relancée et que le nouvel essai attend, tourne ou échoue
+- **THEN** la page n'est pas manquante et le bloc garde le texte de l'essai retenu
 
 #### Scenario: Indication contradictoire
 - **WHEN** une page se dit « suite » alors que la précédente s'achevait sur une fin nette, ou l'inverse
@@ -68,3 +80,15 @@ Un profil SHALL pouvoir déclarer une transformation du texte assemblé par un m
 #### Scenario: Bloc corrigé
 - **WHEN** le texte lu d'un bloc change après une relecture
 - **THEN** sa transformation est signalée comme périmée jusqu'à ce qu'elle soit refaite
+
+#### Scenario: Essai retenu changé ou supprimé
+- **WHEN** l'essai retenu d'une page non relue change, ou est supprimé au profit d'un autre essai
+- **THEN** les transformations des blocs dont le texte a changé sont signalées comme périmées
+
+#### Scenario: Essais de pages d'abord
+- **WHEN** une transformation attend et qu'un essai de page attend aussi, même demandé après elle
+- **THEN** l'essai est traité d'abord, et la transformation ne démarre que lorsqu'aucun essai n'attend
+
+#### Scenario: Page supprimée
+- **WHEN** une page du document est supprimée
+- **THEN** les transformations en attente ou en cours du document sont annulées, et les résultats gardés restent, périmés si le texte a changé

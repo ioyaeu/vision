@@ -3,8 +3,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import type { ErrorObject, ValidateFunction } from "ajv/dist/2020.js";
-import type { JsonSchema, Profile, PromptContext, Validation } from "../types.ts";
-import { MAX_TAIL_CHARS, isEmpty, textFieldError } from "./context.ts";
+import type { AssemblyRules, JsonSchema, Profile, ProfileTransform, PromptContext, Validation } from "../types.ts";
+import { MAX_TAIL_CHARS, fieldError, isEmpty, textFieldError } from "./context.ts";
 
 export { DEFAULT_TAIL_CHARS, MAX_TAIL_CHARS, pageContext, textTail } from "./context.ts";
 export type { PageContext, PreviousPage } from "./context.ts";
@@ -14,6 +14,9 @@ export type { PageContext, PreviousPage } from "./context.ts";
 const SECTION = /\{\{#(existing|previous|previous_tail)\}\}\n?([\s\S]*?)\{\{\/\1\}\}\n?/g;
 const VARIABLE = /\{\{(existing|previous|previous_tail)\}\}/g;
 const TAG = /\{\{\s*[#/]?\s*\w+\s*\}\}/;
+// Consigne d'une transformation : seule variable, le texte du bloc, inséré tel quel.
+const TRANSFORM_TEXT = "{{text}}";
+const MAX_JOINER_CHARS = 8;
 
 const MANIFEST_SCHEMA: JsonSchema = {
   type: "object",
@@ -40,6 +43,39 @@ const MANIFEST_SCHEMA: JsonSchema = {
         freeOutput: { type: "array", items: { type: "string", minLength: 1 }, uniqueItems: true },
       },
       additionalProperties: false,
+    },
+    // Assemblage des segments de pages successives en blocs (src/assembly).
+    assembly: {
+      type: "object",
+      properties: {
+        textField: { type: "string", minLength: 1 },
+        continuesField: { type: "string", minLength: 1 },
+        keyFields: { type: "array", items: { type: "string", minLength: 1 }, uniqueItems: true },
+        joiner: { type: "string", maxLength: MAX_JOINER_CHARS },
+      },
+      required: ["textField", "continuesField", "keyFields"],
+      additionalProperties: false,
+    },
+    // Transformations du texte d'un bloc ; `prompt` nomme un fichier .md du dossier du profil.
+    transforms: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,63}$" },
+          label: {
+            type: "object",
+            properties: { fr: { type: "string", minLength: 1 } },
+            additionalProperties: { type: "string", minLength: 1 },
+            required: ["fr"],
+          },
+          prompt: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\\.md$" },
+          provider: { type: "string", minLength: 1 },
+          model: { type: "string", minLength: 1 },
+        },
+        required: ["id", "label", "prompt"],
+        additionalProperties: false,
+      },
     },
   },
   required: ["version"],
@@ -113,8 +149,27 @@ function loadProfile(dir: string, id: string): Profile {
     const errors = check(MANIFEST_SCHEMA, manifest);
     if (errors.length > 0) throw new Error(errors.join(" ; "));
     const { textField } = manifest.settings ?? {};
-    const fieldError = textField === undefined ? undefined : textFieldError(schema, textField);
-    if (fieldError) throw new Error(fieldError);
+    const textError = textField === undefined ? undefined : textFieldError(schema, textField);
+    if (textError) throw new Error(textError);
+
+    const assembly: AssemblyRules | undefined = manifest.assembly;
+    if (assembly) {
+      const assemblyErrors = [
+        fieldError(schema, assembly.textField, "/assembly/textField", "string"),
+        fieldError(schema, assembly.continuesField, "/assembly/continuesField", "boolean"),
+        ...assembly.keyFields.map((field) => fieldError(schema, field, "/assembly/keyFields")),
+      ].filter((error) => error !== undefined);
+      if (assemblyErrors.length > 0) throw new Error(assemblyErrors.join(" ; "));
+    }
+    const declared: ProfileTransform[] = manifest.transforms ?? [];
+    if (declared.length > 0 && !assembly) throw new Error("/transforms : une transformation porte sur un bloc et demande « assembly »");
+    const double = declared.find((transform, index) => declared.findIndex((other) => other.id === transform.id) !== index);
+    if (double) throw new Error(`/transforms : identifiant en double « ${double.id} »`);
+    const transforms = declared.map((transform) => {
+      const text = read(transform.prompt);
+      if (!text.trim()) throw new Error("consigne vide");
+      return { ...transform, prompt: text };
+    });
 
     // Libellés facultatifs des champs, par langue, pour l'interface de relecture.
     let labels = {};
@@ -124,7 +179,10 @@ function loadProfile(dir: string, id: string): Profile {
       if (labelErrors.length > 0) throw new Error(labelErrors.join(" ; "));
     }
 
-    return { id, version: manifest.version, schema, prompt, settings: manifest.settings ?? {}, labels };
+    return {
+      id, version: manifest.version, schema, prompt, settings: manifest.settings ?? {}, labels,
+      ...(assembly && { assembly }), ...(transforms.length > 0 && { transforms }),
+    };
   } catch (error) {
     throw new Error(`Profil « ${id} » : ${file} : ${(error as Error).message}`, { cause: error });
   }
@@ -142,6 +200,12 @@ export function renderPrompt(profile: Profile, ctx: PromptContext = {}): string 
   return profile.prompt
     .replace(SECTION, (_, name: keyof PromptContext, body: string) => (isEmpty(ctx[name]) ? "" : body))
     .replace(VARIABLE, (_, name: keyof PromptContext) => (isEmpty(ctx[name]) ? "" : JSON.stringify(ctx[name])));
+}
+
+/** Consigne d'une transformation pour le texte d'un bloc. Le texte inséré n'est jamais relu comme gabarit. */
+export function renderTransformPrompt(transform: Pick<ProfileTransform, "prompt">, text: string): string {
+  if (!transform.prompt.includes(TRANSFORM_TEXT)) return `${transform.prompt.trimEnd()}\n\n${text}`;
+  return transform.prompt.replaceAll(TRANSFORM_TEXT, () => text);
 }
 
 export function validateData(profile: Profile, data: unknown): Validation {

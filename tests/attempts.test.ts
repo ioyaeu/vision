@@ -10,6 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { createRunner, openStore } from "../src/store/index.ts";
 import type { ExtractRequest, NewDocument, Profile, Provider } from "../src/types.ts";
+import { SCHEMA_V5 } from "./legacy-schema.ts";
 
 const profile: Profile = {
   id: "fiche", version: "3",
@@ -348,40 +349,6 @@ describe("suppression d'un essai", () => {
   });
 });
 
-// Schéma de la version 5, tel que le service le laissait avant les essais multiples.
-const SCHEMA_V5 = `
-CREATE TABLE documents (id INTEGER PRIMARY KEY, profile_id TEXT NOT NULL, profile_version TEXT NOT NULL,
-  provider TEXT NOT NULL, model TEXT, author TEXT NOT NULL, created_at TEXT NOT NULL, name TEXT, reference TEXT);
-CREATE TABLE pages (id INTEGER PRIMARY KEY, document_id INTEGER NOT NULL REFERENCES documents(id),
-  page_index INTEGER NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL, mime TEXT NOT NULL, source_url TEXT,
-  rotation INTEGER NOT NULL DEFAULT 0, crop TEXT, UNIQUE (document_id, page_index));
-CREATE INDEX pages_sha256 ON pages (sha256);
-CREATE TABLE jobs (id INTEGER PRIMARY KEY, page_id INTEGER NOT NULL UNIQUE REFERENCES pages(id),
-  state TEXT NOT NULL CHECK (state IN ('pending', 'running', 'done', 'error', 'cancelled')),
-  attempts INTEGER NOT NULL DEFAULT 0, created_at TEXT, started_at TEXT);
-CREATE INDEX jobs_state ON jobs (state, id);
-CREATE TABLE job_errors (id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id),
-  code TEXT NOT NULL, message TEXT NOT NULL, raw TEXT, at TEXT NOT NULL);
-CREATE INDEX job_errors_job ON job_errors (job_id);
-CREATE TABLE extractions (job_id INTEGER PRIMARY KEY REFERENCES jobs(id), data TEXT NOT NULL, raw TEXT NOT NULL,
-  provider TEXT NOT NULL, model TEXT NOT NULL, profile_id TEXT NOT NULL, profile_version TEXT NOT NULL,
-  duration_ms INTEGER NOT NULL, created_at TEXT NOT NULL, rotation INTEGER NOT NULL DEFAULT 0, crop TEXT, context TEXT);
-CREATE TRIGGER extractions_no_update BEFORE UPDATE ON extractions
-  BEGIN SELECT RAISE(ABORT, 'proposition immuable'); END;
-CREATE TABLE reviews (id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES extractions(job_id),
-  data TEXT NOT NULL, author TEXT NOT NULL, created_at TEXT NOT NULL);
-CREATE INDEX reviews_job ON reviews (job_id);
-CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE provider_keys (provider TEXT PRIMARY KEY, sealed TEXT NOT NULL, updated_at TEXT NOT NULL);
-CREATE TABLE presets (id INTEGER PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE, provider TEXT NOT NULL,
-  model TEXT, reader TEXT, with_image INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
-CREATE TABLE deletions (job_id INTEGER PRIMARY KEY);
-CREATE TRIGGER extractions_no_delete BEFORE DELETE ON extractions
-  WHEN NOT EXISTS (SELECT 1 FROM deletions WHERE job_id = OLD.job_id)
-  BEGIN SELECT RAISE(ABORT, 'proposition immuable'); END;
-PRAGMA user_version = 5;
-`;
-
 describe("migration depuis « un travail = une proposition »", () => {
   const CROP = '{"x":0.1,"y":0.2,"width":0.5,"height":0.6}';
   function oldBase(): void {
@@ -442,7 +409,7 @@ describe("migration depuis « un travail = une proposition »", () => {
       store.close();
     }
     const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 6);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 7);
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
     assert.equal((db.prepare("PRAGMA integrity_check").get() as { integrity_check: string }).integrity_check, "ok");
     assert.throws(() => db.exec("DELETE FROM extractions"), /immuable/);

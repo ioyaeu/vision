@@ -4,6 +4,7 @@ import type { CatalogSpec, CloudOptions } from "./cloud.ts";
 import { isObject } from "../shared/guards.ts";
 import { ProviderError } from "./common.ts";
 import { toGeminiSchema } from "./schema.ts";
+import { REASONING_MARGIN } from "./text.ts";
 import type { Provider } from "../types.ts";
 
 const LABEL = "Gemini";
@@ -67,6 +68,15 @@ export function createGeminiProvider(options: CloudOptions = {}): Provider {
           withoutSchema: free,
         };
       },
+      // Texte seul. Le plafond porte une marge : les jetons de réflexion y sont tenus pour comptés.
+      textCall: (request, model, key) => ({
+        path: `/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+        headers: { "x-goog-api-key": key },
+        body: {
+          contents: [{ parts: [{ text: request.prompt }] }],
+          generationConfig: { maxOutputTokens: request.maxOutputTokens + REASONING_MARGIN },
+        },
+      }),
       read(response) {
         const candidate = response.candidates?.[0];
         if (!candidate) {

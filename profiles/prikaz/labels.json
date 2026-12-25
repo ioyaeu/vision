@@ -1,0 +1,20 @@
+{
+  "fr": {
+    "number": { "label": "Numéro de l'ordre", "help": "Tel qu'imprimé (« № 7 ») ; vide pour une suite ou un texte hors ordre." },
+    "title": { "label": "Titre", "help": "Titre ou objet imprimé sous l'en-tête, s'il y en a un." },
+    "date": { "label": "Date", "help": "Date de l'ordre, telle qu'imprimée." },
+    "place": { "label": "Lieu", "help": "Lieu imprimé avec la date." },
+    "text": { "label": "Texte", "help": "Texte du segment sur cette page, en russe moderne, sans l'en-tête ni la signature, sans le rappel de la page précédente." },
+    "continues_previous": { "label": "Suite de la page précédente", "help": "À cocher seulement pour le premier segment, quand la page commence au milieu d'un ordre." },
+    "signature": { "label": "Signature", "help": "Signature qui clôt l'ordre sur cette page ; vide si l'ordre n'y est pas signé." }
+  },
+  "en": {
+    "number": { "label": "Order number", "help": "As printed (“№ 7”); empty for a continuation or a text outside any order." },
+    "title": { "label": "Title", "help": "Title or subject printed under the heading, if any." },
+    "date": { "label": "Date", "help": "Date of the order, as printed." },
+    "place": { "label": "Place", "help": "Place printed with the date." },
+    "text": { "label": "Text", "help": "Text of the segment on this page, in modern Russian, without the heading or the signature, without the reminder of the previous page." },
+    "continues_previous": { "label": "Continues the previous page", "help": "Tick only for the first segment, when the page begins in the middle of an order." },
+    "signature": { "label": "Signature", "help": "Signature closing the order on this page; empty if the order is not signed here." }
+  }
+}

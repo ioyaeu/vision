@@ -1,12 +1,13 @@
 // Traitement de la file : un essai à la fois, dans l'ordre de création.
 import { setTimeout as delay } from "node:timers/promises";
 import { ImageError, isIdentity } from "../images/index.ts";
-import { renderPrompt, validateData } from "../profiles/index.ts";
+import { renderPrompt, renderTransformPrompt, validateData } from "../profiles/index.ts";
 import type { Profile, Provider, Runner } from "../types.ts";
-import type { LocalStore, Task } from "./store.ts";
+import type { LocalStore, Task, TransformTask } from "./store.ts";
 import { PROVIDER_ERROR_CODES } from "../shared/errors.ts";
 import { resolveTarget } from "../shared/target.ts";
-import { DEFAULT_PROVIDER } from "../providers/index.ts";
+import { DEFAULT_PROVIDER, ProviderError } from "../providers/index.ts";
+import { textCeiling } from "../providers/text.ts";
 
 export const DEFAULT_TIMEOUT_MS = 15 * 60_000;
 const DEFAULT_POLL_MS = 1000;
@@ -160,9 +161,76 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
     }
   }
 
+  // Transformation d'un bloc : un appel de texte, sans image. Rend l'écriture à faire.
+  async function transform(task: TransformTask, signal: AbortSignal): Promise<() => void> {
+    const profile = deps.profiles.get(task.profileId);
+    const declared = profile?.transforms?.find((candidate) => candidate.id === task.transformId);
+    if (!profile || !declared) throw new ProviderError("provider", "Cette transformation n'est plus déclarée par le profil.");
+    const provider = deps.getProvider(task.provider);
+    if (!provider.generateText) {
+      throw new ProviderError("provider", `Le fournisseur « ${provider.id} » ne transforme pas de texte : choisissez-en un autre pour cette transformation.`);
+    }
+    const result = await provider.generateText({
+      prompt: renderTransformPrompt(declared, task.text),
+      maxOutputTokens: textCeiling(task.text),
+      model: task.model,
+      baseUrl: provider.local ? deps.ollamaUrl : undefined,
+      ...(!provider.local && { apiKey: deps.resolveKey?.(provider.id) }),
+      timeoutMs: profile.settings.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      signal,
+    });
+    return () => queue.completeTransform(task.id, {
+      text: result.text, provider: provider.id, model: result.model, durationMs: result.durationMs,
+      sourceSha256: task.sourceSha256, uncertain: task.uncertain,
+    });
+  }
+
+  async function runTransform(task: TransformTask): Promise<void> {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let model = task.model;
+    try {
+      model ??= deps.getProvider(task.provider).defaultModel;
+    } catch { /* fournisseur inconnu : l'appel échouera plus bas, avec son message */ }
+    const started = Date.now();
+    // Ni titre ni texte du bloc dans le journal : seulement de quoi retrouver la demande.
+    const name = `transformation ${task.id} (document ${task.documentId}, bloc ${task.blockId}, ${task.transformId})`;
+    current = controller;
+    queue.trackTransform(task.id, controller, model);
+    log(`${name} : début, ${[task.provider, model].filter(Boolean).join(" ").replace(/\p{Cc}+/gu, " ")}`);
+    let outcome = "interrompue";
+    try {
+      const write = await transform(task, signal);
+      await persist(write, signal);
+      if (!signal.aborted) outcome = `terminée en ${Math.round((Date.now() - started) / 1000)} s`;
+    } catch (error) {
+      // Annulée (déjà « annulée ») ou arrêt du service (retour en attente) : pas une erreur.
+      if (signal.aborted) queue.requeueTransform(task.id);
+      else {
+        const { code, message } = toJobError(error, logError);
+        await persist(() => queue.failTransform(task.id, { code, message }), signal);
+        outcome = `en erreur (${code})`;
+      }
+    } finally {
+      queue.releaseTransform(task.id);
+      current = undefined;
+      log(`${name} : ${outcome}`);
+    }
+  }
+
   async function processPending(): Promise<void> {
     await null; // la soumission ou la relance répond avant que le travail soit pris
-    for (let task; !stopped && (task = queue.claim()); ) await runTask(task);
+    while (!stopped) {
+      // Une page d'abord, toujours : une transformation n'est prise que lorsqu'aucune page n'attend.
+      const task = queue.claim();
+      if (task) {
+        await runTask(task);
+        continue;
+      }
+      const next = queue.claimTransform();
+      if (!next) break;
+      await runTransform(next);
+    }
   }
 
   // Une seule boucle active, quel que soit le nombre d'appelants.

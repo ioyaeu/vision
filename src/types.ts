@@ -1,5 +1,6 @@
 // Contrats partagés entre les modules. Ne pas modifier sans accord : plusieurs modules en dépendent.
 
+import type { Block } from "./assembly/index.ts";
 import type { PROVIDER_ERROR_CODES } from "./shared/errors.ts";
 
 export type JsonSchema = Record<string, unknown>;
@@ -21,6 +22,24 @@ export interface Profile {
   };
   /** Libellés des champs par langue (profiles/<id>/labels.json, facultatif). */
   labels?: ProfileLabels;
+  /** Règles d'assemblage des segments en blocs ; absentes : le profil n'a pas de blocs. */
+  assembly?: AssemblyRules;
+  /** Transformations du texte d'un bloc par un modèle ; ne valent qu'avec `assembly`. */
+  transforms?: ProfileTransform[];
+}
+/**
+ * Assemblage (src/assembly) : `textField` porte le texte d'un segment, `continuesField` (booléen) dit
+ * que le premier segment d'une page poursuit la page précédente, `keyFields` donnent l'en-tête et le
+ * titre d'un bloc, `joiner` sépare deux pages (une espace par défaut).
+ */
+export interface AssemblyRules { textField: string; continuesField: string; keyFields: string[]; joiner?: string }
+/** `prompt` : contenu du fichier de consigne ; `{{text}}` y reçoit le texte du bloc, ajouté à la fin sinon. */
+export interface ProfileTransform {
+  id: string;
+  label: Record<string, string>;
+  prompt: string;
+  provider?: string;
+  model?: string;
 }
 export type ProfileLabels = Record<string, Record<string, { label?: string; help?: string }>>;
 export type Validation = { ok: true; data: unknown } | { ok: false; errors: string[] };
@@ -50,6 +69,21 @@ export interface ExtractRequest {
   onStatus?: (message: string) => void;
 }
 export interface ExtractResult { data: unknown; raw: string; model: string; durationMs: number }
+/** Génération de texte sans image (transformation d'un bloc). Mêmes garde-fous que l'extraction. */
+export interface TextRequest {
+  prompt: string;
+  /** Plafond de jetons produits, proportionné au texte source par l'appelant (voir textCeiling). */
+  maxOutputTokens: number;
+  model?: string;
+  baseUrl?: string;
+  timeoutMs: number;
+  /** Clé d'un fournisseur distant, résolue par l'appelant. Jamais journalisée. */
+  apiKey?: string;
+  maxAttempts?: number;
+  signal?: AbortSignal;
+  onStatus?: (message: string) => void;
+}
+export interface TextResult { text: string; model: string; durationMs: number }
 export interface Provider {
   id: string;
   local: boolean;
@@ -57,6 +91,8 @@ export interface Provider {
   /** Variante en double passe (lecteur puis interprète) du fournisseur nommé : modèle « lecteur+interprète[+image] ». */
   doublePassOf?: string;
   extract(request: ExtractRequest): Promise<ExtractResult>;
+  /** Facultatif : un fournisseur qui ne l'offre pas ne peut pas transformer un bloc. */
+  generateText?(request: TextRequest): Promise<TextResult>;
 }
 // Exports attendus :
 //   class ProviderError extends Error { code: ProviderErrorCode; raw?: string }
@@ -231,6 +267,64 @@ export interface QueueStatus {
   current: { jobId: number; attemptId: number; provider: string; model?: string; startedAt: string } | null;
   pending: number;
   medianDurationMs: Record<string, number>; // par modèle utilisé
+  /** Transformations de blocs en attente ou en cours ; absent quand il n'y en a aucune. */
+  transforms?: {
+    pending: number;
+    current: { documentId: number; blockId: string; transformId: string; provider: string; model?: string; startedAt: string } | null;
+  };
+}
+// --- Blocs assemblés et transformations (src/assembly, tables de la base) ---
+/**
+ * État présenté d'une transformation pour un bloc : jamais demandée (ou annulée sans résultat), en
+ * attente, en cours, à jour, périmée (le texte du bloc a changé depuis) ou en erreur.
+ */
+export type TransformState = "absent" | "pending" | "running" | "done" | "stale" | "error";
+/** Dernier résultat gardé : toujours une reconstruction par un modèle, jamais le texte lu. */
+export interface TransformResult {
+  text: string;
+  /** Empreinte du texte du bloc dont ce résultat a été tiré. */
+  sourceSha256: string;
+  provider: string;
+  model: string;
+  durationMs: number;
+  createdAt: string;
+  /** Le texte du bloc a changé depuis. */
+  stale: boolean;
+  /** Le bloc était incertain quand il a été transformé. */
+  uncertain: boolean;
+}
+export interface BlockTransform {
+  id: string;
+  state: TransformState;
+  error?: { code: string; message: string; at: string };
+  result?: TransformResult;
+}
+export interface DocumentBlock extends Block {
+  /** Empreinte du texte assemblé. */
+  sha256: string;
+  /** Une entrée par transformation déclarée par le profil, dans son ordre. */
+  transforms: BlockTransform[];
+}
+export interface DocumentBlocks {
+  documentId: number;
+  name: string;
+  reference?: string;
+  profileId: string;
+  provider: string;
+  model?: string;
+  progress: { done: number; total: number };
+  /** Faux : le profil ne déclare pas d'assemblage, le document n'a pas de blocs. */
+  assembly: boolean;
+  transforms: Omit<ProfileTransform, "prompt">[];
+  blocks: DocumentBlock[];
+}
+export interface BlockStore {
+  /** Blocs recalculés à chaque appel (relecture d'abord) ; null : document inconnu. */
+  list(documentId: number): DocumentBlocks | null;
+  /** Met en file ; « busy » : déjà en attente ou en cours ; « missing » : document, bloc ou transformation inconnus. */
+  request(documentId: number, blockId: string, transformId: string, target: { provider: string; model?: string }): "queued" | "busy" | "missing";
+  /** false si rien n'est en attente ni en cours ; interrompt l'appel en cours. */
+  cancel(documentId: number, blockId: string, transformId: string): boolean;
 }
 export interface Store {
   submit(document: NewDocument): { documentId: number; jobIds: number[] };

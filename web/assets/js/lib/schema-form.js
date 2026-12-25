@@ -7,7 +7,11 @@ const LONG_TEXT_LENGTH = 200;
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const typesOf = (property) => (Array.isArray(property.type) ? property.type : property.type === undefined ? [] : [property.type]);
 
-function kindOf(name, property, types) {
+/**
+ * Type de champ. Un booléen requis et sans null est une case à cocher (« checkbox ») ; un booléen qui
+ * peut rester vide (« boolean ») garde ses trois valeurs : vide, oui, non.
+ */
+function kindOf(name, property, types, required) {
   if (Array.isArray(property.enum)) return "select";
   const concrete = types.filter((type) => type !== "null");
   if (concrete.length !== 1) return concrete.length === 0 ? "text" : "json";
@@ -18,7 +22,7 @@ function kindOf(name, property, types) {
     case "number":
       return "number";
     case "boolean":
-      return "boolean";
+      return required && !types.includes("null") ? "checkbox" : "boolean";
     default:
       return "json";
   }
@@ -45,7 +49,7 @@ export function buildForm(schema, labels = {}, locale = "fr") {
   const fields = Object.entries(properties).map(([name, raw]) => {
     const property = isObject(raw) ? raw : {};
     const types = typesOf(property);
-    const kind = kindOf(name, property, types);
+    const kind = kindOf(name, property, types, required.has(name));
     const options = kind === "select" ? property.enum.filter((value) => value !== null) : [];
     const nullable = kind === "select"
       ? property.enum.includes(null)
@@ -64,9 +68,9 @@ export function buildForm(schema, labels = {}, locale = "fr") {
   return { multiple, fields };
 }
 
-/** Fiche dont tous les champs sont vides. */
+/** Fiche dont tous les champs sont vides ; une case à cocher y est décochée. */
 export function emptyRecord(form) {
-  return Object.fromEntries(form.fields.map((field) => [field.name, null]));
+  return Object.fromEntries(form.fields.map((field) => [field.name, field.kind === "checkbox" ? false : null]));
 }
 
 /** Un texte vide ou fait d'espaces vaut null, comme pour le service. */

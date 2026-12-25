@@ -44,6 +44,15 @@ describe("état affiché", () => {
     assert.equal(shouldRefresh({ jobs: idle, queue: { ...quiet, current: { jobId: 4, provider: "p", startedAt: "2000-01-01T00:00:00Z" } }, visible: true }), true);
     assert.equal(shouldRefresh({ jobs: idle, queue: null, visible: true }), false);
   });
+
+  test("une transformation de bloc en file suffit à rafraîchir", () => {
+    const idle = [job()];
+    const quiet = { paused: false, current: null, pending: 0, medianDurationMs: {} };
+    assert.equal(shouldRefresh({ jobs: idle, queue: { ...quiet, transforms: { pending: 1, current: null } }, visible: true }), true);
+    const current = { documentId: 2, provider: "p", startedAt: "2000-01-01T00:00:00Z" };
+    assert.equal(shouldRefresh({ jobs: idle, queue: { ...quiet, transforms: { pending: 0, current } }, visible: true }), true);
+    assert.equal(shouldRefresh({ jobs: idle, queue: { ...quiet, transforms: { pending: 1, current: null } }, visible: false }), false);
+  });
 });
 
 describe("requêtes d'un filtre", () => {

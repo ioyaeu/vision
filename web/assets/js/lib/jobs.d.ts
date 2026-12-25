@@ -17,6 +17,8 @@ export interface QueueLike {
   current: { jobId: number; provider: string; model?: string; startedAt: string } | null;
   pending: number;
   medianDurationMs: Record<string, number>;
+  /** Transformations de blocs en attente ou en cours ; absent quand il n'y en a aucune. */
+  transforms?: { pending: number; current: { documentId: number; provider: string; model?: string; startedAt: string } | null };
 }
 export interface DocumentGroup<T> { documentId: number; name: string; reference: string; jobs: T[] }
 export function needsReview(job: JobLike): boolean;

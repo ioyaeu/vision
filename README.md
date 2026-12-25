@@ -183,6 +183,13 @@ rattachées à la page : elles servent de référence à tous ses essais.
 - Le contexte de la page précédente transmis à un essai reste celui de la page précédente : sa
   relecture si elle existe, sinon son essai retenu.
 
+Un document dont le profil déclare un assemblage porte, dans la file, un lien « Blocs assemblés »
+(`#/documents/<id>/blocs`) : la liste de ses blocs, les incertains d'abord avec leur motif. Pour
+chaque bloc, le texte lu, où un repère devant chaque passage ouvre la page dont il vient, et à
+côté chaque transformation avec son état (pas encore faite, en attente, en cours, à jour, périmée,
+en erreur), un bouton pour la lancer, la refaire ou l'annuler, et la mention « texte reconstruit ».
+L'écran exporte les blocs en texte et en JSON. Voir « Assemblage et transformations ».
+
 ### Réglages
 
 L'écran des réglages montre une carte par fournisseur :
@@ -254,7 +261,7 @@ elle a changé depuis, un bandeau le dit.
 | Méthode et chemin | Effet |
 | --- | --- |
 | `GET /`, `GET /assets/...` | interface web |
-| `GET /profiles` | profils (identifiant, version, réglages dont `context` et `textField`, schéma, libellés des champs par langue) |
+| `GET /profiles` | profils (identifiant, version, réglages dont `context` et `textField`, schéma, libellés des champs par langue ; `assembly` et `transforms` quand le profil en déclare, sans leur consigne) |
 | `GET /providers` | fournisseurs ; `doublePassOf` nomme le fournisseur dont celui-ci est la double passe |
 | `GET /providers/:id/models[?refresh=1]` | modèles disponibles, gardés en mémoire : `{"models": [...], "fetchedAt": ...}` ; pour `ollama-ocr` : `{"readers": [...], "interpreters": [...], "fetchedAt": ...}` |
 | `GET /settings/providers` | par fournisseur : `id`, `local`, `defaultModel` et `key` (`source` : `"env"`, `"stored"` ou `null` ; `lastFour`, `updatedAt` ; `unreadable` si la clé enregistrée ne se déchiffre plus) |
@@ -269,6 +276,10 @@ elle a changé depuis, un bandeau le dit.
 | `DELETE /documents/:id[?reviews=delete]` | supprime définitivement le document : pages, travaux, erreurs, propositions, relectures et images ; rend `{"deleted": {"documents", "pages", "extractions", "reviews"}}` |
 | `POST /documents/delete[?reviews=delete]` | suppression groupée, tout ou rien : `{"ids": [...]}` (500 au plus) ; rend `{"deleted": {...}, "documents": [{"id", "deleted": {...}}]}` |
 | `POST /documents/:id/pages` | ajoute des pages à la suite : `{"pages": [...]}` ; une image déjà dans le document rend son travail existant (et garde sa préparation) |
+| `GET /documents/:id/blocks` | blocs assemblés du document, recalculés à chaque appel : `blocks` (identifiant, titre, texte, `sha256`, `parts` avec la page de provenance, `uncertain` avec le motif et la page en cause, `transforms` avec leur état) et `transforms` (celles que déclare le profil) ; `404 no_assembly` si le profil ne déclare pas d'assemblage |
+| `GET /documents/:id/blocks.txt`, `GET /documents/:id/blocks.json` | export des blocs : texte lu et transformations qui ont un résultat, chacune marquée comme reconstruction, et comme périmée ou tirée d'un bloc incertain quand c'est le cas |
+| `POST /documents/:id/blocks/:blockId/transforms/:transformId` | met en file la transformation du bloc ; corps facultatif `{"provider"?, "model"?}` ; `202`, `409 conflict` si elle attend ou tourne déjà, `409 empty_block` si le bloc n'a pas de texte, `400 unsupported_provider` si le fournisseur ne transforme pas de texte |
+| `POST /documents/:id/blocks/:blockId/transforms/:transformId/cancel` | annule une transformation en attente ou en cours |
 | `POST /pages/lookup` | `{"sha256": [...]}` (1000 au plus) : pages déjà connues par l'empreinte de leur image, sans donnée extraite |
 | `GET /jobs` | résumé des travaux et `total` ; filtres `state`, `reviewed=true\|false`, `document=<id>`, `q=<texte>` ; `limit` (1 à 1000) et `offset` facultatifs |
 | `GET /jobs/:id` | la page et son essai retenu : état, avancement, extraction, relectures, différence ; `attempts` : résumé de tous ses essais, sans données (identifiant, cible, état, erreurs, durée, date, `retained`) ; `retainedAttemptId` ; `preparation` de la page et, dans `extraction`, celle avec laquelle elle a été lue et `context`, la provenance du contexte de la page précédente (`{"data": "review" \| "extraction" \| null, "tail": "review" \| "extraction" \| "transcription" \| null}`, sans aucune donnée) |
@@ -289,7 +300,7 @@ elle a changé depuis, un bandeau le dit.
 | `DELETE /jobs/:id/attempts/:attemptId` | supprime définitivement un essai, sa proposition et ses erreurs ; `409 last_attempt` pour le dernier essai d'une page ; si l'essai était retenu, le plus récent essai terminé le devient. `{"retainedAttemptId": ...}` |
 | `POST /jobs/:id/attempts/:attemptId/cancel`, `…/retry` | annule un essai en attente ou en cours ; relance un essai en erreur ou annulé |
 | `GET /jobs/:id/compare` | `fields`, `attempts` (essais terminés), `review` (auteur et date de la dernière relecture, ou `null`) et `persons` : pour chaque fiche, les valeurs de la relecture et, par essai, `{present, values, statuses}` ; `statuses` n'existe que face à une relecture : `same`, `form`, `different`, `missing`, `extra`, `both_empty` |
-| `GET /queue` | état de la file : pause, travail en cours, travaux restants, durée médiane par modèle |
+| `GET /queue` | état de la file : pause, essai en cours (`current`), essais restants, durée médiane par modèle ; `transforms` (en attente, en cours) quand des transformations de blocs sont en file |
 | `POST /queue/pause`, `POST /queue/resume` | suspend ou reprend le traitement ; le travail en cours se termine, la pause survit au redémarrage |
 
 `q` cherche dans le nom du document, sa référence et le nom de la page (pour `/documents` :
@@ -326,6 +337,11 @@ n'est jamais réattribué.
 Une proposition reste immuable : la base refuse tout `UPDATE` et tout `DELETE` direct sur
 `extractions`. Seule la suppression d'un document ou d'une page l'efface, pour les travaux
 qu'elle déclare dans la table `deletions` le temps de sa transaction.
+
+Les transformations de blocs d'un document supprimé partent avec lui, et celle qui est en cours
+pour lui est interrompue. La suppression d'une page recompose les blocs du document : les
+transformations en attente ou en cours pour ce document sont abandonnées, et un résultat gardé
+dont le bloc n'a plus le même texte est signalé périmé.
 
 Soumission :
 
@@ -483,6 +499,77 @@ jamais son contenu ; seul ce que la consigne emploie y figure.
 | `textField` | nom d'un champ de type texte du schéma, source de `previous_tail` ; un champ inconnu ou non textuel empêche le démarrage |
 | `context.previous` | `true` par défaut ; `false` ne joint ni `previous` ni `previous_tail` |
 | `context.tailChars` | longueur de `previous_tail`, entier de 0 à 2000, 300 par défaut ; 0 la désactive |
+
+### Assemblage et transformations
+
+Un texte suivi ne s'arrête pas aux bords des pages. Un profil qui déclare `assembly` reçoit, pour
+chacun de ses documents, des **blocs** : les segments des pages successives réunis en textes entiers.
+
+```json
+{
+  "version": "1.0.0",
+  "settings": { "textField": "text", "context": { "previous": true, "tailChars": 300 } },
+  "assembly": { "textField": "text", "continuesField": "continues_previous", "keyFields": ["number", "date"] },
+  "transforms": [
+    { "id": "old-orthography", "label": { "fr": "Orthographe d'avant la réforme", "en": "Pre-reform orthography" }, "prompt": "old-orthography.md" }
+  ]
+}
+```
+
+| Règle | Effet |
+| --- | --- |
+| `assembly.textField` | champ de texte du schéma qui porte le texte d'un segment |
+| `assembly.continuesField` | champ booléen du schéma : vrai sur le premier segment d'une page qui poursuit la page précédente |
+| `assembly.keyFields` | champs du schéma qui font l'en-tête d'un segment ; leurs valeurs non vides donnent le titre du bloc |
+| `assembly.joiner` | ce qui sépare deux pages dans le texte assemblé, une espace par défaut (8 caractères au plus) |
+| `transforms[]` | `id`, `label` par langue (`fr` requis), `prompt` (fichier `.md` du dossier du profil), `provider` et `model` facultatifs |
+
+Un champ absent du schéma, ou du mauvais type, empêche le démarrage avec une erreur qui nomme le
+profil. Un profil sans `assembly` n'a pas de blocs.
+
+**Comment les blocs sont faits.** Les pages sont prises dans l'ordre, chacune avec sa dernière
+relecture quand elle existe, sinon la proposition de son essai retenu. Une page dont l'essai retenu
+est en erreur ou annulé compte comme manquante ; une relance en attente ou en cours à côté d'un
+essai retenu terminé ne change rien tant qu'elle n'a pas abouti. Le premier segment d'une page déclaré
+« suite » prolonge le dernier bloc de la page précédente ; tout autre segment ouvre un bloc. Le
+modèle ne rend que ce booléen : l'identifiant d'un bloc est attribué par le service, d'après la
+page et le rang du segment qui l'ouvre (`p3-s2` : deuxième segment de la troisième page). Rien
+n'est enregistré : corriger une page à la relecture, ou retenir un autre essai d'une page non
+relue, corrige le bloc à la demande suivante.
+
+Entre deux pages, les textes sont joints par une espace. Un mot coupé par un trait d'union en fin
+de page et repris par une minuscule est recollé (un mot composé coupé exactement à son trait
+d'union le perd : l'image reste la référence). Chaque partie d'un bloc garde sa page de provenance.
+
+**Un bloc est marqué incertain**, avec son motif et la page en cause, quand la continuité n'est
+pas établie : une page manque, est en erreur ou n'est pas encore lue là où le texte pouvait se
+poursuivre ; une page se dit « suite » après une fin de phrase nette ; une page ne se dit pas
+« suite » alors que le texte précédent s'arrêtait au milieu d'une phrase ; une « suite » n'a rien
+avant elle, ou porte un en-tête (elle ouvre alors un nouveau bloc). Rien n'est réparé ni deviné.
+
+**Une transformation** fait réécrire le texte d'un bloc par un modèle : un appel de texte, sans
+image. Sa consigne est un fichier du profil ; `{{text}}` y reçoit le texte du bloc (à défaut, il
+est ajouté à la fin). Le résultat est gardé à côté du texte lu, avec l'empreinte du texte dont il
+vient, le fournisseur, le modèle et la date. C'est une **reconstruction**, toujours présentée
+comme telle. Quand le texte du bloc change ensuite (relecture, autre essai retenu, essai retenu
+supprimé, page supprimée), elle est signalée **périmée** jusqu'à ce qu'on la refasse ; l'ancien résultat reste lisible entre-temps. Un bloc incertain peut être
+transformé : le résultat en garde la marque.
+
+Les transformations passent par la même file que les pages, une à la fois, et seulement quand
+aucun essai de page n'attend, relances comprises ; la pause les retient, elles s'annulent, et un
+arrêt du service les remet en attente. L'en-tête de la file montre l'essai en cours, sinon la
+transformation en cours. Supprimer une page annule les transformations du document qui attendent
+ou tournent (les blocs sont désignés par le rang de leur page) ; supprimer un document les emporte. Le fournisseur et le modèle sont ceux de la demande, sinon ceux que déclare la
+transformation, sinon ceux du document (en double passe : le fournisseur doublé et l'interprète).
+`ollama`, `gemini`, `openai` et `mistral` (hors modèles d'OCR) transforment du texte ; `ollama-ocr`
+non. Les garde-fous sont ceux de l'extraction : délai du profil, refus des modèles « cloud »
+d'Ollama, clé résolue par le service, arrêt sur boucle de répétition, et un plafond de sortie
+proportionné à la longueur du texte (deux jetons par caractère). Avec un modèle local, un bloc
+trop long pour le contexte est refusé plutôt que tronqué.
+
+Le profil `prikaz` lit un recueil d'ordres imprimé en orthographe russe d'avant la réforme. Les
+modèles lisent bien ces pages mais rendent du russe moderne : la consigne le leur demande donc, et
+la transformation `old-orthography` réécrit ensuite chaque bloc assemblé en orthographe ancienne.
 
 ### Exemple : texte suivi sur plusieurs pages
 
