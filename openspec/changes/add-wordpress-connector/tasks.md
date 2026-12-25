@@ -1,7 +1,7 @@
 ## 1. Essais préalables sur le site (brouillons, à la main)
 
-- [ ] 1.1 Créer un brouillon par l'API avec le compte dédié, le comparer à un ordre saisi à la main, le supprimer
-- [ ] 1.2 Essayer la route de liaison du module de langues sur des brouillons ; consigner son comportement
+- [x] 1.1 Créer un brouillon par l'API avec le compte dédié, le comparer à un ordre saisi à la main, le supprimer
+- [x] 1.2 Essayer la route de liaison du module de langues sur des brouillons ; consigner son comportement
 
 ## 2. Destination
 

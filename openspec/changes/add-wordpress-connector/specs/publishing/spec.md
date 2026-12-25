@@ -55,6 +55,10 @@ Tout texte venu d'un document ou d'un modèle MUST être échappé avant d'être
 - **WHEN** un texte lu contient du HTML ou un code de thème
 - **THEN** il apparaît tel quel dans l'article, sans être interprété
 
+#### Scenario: Code entre crochets
+- **WHEN** un texte lu contient un code de thème ou de module entre crochets
+- **THEN** les crochets sont neutralisés et le site n'exécute rien
+
 ### Requirement: Liaison des langues
 Le système SHALL relier entre eux les articles d'un même bloc quand le site le permet, et signaler toute liaison non faite.
 

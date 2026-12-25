@@ -14,7 +14,7 @@ Appels à l'API standard de WordPress, authentifiés par un mot de passe d'appli
 Alternatives écartées : piloter l'interface d'administration (fragile) ; un compte administrateur (droits excessifs) ; XML-RPC (obsolète).
 
 ### D2. Contenu simple, sans code de thème
-Le corps est du HTML élémentaire : paragraphes, `<hr />`, `<h2>`. Le thème habille à l'affichage. Tout texte venu d'un document est échappé avant d'être placé dans le HTML.
+Le corps est du HTML élémentaire : paragraphes, `<hr />`, `<h2>`. Le thème habille à l'affichage. Tout texte venu d'un document est échappé avant d'être placé dans le HTML, crochets compris (`&#91;`, `&#93;`) : l'essai du 26/12/2026 a montré qu'un code de thème écrit entre crochets dans le texte est exécuté par le site, alors que le balisage HTML échappé s'affiche tel quel. Commentaires et rétroliens fermés explicitement, comme sur les ordres existants.
 Alternative écartée : produire les codes du constructeur Avada, inutiles ici et liés à un thème.
 
 ### D3. Gabarit de publication dans le profil
@@ -32,15 +32,15 @@ Les versions française et anglaise sont des transformations du bloc (mécanisme
 Alternative écartée : traduire page par page, qui coupe les phrases aux sauts de page.
 
 ### D7. Liaison des langues
-Après création des trois articles, leurs liens sont posés par le module de langues. Si sa route ne permet pas de relier des articles existants, la liaison est signalée « à faire à la main » plutôt que simulée. À vérifier par un essai en brouillon avant d'écrire le code.
+Constaté par essai le 26/12/2026 : `POST msls/v1/create-translation` (article source, site source, site cible) crée sur le site cible un brouillon relié à la source, titré « From ru: … », avec le contenu copié, la date du jour et la rubrique par défaut. Une seconde création vers le troisième site relie les trois articles entre eux, dans les deux sens. Mettre ensuite le brouillon à jour par l'API (titre, contenu, date, rubriques) conserve les liens ; supprimer les articles retire les liens. Le déroulé est donc : créer l'article russe, créer ses deux traductions par cette route, puis les mettre à jour. La route ne relie pas deux articles déjà existants : pour un ordre déjà en ligne dans une seule langue, les autres langues sont créées à partir de lui ; relier deux articles existants reste « à faire à la main ».
 
 ### D8. Rubriques
 Les rubriques nommées par le gabarit sont cherchées sur chaque site ; une rubrique absente est créée, après confirmation à la première publication.
 
 ## Risks / Trade-offs
 
-- [Comportement réel de la route de liaison inconnu] → essai manuel sur un brouillon d'abord (D7).
-- [Réglages du thème propres à un article non visibles par l'API] → comparer un brouillon créé par l'API à un article saisi à la main.
+- [La route de liaison crée d'abord un brouillon au titre et à la date provisoires] → mise à jour immédiate ; en cas d'échec entre les deux appels, le brouillon provisoire est repris ou supprimé à la reprise, jamais laissé en double.
+- [Réglages du thème propres à un article non visibles par l'API] → essai fait : un brouillon créé par l'API a le même rendu et les mêmes classes qu'un ordre saisi à la main.
 - [Jeton valable sur les trois sites avec les droits d'un Éditeur] → compte dédié, jeton révocable, brouillons seulement.
 - [Dates de publication anciennes (années 1920)] → déjà pratiqué sur le site ; vérifier le tri et les archives du thème.
 
