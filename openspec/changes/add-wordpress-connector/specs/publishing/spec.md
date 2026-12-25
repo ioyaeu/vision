@@ -65,3 +65,18 @@ Le système SHALL relier entre eux les articles d'un même bloc quand le site le
 #### Scenario: Liaison impossible
 - **WHEN** le module de langues refuse ou ne permet pas la liaison
 - **THEN** les articles restent créés et la liaison est signalée comme à faire
+
+### Requirement: Publication au niveau du bloc
+L'interface SHALL proposer la publication sur le bloc assemblé, dans un écran du document dont les onglets dépendent de ce que le profil déclare.
+
+#### Scenario: Profil sans publication
+- **WHEN** le profil d'un document ne déclare aucune publication
+- **THEN** aucun élément de publication n'est affiché pour ce document
+
+#### Scenario: État par langue
+- **WHEN** l'onglet de publication d'un document est ouvert
+- **THEN** chaque bloc montre, pour chaque langue, où en sont sa traduction et son article
+
+#### Scenario: Bloc non relu ou incertain
+- **WHEN** un bloc est incertain ou qu'une de ses pages n'est pas relue
+- **THEN** sa publication demande une confirmation explicite qui en donne la raison

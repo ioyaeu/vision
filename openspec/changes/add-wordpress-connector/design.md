@@ -37,6 +37,15 @@ Constaté par essai le 26/12/2026 : `POST msls/v1/create-translation` (article s
 ### D8. Rubriques
 Les rubriques nommées par le gabarit sont cherchées sur chaque site ; une rubrique absente est créée, après confirmation à la première publication.
 
+### D9. Place dans l'interface
+Trois niveaux, chacun son geste : la page (lire, relire), le bloc assemblé (traduire, publier), le document (suivre). La publication appartient au bloc et n'apparaît pas dans l'écran de relecture d'une page.
+- Un écran « document » (`#/documents/<id>`), ouvert depuis la file, avec des onglets selon ce que le profil déclare : Pages (toujours), Blocs sous le libellé du profil (si `assembly`), Publication (si `publish`). Un profil sans assemblage ni publication ne montre que Pages. L'en-tête résume : pages, blocs, publiés.
+- Onglet Publication : un tableau, une ligne par bloc, une colonne « relecture » puis une colonne par langue. Chaque case donne l'état de la langue (à traduire, traduction à relire, prête, brouillon sur le site, en ligne, modifiée sur le site, rattachée). Un clic ouvre le bloc dans cette langue, présenté comme sur le site (texte commun, séparateur, texte de la langue), avec « Traduire », « Publier en brouillon », « Voir sur le site ».
+- Un bloc incertain ou dont une page n'est pas relue ne se publie pas sans confirmation explicite. Publication d'un bloc, ou « publier en brouillon tous les blocs prêts » avec la liste affichée avant l'envoi.
+- Réglages : section « Destinations » sous les fournisseurs (adresse, compte, jeton, test, correspondance des sites par langue).
+- File : un compteur sur la ligne du document (« 5 ordres, 2 publiés »), qui mène à l'écran du document. La barre de navigation ne change pas.
+Alternative écartée : une entrée « Publication » au premier niveau, visible aussi pour un profil qui ne publie rien.
+
 ## Risks / Trade-offs
 
 - [La route de liaison crée d'abord un brouillon au titre et à la date provisoires] → mise à jour immédiate ; en cas d'échec entre les deux appels, le brouillon provisoire est repris ou supprimé à la reprise, jamais laissé en double.

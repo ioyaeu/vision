@@ -17,7 +17,7 @@
 
 - [ ] 4.1 Tests en échec sur faux site : brouillon, mise à jour, article déjà en ligne, article modifié sur le site
 - [ ] 4.2 Liaison des langues selon le résultat de 1.2
-- [ ] 4.3 Écran des blocs : état par langue, publier, rattacher, lien vers l'article
+- [ ] 4.3 Écran du document à onglets (Pages, Blocs, Publication) selon le profil ; tableau par bloc et par langue ; publier, rattacher, lien vers l'article ; compteur dans la file
 
 ## 5. Vérification
 
