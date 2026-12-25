@@ -13,7 +13,7 @@ Voir `proposal.md` pour la motivation. Contraintes qui orientent la conception :
 
 **Goals:**
 
-- Un schéma déclaré une seule fois sert à la consigne, à la sortie structurée du fournisseur, à la validation et au stockage.
+- Un schéma déclaré une seule fois sert à la sortie structurée du fournisseur, à la validation et au stockage. La consigne, rédigée à la main, peut rappeler les champs ; le schéma fait foi.
 - Un travail long (plusieurs minutes par page) aboutit et survit à un redémarrage.
 - Ajouter un profil ne demande aucun code ; ajouter un fournisseur demande un seul module.
 - Mesurer un fournisseur sur des pages relues avant de s'y fier.
@@ -32,14 +32,16 @@ Node exécute le TypeScript directement, fournit `node:sqlite` et `node:test`. U
 
 ### D2. Profil = dossier `profiles/<id>/` avec `schema.json`, `prompt.md`, `profile.json`
 
-Le schéma est un JSON Schema (draft 2020-12). La consigne peut référencer des variables (`{{existing}}`, `{{previous}}`) pour reprendre le contexte de page de l'extension. `profile.json` porte la version et les réglages par défaut (taille d'image, fournisseur).
+Le schéma est un JSON Schema (draft 2020-12). La consigne peut référencer des variables (`{{existing}}`, `{{previous}}`) pour reprendre le contexte de page de l'extension. `profile.json` porte la version et les réglages par défaut (fournisseur, modèle, délai). Les images sont envoyées telles quelles : le redimensionnement demanderait une bibliothèque d'images et n'est pas fait à cette itération.
 *Alternative :* schéma en TypeScript (Zod) — écarté, car les fournisseurs attendent du JSON Schema et les profils doivent rester éditables sans code.
 
 ### D3. Contrat de fournisseur unique
 
-`extract({ image, prompt, schema, options, signal, onStatus }) → { data, raw, usage, model }`. Chaque fournisseur adapte le schéma à son API (format `format` d'Ollama, `response_format` d'OpenAI, annotations de Mistral). Le noyau valide toujours la réponse avec Ajv, quel que soit le fournisseur, puis normalise les chaînes vides en `null`.
+`extract({ image, mime, prompt, schema, model, baseUrl, timeoutMs, maxAttempts, signal, onStatus }) → { data, raw, model, durationMs }`. Chaque fournisseur adapte le schéma à son API (format `format` d'Ollama, `response_format` d'OpenAI, annotations de Mistral). Quel que soit le fournisseur, le noyau normalise les chaînes vides en `null` puis valide la réponse avec Ajv.
 Les modules de l'extension sont **copiés** puis adaptés, pas importés : l'extension reste autonome.
-Ollama est appelé en flux (`stream: true`) pour ne dépendre d'aucun délai d'inactivité, avec un délai maximal configurable par travail.
+Le « thinking » d'Ollama est désactivé. Le schéma est envoyé à Gemini avec un repli sans schéma si l'API le refuse (l'extension avait retiré cette contrainte pour cette raison). Ollama est appelé en flux (`stream: true`) pour ne dépendre d'aucun délai d'inactivité, avec un délai maximal configurable par travail.
+
+Les modèles « cloud » d'Ollama sont refusés : le serveur local les relaie à un service distant, alors que choisir Ollama doit garantir que l'image ne quitte pas les machines de l'utilisateur. Le nom (`-cloud`, `:cloud`) est contrôlé d'abord, puis `/api/show` (`remote_host`, `remote_model`), car un modèle relayé peut être renommé. En cas de doute, l'image n'est pas envoyée. Pour un traitement distant, on choisit explicitement un fournisseur cloud.
 
 ### D4. SQLite comme file d'attente et comme mémoire
 
@@ -72,13 +74,13 @@ Quatre précautions, peu coûteuses maintenant et chères à rattraper :
 - **Tout l'état sous un seul dossier** (`VISION_DATA`, par défaut `data/`) : base, images, rien ailleurs. Ce sera le volume Docker.
 - **Aucune dépendance au poste** dans le noyau : pas d'Apple Vision, pas de chemin macOS. Un NAS n'a en général pas de GPU : les fournisseurs y seront distants (cloud, ou Ollama sur un Mac du réseau), ce que l'adresse configurable d'Ollama permet déjà.
 
-Cible décidée pour l'itération 2 : image Docker sur un NAS, derrière le proxy inverse du NAS qui porte le HTTPS. Le service parle donc HTTP simple dans le conteneur ; l'authentification sera faite par l'application, le proxy ne filtrant pas les accès. Conséquences à traiter dans le design de l'itération 2, pas ici : écoute sur toutes les interfaces du conteneur (levée du verrou ci-dessus), confiance limitée aux en-têtes `X-Forwarded-*` du proxy, cookies `Secure`, limitation des tentatives de connexion, image multi-architecture (x86-64 et ARM selon le modèle de NAS).
+Cible décidée pour l'itération 2 : image Docker sur un NAS, derrière le proxy inverse du NAS qui porte le HTTPS. Le service parle donc HTTP simple dans le conteneur ; l'authentification sera faite par l'application, le proxy ne filtrant pas les accès. Conséquences à traiter dans le design de l'itération 2, pas ici : écoute sur toutes les interfaces du conteneur (levée du verrou ci-dessus), nom public du proxy à faire accepter par le contrôle de l'en-tête `Host` (seuls les noms locaux passent aujourd'hui), confiance limitée aux en-têtes `X-Forwarded-*` du proxy, cookies `Secure`, limitation des tentatives de connexion, image multi-architecture (x86-64 et ARM selon le modèle de NAS).
 
 *Alternative :* faire l'authentification dès maintenant — écarté : sans interface, elle ne protège rien d'utile, et son design (sessions, comptes, proxy HTTPS ou VPN) dépend de l'interface.
 
 ## Risks / Trade-offs
 
-- [`node:sqlite` encore jeune] → accès à la base isolé dans un seul module, remplaçable par `better-sqlite3`.
+- [`node:sqlite` encore jeune] → les requêtes sur la base sont isolées dans `src/store/`, remplaçable par `better-sqlite3` ; le verrou du service (`src/api/lock.ts`) s'appuie aussi sur `node:sqlite` et serait à remplacer avec lui.
 - [Divergence avec les fournisseurs de l'extension après copie] → acceptée ; le branchement de l'extension sur le service, prévu ensuite, supprimera le doublon.
 - [Modèles locaux lents sur ce poste] → file d'attente, délai configurable, URL Ollama configurable vers une autre machine.
 - [Données personnelles dans les jeux de test] → `data/` ignoré, tests sur données fictives, rapports sans valeurs.

@@ -3,4 +3,7 @@ node_modules/
 dist/
 *.sqlite*
 .env*
+# Jeux relus : noms et images.
+*.jsonl
+!.env.example
 .DS_Store

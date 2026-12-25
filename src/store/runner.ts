@@ -1,0 +1,154 @@
+// Traitement de la file : un travail à la fois, dans l'ordre de soumission.
+import { setTimeout as delay } from "node:timers/promises";
+import { renderPrompt, validateData } from "../profiles/index.ts";
+import type { Profile, Provider, Runner } from "../types.ts";
+import type { LocalStore, Task } from "./store.ts";
+import { PROVIDER_ERROR_CODES } from "../shared/errors.ts";
+import { resolveTarget } from "../shared/target.ts";
+import { DEFAULT_PROVIDER } from "../providers/index.ts";
+
+export const DEFAULT_TIMEOUT_MS = 15 * 60_000;
+const DEFAULT_POLL_MS = 1000;
+const MAX_RETRY_MS = 30_000;
+// Codes SQLite d'une base momentanément inaccessible : occupée, verrouillée, erreur d'E/S, disque plein.
+const TRANSIENT_SQLITE = new Set([5, 6, 10, 13]);
+
+export interface RunnerDeps {
+  profiles: Map<string, Profile>;
+  getProvider: (id: string) => Provider;
+  ollamaUrl?: string;
+  pollMs?: number; // détection des soumissions faites par un autre processus
+  logError?: (message: string) => void;
+}
+
+const isTransient = (error: unknown) =>
+  TRANSIENT_SQLITE.has(((error as { errcode?: number }).errcode ?? 0) & 0xff);
+
+const isProviderCode = (code: string) => (PROVIDER_ERROR_CODES as readonly string[]).includes(code);
+
+function toJobError(error: unknown, logError: (message: string) => void) {
+  const { code, raw } = Object(error) as { code?: unknown; raw?: unknown };
+  let message = error instanceof Error ? error.message : String(error);
+  // Une erreur système (ENOENT, SQLite…) cite des chemins du serveur : son détail reste au journal.
+  if (typeof code === "string" && !isProviderCode(code)) {
+    logError(`File d'attente : ${message}`);
+    message = `erreur interne (${code}), détail dans le journal du service`;
+  }
+  return {
+    code: typeof code === "string" && isProviderCode(code) ? code : "provider",
+    message,
+    raw: typeof raw === "string" ? raw : undefined,
+  };
+}
+
+export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
+  const { queue } = store;
+  const logError = deps.logError ?? console.error;
+  const pollMs = deps.pollMs ?? DEFAULT_POLL_MS;
+  // Un seul processus traite la file : ce qui est « en cours » ici vient d'un arrêt précédent.
+  queue.recover();
+
+  let stopped = false;
+  let current: AbortController | undefined;
+  let working: Promise<void> | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let unsubscribe: (() => void) | undefined;
+
+  // Écrit l'issue d'un travail. Base momentanément inaccessible : le résultat est gardé et l'écriture
+  // réessayée jusqu'à l'arrêt, sans rappeler le modèle.
+  async function persist(write: () => void, signal: AbortSignal): Promise<void> {
+    for (let wait = pollMs; ; wait = Math.min(wait * 2, MAX_RETRY_MS)) {
+      try {
+        return write();
+      } catch (error) {
+        if (signal.aborted || !isTransient(error)) throw error;
+        logError(`File d'attente : écriture impossible (${(error as Error).message}), nouvel essai.`);
+        await delay(wait, undefined, { signal }).catch(() => {});
+      }
+    }
+  }
+
+  // Appelle le modèle et rend l'écriture à faire.
+  async function extract(task: Task, signal: AbortSignal): Promise<() => void> {
+    const profile = deps.profiles.get(task.profileId);
+    if (!profile) throw new Error(`profil inconnu : ${task.profileId}`);
+    const provider = deps.getProvider(task.provider);
+    const result = await provider.extract({
+      image: queue.readImage(task.sha256),
+      mime: task.mime,
+      prompt: renderPrompt(profile, { previous: task.previous }),
+      schema: profile.schema,
+      model: resolveTarget(profile, { provider: provider.id, model: task.model }, {
+        getProvider: deps.getProvider,
+        defaultProvider: DEFAULT_PROVIDER,
+      }).model,
+      baseUrl: provider.id === "ollama" ? deps.ollamaUrl : undefined,
+      timeoutMs: profile.settings.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      signal,
+    });
+    const validation = validateData(profile, result.data);
+    if (!validation.ok) {
+      const message = `sortie non conforme au schéma : ${validation.errors.join(" ; ")}`;
+      return () => queue.fail(task.jobId, { code: "invalid_output", message, raw: result.raw });
+    }
+    const extraction = {
+      data: validation.data, raw: result.raw, provider: provider.id, model: result.model,
+      profileId: profile.id, profileVersion: profile.version, durationMs: result.durationMs,
+    };
+    return () => queue.complete(task.jobId, extraction);
+  }
+
+  async function runTask(task: Task): Promise<void> {
+    const controller = new AbortController();
+    const { signal } = controller;
+    current = controller;
+    queue.track(task.jobId, controller);
+    try {
+      await persist(await extract(task, signal), signal);
+    } catch (error) {
+      // Interrompu par cancel() (déjà « annulé ») ou par stop() (retour en attente) : pas une erreur.
+      if (signal.aborted) queue.requeue(task.jobId);
+      else {
+        const jobError = toJobError(error, logError);
+        await persist(() => queue.fail(task.jobId, jobError), signal);
+      }
+    } finally {
+      queue.release(task.jobId);
+      current = undefined;
+    }
+  }
+
+  async function processPending(): Promise<void> {
+    await null; // la soumission ou la relance répond avant que le travail soit pris
+    for (let task; !stopped && (task = queue.claim()); ) await runTask(task);
+  }
+
+  // Une seule boucle active, quel que soit le nombre d'appelants.
+  const work = () => (working ??= processPending().finally(() => (working = undefined)));
+  const wake = () => {
+    work().catch((error: Error) => logError(`File d'attente : ${error.message}`));
+  };
+
+  return {
+    start() {
+      if (timer) return;
+      stopped = false;
+      unsubscribe = queue.onQueued(wake);
+      timer = setInterval(wake, pollMs);
+      wake();
+    },
+    async stop() {
+      stopped = true;
+      clearInterval(timer);
+      timer = undefined;
+      unsubscribe?.();
+      current?.abort();
+      await working?.catch(() => {});
+    },
+    async drain() {
+      stopped = false;
+      do await work();
+      while (!stopped && queue.hasPending());
+    },
+  };
+}
