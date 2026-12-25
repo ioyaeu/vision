@@ -40,11 +40,15 @@ export interface CloudSpec {
   exhausted?: (body: string) => boolean;
 }
 
-function readKey(variable: string): string {
-  const key = process.env[variable]?.trim();
-  if (!key) throw new ProviderError("missing_key", `Clé absente : définissez la variable d'environnement ${variable}.`);
+// Clé donnée par l'appelant (clé enregistrée dans les réglages), sinon variable d'environnement.
+function readKey(variable: string, given?: string): string {
+  const explicit = given?.trim();
+  const key = explicit || process.env[variable]?.trim();
+  if (!key) {
+    throw new ProviderError("missing_key", `Clé absente : définissez la variable d'environnement ${variable} ou enregistrez une clé dans les réglages.`);
+  }
   if (/[^\x21-\x7e]/.test(key)) {
-    throw new ProviderError("auth", `La variable ${variable} contient des caractères invalides.`);
+    throw new ProviderError("auth", explicit ? "La clé donnée contient des caractères invalides." : `La variable ${variable} contient des caractères invalides.`);
   }
   return key;
 }
@@ -186,7 +190,7 @@ export function createCloudProvider(spec: CloudSpec, options: CloudOptions = {})
     const { signal } = deadline;
     try {
       signal.throwIfAborted();
-      const key = readKey(spec.keyVariable);
+      const key = readKey(spec.keyVariable, request.apiKey);
       const call = spec.call(request, model, key);
       const url = parseUrl(endpoint(request.baseUrl, spec.baseUrl) + call.path);
       const target: Target = { url, label: spec.label, signal };

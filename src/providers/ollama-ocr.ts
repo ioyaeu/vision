@@ -4,6 +4,8 @@
 import { APPLE_VISION, readWithAppleVision } from "./apple-vision.ts";
 import { ProviderError, createDeadline, parseModelJson, parseUrl } from "./common.ts";
 import type { Target } from "./http.ts";
+import { splitModel } from "../shared/passes.ts";
+import type { Passes } from "../shared/passes.ts";
 import { NUM_CTX, NUM_PREDICT, assertLocalName, chat, checkModel, ollamaBaseUrl } from "./ollama.ts";
 import type { ExtractRequest, ExtractResult, Provider } from "../types.ts";
 
@@ -31,12 +33,12 @@ ${transcription}
 """
 ${withImage ? WITH_IMAGE : TEXT_ONLY}`;
 
-function parseModels(model: string): { reader: string; interpreter: string; withImage: boolean } {
-  const [reader, interpreter, mode, ...rest] = model.split("+");
-  if (!reader || !interpreter || (mode !== undefined && mode !== "image") || rest.length > 0) {
+function parseModels(model: string): Passes {
+  const passes = splitModel(model);
+  if (!passes) {
     throw new ProviderError("provider", `Modèle « ${model} » : « lecteur+interprète » ou « lecteur+interprète+image » est attendu.`);
   }
-  return { reader, interpreter, withImage: mode === "image" };
+  return passes;
 }
 
 // Des balises ou des numéros seuls ne donnent rien à interpréter.
@@ -99,4 +101,4 @@ async function extract(request: ExtractRequest): Promise<ExtractResult> {
   }
 }
 
-export const ollamaOcrProvider: Provider = { id: "ollama-ocr", local: true, defaultModel: DEFAULT_MODEL, extract };
+export const ollamaOcrProvider: Provider = { id: "ollama-ocr", local: true, defaultModel: DEFAULT_MODEL, doublePassOf: "ollama", extract };

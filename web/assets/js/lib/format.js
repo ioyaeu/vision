@@ -24,7 +24,8 @@ export function formatBytes(bytes, locale) {
   if (typeof bytes !== "number" || !Number.isFinite(bytes)) return "";
   if (bytes < 1000) return new Intl.NumberFormat(locale, { style: "unit", unit: "byte", unitDisplay: "long" }).format(bytes);
   if (bytes < 1e6) return unit(locale, "kilobyte").format(bytes / 1e3);
-  return unit(locale, "megabyte", 1).format(bytes / 1e6);
+  if (bytes < 1e9) return unit(locale, "megabyte", 1).format(bytes / 1e6);
+  return unit(locale, "gigabyte", 1).format(bytes / 1e9);
 }
 
 export function formatNumber(value, locale) {

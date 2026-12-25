@@ -4,6 +4,7 @@ import { clear, h, storage } from "./dom.js";
 import { createTranslator, pickLocale, SUPPORTED } from "./lib/messages.js";
 import * as queue from "./screens/queue.js";
 import * as review from "./screens/review.js";
+import * as settings from "./screens/settings.js";
 import * as submit from "./screens/submit.js";
 
 const HOME = "#/travaux";
@@ -71,6 +72,7 @@ function screenFor({ parts }) {
   if (parts[0] === "travaux" && parts.length === 1) return queue;
   if (parts[0] === "travaux" && parts.length === 2 && /^[1-9]\d{0,14}$/.test(parts[1])) return review;
   if (parts[0] === "soumettre" && parts.length === 1) return submit;
+  if (parts[0] === "reglages" && parts.length === 1) return settings;
   return null;
 }
 

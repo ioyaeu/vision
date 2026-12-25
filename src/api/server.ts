@@ -3,11 +3,14 @@ import { isObject } from "../shared/guards.ts";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { finished } from "node:stream/promises";
-import type { Job, JobFilter, JobState, ListRange, NewPage, Profile, Provider } from "../types.ts";
+import { joinModel, splitModel } from "../shared/passes.ts";
+import type { Job, JobFilter, JobState, ListRange, NewPage, NewPreset, PresetResult, PresetStore, Profile, Provider } from "../types.ts";
 import { integer, WEB_DIR } from "./config.ts";
 import { detectImageMime } from "./images.ts";
-import { isLocalHostHeader } from "./loopback.ts";
+import { isLocalHostHeader, isLoopbackAddress } from "./loopback.ts";
 import type { ServiceStore } from "./modules.ts";
+import { SettingsError } from "./settings.ts";
+import type { ProviderSettings } from "./settings.ts";
 import { CONTENT_SECURITY_POLICY, readAsset, readIndex } from "./static.ts";
 import type { StaticFile } from "./static.ts";
 import { AUTHOR, resolveTarget } from "./submission.ts";
@@ -26,12 +29,20 @@ export interface ApiDeps {
   logError?: (message: string) => void;
   /** Dossier de l'interface web (par défaut web/ du dépôt). */
   webDir?: string;
+  /** Clés, test de connexion et modèles des fournisseurs ; sans lui, ces routes répondent 404. */
+  settings?: ProviderSettings;
+  /** Montages nommés ; sans eux, ces routes répondent 404. */
+  presets?: PresetStore;
+  /** Adresse du client, à la place de celle de sa connexion (essais). */
+  remoteAddress?: (req: IncomingMessage) => string | undefined;
 }
 
 const MAX_REVIEW_BYTES = 5 * 1024 * 1024;
 const MAX_LOOKUP_BYTES = 256 * 1024;
 const MAX_LOOKUP = 1000;
 const MAX_TEXT = 200;
+const MAX_SETTINGS_BYTES = 16 * 1024;
+const MAX_PRESET_NAME = 100;
 const MAX_LIMIT = 1000;
 const MAX_OFFSET = 1_000_000_000;
 const JOB_STATES: JobState[] = ["pending", "running", "done", "error", "cancelled"];
@@ -126,25 +137,73 @@ function decodePages(pages: unknown, maxImageBytes: number): NewPage[] {
   return pages.map((page, index) => decodePage(page, index, maxImageBytes));
 }
 
+interface TargetFields { provider?: string; model?: string; reader?: string; withImage?: boolean }
+
+// Fournisseur, modèle et, en double passe, lecteur et option « avec l'image » : types seulement.
+function targetFields(body: Record<string, unknown>): TargetFields {
+  const { provider, model, reader, withImage } = body;
+  for (const [key, value] of Object.entries({ provider, model, reader })) {
+    if (value !== undefined && (typeof value !== "string" || value === "" || value.length > MAX_TEXT || /\p{Cc}/u.test(value))) {
+      throw invalid(`« ${key} » doit être un texte de ${MAX_TEXT} caractères au plus.`);
+    }
+  }
+  if (withImage !== undefined && typeof withImage !== "boolean") throw invalid("« withImage » vaut true ou false.");
+  return { provider, model, reader, withImage } as TargetFields;
+}
+
+/**
+ * Modèle à enregistrer. En double passe, « reader » et « model » (l'interprète) deviennent le nom
+ * composé « lecteur+interprète[+image] », qui reste accepté tel quel dans « model ».
+ */
+function composeModel(provider: Provider, { model, reader, withImage }: TargetFields): string | undefined {
+  const double = provider.doublePassOf !== undefined;
+  if (reader === undefined) {
+    if (withImage === true) throw invalid("« withImage » demande un lecteur (« reader ») : il ne vaut qu'en double passe.");
+    if (double && model !== undefined && !splitModel(model)) {
+      throw invalid(`${provider.id} : « model » doit nommer « lecteur+interprète » ou « lecteur+interprète+image », ou être accompagné de « reader ».`);
+    }
+    return model;
+  }
+  if (!double) throw invalid(`« reader » ne vaut que pour un fournisseur à double passe ; ${provider.id} lit la page en une passe.`);
+  if (model === undefined) throw invalid("En double passe, « model » nomme l'interprète : il est requis avec « reader ».");
+  if (reader.includes("+") || model.includes("+")) throw invalid("Avec « reader », ni le lecteur ni l'interprète ne contiennent « + ».");
+  return joinModel({ reader, interpreter: model, withImage: withImage === true });
+}
+
+function knownProvider(deps: ApiDeps, id: string): Provider {
+  try {
+    return deps.getProvider(id);
+  } catch (error) {
+    throw new HttpError(400, "unknown_provider", (error as Error).message);
+  }
+}
+
+/** Ajoute lecteur, interprète et option à ce qui porte un nom composé de double passe. */
+function withPasses<T extends { provider: string; model?: string }>(deps: ApiDeps, item: T): T {
+  if (item.model === undefined) return item;
+  let double = false;
+  try {
+    double = deps.getProvider(item.provider).doublePassOf !== undefined;
+  } catch {
+    // fournisseur retiré depuis : le travail s'affiche tel qu'il est enregistré
+  }
+  const passes = double ? splitModel(item.model) : null;
+  return passes ? { ...item, ...passes } : item;
+}
+
 const submitDocument: Handler = async ({ deps, req }) => {
   const body = await readJson(req, deps.maxBodyBytes ?? 4 * deps.maxImageBytes);
   if (!isObject(body)) throw invalid("Un objet JSON est attendu.");
-  const { profile: profileId, provider, model, pages } = body;
+  const { profile: profileId, pages } = body;
   if (typeof profileId !== "string") throw invalid("« profile » est requis.");
-  for (const [key, value] of Object.entries({ provider, model })) {
-    if (value !== undefined && (typeof value !== "string" || value === "")) throw invalid(`« ${key} » doit être un texte.`);
-  }
+  const fields = targetFields(body);
   const name = optionalText(body.name, "name");
   const reference = optionalText(body.reference, "reference");
   if (!Array.isArray(pages) || pages.length === 0) throw invalid("« pages » doit contenir au moins une image.");
   const profile = deps.profiles.get(profileId);
   if (!profile) throw new HttpError(400, "unknown_profile", `Profil inconnu : ${profileId}`);
-  let target;
-  try {
-    target = resolveTarget(profile, { provider: provider as string | undefined, model: model as string | undefined }, deps);
-  } catch (error) {
-    throw new HttpError(400, "unknown_provider", (error as Error).message);
-  }
+  const chosen = knownProvider(deps, fields.provider ?? profile.settings.provider ?? deps.defaultProvider);
+  const target = resolveTarget(profile, { provider: fields.provider, model: composeModel(chosen, fields) }, deps);
   const result = deps.store.submit({
     profileId: profile.id, profileVersion: profile.version, ...target, author: AUTHOR,
     pages: decodePages(pages, deps.maxImageBytes),
@@ -185,7 +244,7 @@ function findJob({ deps, params }: Context): Job {
 function jobView(deps: ApiDeps, id: number): unknown {
   const job = deps.store.getJob(id)!;
   const progress = deps.store.documentProgress(job.documentId);
-  return { ...job, progress, diff: deps.store.diff?.(id) ?? undefined };
+  return { ...withPasses(deps, job), progress, diff: deps.store.diff?.(id) ?? undefined };
 }
 
 // Pagination facultative : sans « limit », toute la liste est rendue.
@@ -237,6 +296,79 @@ function changeState(action: "cancel" | "retry", refusal: string): Handler {
   };
 }
 
+// --- Réglages : clés, test de connexion, modèles, montages ---
+
+function settingsOf(deps: ApiDeps): ProviderSettings {
+  if (!deps.settings) throw notFound("Réglages indisponibles.");
+  return deps.settings;
+}
+
+// Les erreurs des réglages portent leur code et un message sans clé : elles sont rendues telles quelles.
+async function settled<T>(work: () => T | Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof SettingsError) throw new HttpError(error.status, error.code, error.message);
+    throw error;
+  }
+}
+
+/** Tant qu'il n'y a pas de comptes, une clé ne s'écrit et ne se supprime que depuis ce poste. */
+function assertLocalClient({ deps, req }: Context): void {
+  const address = deps.remoteAddress ? deps.remoteAddress(req) : req.socket.remoteAddress;
+  if (!isLoopbackAddress(address)) {
+    throw new HttpError(403, "local_only", "Les clés d'API ne se règlent que depuis le poste qui héberge le service.");
+  }
+}
+
+const saveKey: Handler = async (context) => {
+  assertLocalClient(context);
+  const settings = settingsOf(context.deps);
+  const body = await readJson(context.req, MAX_SETTINGS_BYTES);
+  const status = await settled(() => settings.setKey(context.params[0], isObject(body) ? body.key : undefined));
+  return [200, { id: status.id, key: status.key }];
+};
+
+const removeKey: Handler = async (context) => {
+  assertLocalClient(context);
+  const status = await settled(() => settingsOf(context.deps).deleteKey(context.params[0]));
+  if (!status) throw notFound("Aucune clé enregistrée pour ce fournisseur.");
+  return [200, { id: status.id, key: status.key }];
+};
+
+const providerModels: Handler = ({ deps, query, params }) => {
+  const refresh = query.get("refresh") ?? "0";
+  if (!["", "0", "1", "true", "false"].includes(refresh)) throw invalid("« refresh » vaut 1 ou 0.");
+  return settled(async () => [200, await settingsOf(deps).models(params[0], refresh === "1" || refresh === "true")] as Result);
+};
+
+function presetsOf(deps: ApiDeps): PresetStore {
+  if (!deps.presets) throw notFound("Montages indisponibles.");
+  return deps.presets;
+}
+
+async function readPreset({ deps, req }: Context): Promise<NewPreset> {
+  const body = await readJson(req, MAX_SETTINGS_BYTES);
+  if (!isObject(body)) throw invalid("Un objet JSON est attendu.");
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (name === "" || name.length > MAX_PRESET_NAME || /\p{Cc}/u.test(name)) {
+    throw invalid(`« name » est requis : ${MAX_PRESET_NAME} caractères au plus, sans caractère de contrôle.`);
+  }
+  const fields = targetFields(body);
+  if (fields.provider === undefined) throw invalid("« provider » est requis.");
+  const provider = knownProvider(deps, fields.provider);
+  const model = composeModel(provider, fields);
+  const passes = provider.doublePassOf !== undefined ? splitModel(model) : null;
+  if (passes) return { name, provider: provider.id, model: passes.interpreter, reader: passes.reader, withImage: passes.withImage };
+  return { name, provider: provider.id, ...(model !== undefined && { model }) };
+}
+
+function presetReply(result: PresetResult, created: boolean): Result {
+  if (result.ok) return [created ? 201 : 200, result.preset];
+  if (result.reason === "name_taken") throw new HttpError(409, "name_taken", "Un montage porte déjà ce nom.");
+  throw notFound("Montage introuvable.");
+}
+
 const routes: [RegExp, Record<string, Handler>][] = [
   [/^\/$/, { GET: async ({ deps }) => servedFile(await readIndex(deps.webDir ?? WEB_DIR)) }],
   [/^\/assets\/(.+)$/, { GET: async ({ deps, params }) => servedFile(await readAsset(deps.webDir ?? WEB_DIR, params[0])) }],
@@ -248,14 +380,39 @@ const routes: [RegExp, Record<string, Handler>][] = [
   }],
   [/^\/providers$/, {
     GET: ({ deps }) => [200, {
-      providers: deps.listProviders().map(({ id, local, defaultModel }) =>
-        ({ id, local, defaultModel, default: id === deps.defaultProvider })),
+      providers: deps.listProviders().map(({ id, local, defaultModel, doublePassOf }) =>
+        ({ id, local, defaultModel, default: id === deps.defaultProvider, ...(doublePassOf !== undefined && { doublePassOf }) })),
     }],
+  }],
+  [/^\/providers\/([^/]+)\/models$/, { GET: providerModels }],
+  [/^\/settings\/providers$/, { GET: ({ deps }) => [200, { providers: settingsOf(deps).providers() }] }],
+  [/^\/settings\/providers\/([^/]+)\/key$/, { PUT: saveKey, DELETE: removeKey }],
+  [/^\/settings\/providers\/([^/]+)\/test$/, {
+    POST: ({ deps, params }) => settled(async () => [200, await settingsOf(deps).test(params[0])] as Result),
+  }],
+  [/^\/presets$/, {
+    GET: ({ deps }) => [200, { presets: presetsOf(deps).list() }],
+    POST: async (context) => {
+      const presets = presetsOf(context.deps);
+      return presetReply(presets.create(await readPreset(context)), true);
+    },
+  }],
+  [/^\/presets\/([^/]+)$/, {
+    PUT: async (context) => {
+      const presets = presetsOf(context.deps);
+      if (!ID.test(context.params[0])) throw notFound("Montage introuvable.");
+      return presetReply(presets.update(Number(context.params[0]), await readPreset(context)), false);
+    },
+    DELETE: ({ deps, params }) => {
+      if (!ID.test(params[0]) || !presetsOf(deps).delete(Number(params[0]))) throw notFound("Montage introuvable.");
+      return [204, undefined];
+    },
   }],
   [/^\/documents$/, {
     GET: ({ deps, query }) => {
       const q = optionalText(query.get("q"), "q");
-      return [200, deps.store.listDocuments(q === undefined ? {} : { q }, listRange(query))];
+      const { documents, total } = deps.store.listDocuments(q === undefined ? {} : { q }, listRange(query));
+      return [200, { documents: documents.map((document) => withPasses(deps, document)), total }];
     },
     POST: submitDocument,
   }],
@@ -268,7 +425,7 @@ const routes: [RegExp, Record<string, Handler>][] = [
     GET: ({ deps, query }) => {
       const filter = jobFilter(query);
       const range = listRange(query);
-      return [200, { jobs: deps.store.listJobs(filter, range), total: deps.store.countJobs(filter) }];
+      return [200, { jobs: deps.store.listJobs(filter, range).map((job) => withPasses(deps, job)), total: deps.store.countJobs(filter) }];
     },
   }],
   [/^\/jobs\/([^/]+)$/, { GET: (context) => [200, jobView(context.deps, findJob(context).id)] }],
@@ -344,7 +501,7 @@ async function handle(deps: ApiDeps, req: IncomingMessage, res: ServerResponse):
     res.setHeader("vary", "Origin");
   }
   if (req.method === "OPTIONS") {
-    res.setHeader("access-control-allow-methods", "GET, POST");
+    res.setHeader("access-control-allow-methods", "GET, POST, PUT, DELETE");
     res.setHeader("access-control-allow-headers", "content-type");
     res.setHeader("access-control-max-age", "600");
     send(res, 204);

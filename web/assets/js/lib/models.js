@@ -1,0 +1,101 @@
+// Choix d'un fournisseur et de ses modèles : double passe, modèle proposé par défaut, montages, état d'une clé.
+
+/** Nom composé « lecteur+interprète[+image] » de la double passe ; null si ce n'en est pas un. */
+export function splitModel(model) {
+  if (typeof model !== "string") return null;
+  const [reader, interpreter, mode, ...rest] = model.split("+");
+  if (!reader || !interpreter || (mode !== undefined && mode !== "image") || rest.length > 0) return null;
+  return { reader, interpreter, withImage: mode === "image" };
+}
+
+export function joinModel({ reader, interpreter, withImage }) {
+  return `${reader}+${interpreter}${withImage ? "+image" : ""}`;
+}
+
+/**
+ * Fournisseurs à proposer. La variante en double passe d'un fournisseur n'est pas un choix de plus :
+ * elle devient le mode « double passe » de celui-ci.
+ */
+export function providerChoices(providers) {
+  const list = Array.isArray(providers) ? providers : [];
+  const ids = new Set(list.map((provider) => provider.id));
+  const variant = (provider) => ({ id: provider.id, defaultModel: provider.defaultModel ?? "" });
+  return list.flatMap((provider) => {
+    const base = { id: provider.id, local: provider.local === true, defaultModel: provider.defaultModel ?? "", default: provider.default === true };
+    if (provider.doublePassOf !== undefined && provider.doublePassOf !== null) {
+      // Sans son fournisseur de lecture directe, la double passe reste proposée seule.
+      return ids.has(provider.doublePassOf) ? [] : [{ ...base, doublePass: variant(provider) }];
+    }
+    const double = list.find((candidate) => candidate.doublePassOf === provider.id);
+    return [{ ...base, doublePass: double ? variant(double) : null }];
+  });
+}
+
+/**
+ * Modèle à proposer : celui voulu s'il est disponible, sinon le premier de la liste qui convient
+ * (`substituted` et `missing` le signalent). Liste indisponible ou vide : le modèle voulu est gardé.
+ * `vision: false` admet les modèles qui ne lisent pas d'images (interprète sans l'image).
+ */
+export function pickModel(models, wanted, { vision = true, avoid } = {}) {
+  const candidates = (Array.isArray(models) ? models : []).filter((model) => !vision || model.vision !== false);
+  const asked = typeof wanted === "string" ? wanted : "";
+  if (candidates.length === 0) return { id: asked, substituted: false };
+  if (asked !== "" && candidates.some((model) => model.id === asked)) return { id: asked, substituted: false };
+  // `avoid` (le lecteur du système) n'est proposé d'office que si rien d'autre ne convient.
+  const first = (candidates.find((model) => model.id !== avoid) ?? candidates[0]).id;
+  return asked === "" ? { id: first, substituted: false } : { id: first, substituted: true, missing: asked };
+}
+
+/** Interprètes proposables : tous quand l'image ne leur est pas transmise, sinon ceux qui lisent des images. */
+export function interpreterChoices(interpreters, withImage) {
+  const list = Array.isArray(interpreters) ? interpreters : [];
+  return withImage ? list.filter((model) => model.vision !== false) : list;
+}
+
+const trimmed = (value) => (typeof value === "string" ? value.trim() : "");
+
+/** Champs de l'API ({ provider, model?, reader?, withImage? }) pour une sélection de l'écran. */
+export function toTarget(selection, providers) {
+  const choice = providerChoices(providers).find((item) => item.id === selection.provider);
+  if (selection.mode === "double" && choice?.doublePass) {
+    const reader = trimmed(selection.reader);
+    const interpreter = trimmed(selection.interpreter);
+    if (reader === "" || interpreter === "") return { provider: choice.doublePass.id };
+    return { provider: choice.doublePass.id, model: interpreter, reader, withImage: selection.withImage === true };
+  }
+  const model = trimmed(selection.model);
+  return model === "" ? { provider: selection.provider } : { provider: selection.provider, model };
+}
+
+/** Sélection de l'écran pour des champs de l'API (montage, réglage d'un profil) ; null si le fournisseur est inconnu. */
+export function toSelection(target, providers) {
+  const list = Array.isArray(providers) ? providers : [];
+  const provider = list.find((item) => item.id === target?.provider);
+  if (!provider) return null;
+  if (provider.doublePassOf !== undefined && provider.doublePassOf !== null) {
+    const base = list.some((item) => item.id === provider.doublePassOf) ? provider.doublePassOf : provider.id;
+    const passes = trimmed(target.reader) !== ""
+      ? { reader: trimmed(target.reader), interpreter: trimmed(target.model), withImage: target.withImage === true }
+      : splitModel(target.model) ?? splitModel(provider.defaultModel) ?? { reader: "", interpreter: "", withImage: false };
+    return { provider: base, mode: "double", model: "", ...passes };
+  }
+  return { provider: provider.id, mode: "direct", model: trimmed(target.model) || (provider.defaultModel ?? ""), reader: "", interpreter: "", withImage: false };
+}
+
+/** Vrai quand on quitte un fournisseur local pour un fournisseur distant ; faux au premier affichage. */
+export function crossesToRemote(wasLocal, isLocal) {
+  return wasLocal === true && isLocal === false;
+}
+
+/** Durée médiane mesurée sur ce poste pour un modèle (GET /queue), ou null. */
+export function medianFor(medians, id) {
+  if (medians === null || typeof medians !== "object" || !Object.hasOwn(medians, id)) return null;
+  return typeof medians[id] === "number" && Number.isFinite(medians[id]) ? medians[id] : null;
+}
+
+/** État d'une clé d'API : absente, de l'environnement, enregistrée, ou enregistrée mais illisible. */
+export function keyState(key) {
+  if (key?.source === "env") return "env";
+  if (key?.source === "stored") return key.unreadable === true ? "unreadable" : "stored";
+  return "none";
+}

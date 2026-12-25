@@ -26,6 +26,9 @@ Sur macOS, la détection de document d'Apple Vision peut être utilisée quand l
 ### D6. Un seul cadre : la page
 La détection vise la feuille, pas le bloc de texte : une mention en marge ou un numéro de page ne doivent pas être perdus. Quand plusieurs rectangles sont candidats (page suivante visible, panneau de la visionneuse), le plus grand rectangle de papier entier est retenu. Un cadre validé sur une page peut être appliqué à toutes les pages d'un document, utile pour une série de captures identiques.
 
+### D7. Recadrer avant l'envoi
+L'outil de cadre et de rotation est d'abord dans l'écran de soumission, parce que le gain de temps se joue à la lecture par le modèle : un clic sur une vignette ouvre la page avec le cadre proposé. « Appliquer à tout le dossier » et « détecter pour chaque page » traitent une série. La préparation part avec la page à la soumission ; le service garde l'original et prépare l'image avant de l'envoyer au modèle. Le même outil reste disponible dans l'écran de relecture.
+
 ### D4. Une préparation modifiée ne relance rien d'elle-même
 Changer la rotation ou le cadre après une extraction marque l'essai comme fait sur une autre préparation ; relancer est un choix de l'utilisateur.
 

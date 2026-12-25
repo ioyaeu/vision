@@ -67,6 +67,10 @@ L'interface SHALL permettre de soumettre des images en choisissant le profil, le
 - **WHEN** un dossier de plusieurs centaines d'images est choisi
 - **THEN** les images sont envoyées par lots, le traitement commence avant la fin de l'envoi et l'interface reste réactive
 
+#### Scenario: Choix des pages
+- **WHEN** l'utilisateur décoche des pages, ou utilise « tout sélectionner », « tout désélectionner » ou la sélection d'une plage
+- **THEN** seules les pages cochées sont envoyées, dans l'ordre des noms, et le nombre annoncé avant l'envoi est celui de la sélection
+
 #### Scenario: Envoi interrompu
 - **WHEN** l'envoi d'un dossier est coupé puis repris
 - **THEN** seules les pages manquantes sont envoyées

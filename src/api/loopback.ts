@@ -14,6 +14,14 @@ function isLoopbackHost(host: string): boolean {
   return isIPv6(host) && loopback.check(host, "ipv6");
 }
 
+/** Vrai si l'adresse d'un client (celle de sa connexion) est sur la boucle locale ; IPv4 portée par IPv6 comprise. */
+export function isLoopbackAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
+  const plain = mapped ? mapped[1]! : address;
+  return (isIPv4(plain) || isIPv6(plain)) && isLoopbackHost(plain);
+}
+
 export function assertLoopbackHost(host: string): void {
   if (isLoopbackHost(host)) return;
   throw new Error(

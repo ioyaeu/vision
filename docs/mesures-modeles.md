@@ -87,3 +87,30 @@ Sur les mêmes 41 pages françaises, passer l'image par `CIDocumentEnhancer` ava
 change rien : 46 % sans filtre, 45 % avec la force 1, 46 % avec la force 3 (avec la force 1,
 12 pages mieux lues et 12 moins bien). Les images essayées sont des exports de 1500 px ; l'essai
 n'a pas été fait sur des numérisations en pleine taille.
+
+## Screen AI de Chrome, lecture seule
+
+Essai avec un prototype hors dépôt qui appelle la bibliothèque d'OCR que Chrome télécharge
+(composant « Screen AI » 153.8), sur les mêmes pages qu'Apple Vision. Même mesure : part des mots
+des valeurs relues retrouvés dans le texte lu.
+
+| Pages relues | Nombre | Apple Vision | Screen AI |
+| --- | --- | --- | --- |
+| français | 41 | 46 % | 49 % |
+| russe | 20 | 23 % | 23 % |
+| allemand | 11 | 34 % | 31 % |
+| serbe | 2 | 26 % | 19 % |
+| italien | 1 | 87 % | 87 % |
+
+Sur les pages françaises, Screen AI lit mieux les noms (52 % contre 45 %), les adresses (60 % contre
+55 %) et la nationalité (78 % contre 68 %), moins bien les noms des parents (27 % et 35 % contre 38 %
+et 42 %). Durée médiane : 0,7 s par page, contre 4 s.
+
+Sur l'image de synthèse multilingue, Screen AI lit les neuf lignes sans faute de lettre, serbe
+cyrillique et latin compris, là où Apple Vision échoue sur le serbe. Sur les deux pages serbes
+réelles, ce n'est pas confirmé : l'échantillon est trop petit.
+
+Les deux lecteurs sont donc proches sur ces pages ; Screen AI est six fois plus rapide et ne dépend
+pas de macOS. La bibliothèque et ses modèles appartiennent à Google et ne sont pas distribués avec
+ce projet.
+

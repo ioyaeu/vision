@@ -4,12 +4,17 @@ import { planBatches, splitBatch } from "../lib/batches.js";
 import { folderName, selectImages } from "../lib/files.js";
 import { formatBytes, formatDateTime } from "../lib/format.js";
 import { sha256Hex, toBase64 } from "../lib/hash.js";
-import { displayState } from "../lib/jobs.js";
 import { errorMessage } from "../lib/messages.js";
+import {
+  applyAll, applyRange, countSelected, defaultSelected, invert, isSendable, knownKind, knownSummary, selectByKnown,
+} from "../lib/selection.js";
+import { createModelPicker } from "../model-picker.js";
 
 const LOOKUP_CHUNK = 1000;
 const NAME_MAX = 200;
-const STATUS_BADGE = { ready: "neutral", known: "success", queued: "accent", sent: "success", failed: "danger" };
+const STATUS_BADGE = { ready: "neutral", skipped: "neutral", queued: "accent", sent: "success", failed: "danger" };
+// Page déjà traitée : pastille avec libellé et bordure de la vignette, jamais la couleur seule.
+const KNOWN_BADGE = { reviewed: "success", extracted: "warning", running: "accent", error: "danger" };
 
 /** Lit toutes les entrées d'un dossier déposé (l'API les rend par paquets). */
 function readEntries(directory) {
@@ -64,23 +69,14 @@ export function mount(root, ctx) {
   let lookupFailed = false;
   let hashed = 0;
   let nameTouched = false;
-  let modelTouched = false;
-  let wasLocal = null;
+  let anchor = null; // dernière vignette cochée ou décochée : origine d'une plage (Maj+clic)
 
   ctx.setTitle(t("submit.title"));
 
   // --- Réglages ---
   const profileSelect = h("select", { id: "submit-profile", class: "select", onchange: () => applyProfile() });
-  const providerSelect = h("select", { id: "submit-provider", class: "select", onchange: () => applyProvider(true) });
-  const providerHint = h("p", { class: "field__help", id: "submit-provider-hint" });
-  providerSelect.setAttribute("aria-describedby", providerHint.id);
-  const modelInput = h("input", {
-    id: "submit-model", class: "input", type: "text", autocomplete: "off", spellcheck: "false", autocapitalize: "off",
-    "aria-describedby": "submit-model-hint",
-    oninput: () => {
-      modelTouched = true;
-    },
-  });
+  // Montage, fournisseur, mode et modèles : sélecteur commun, alimenté par l'API.
+  const picker = createModelPicker(ctx, { idPrefix: "submit" });
   const nameInput = h("input", {
     id: "submit-name", class: "input", type: "text", maxlength: String(NAME_MAX), autocomplete: "off", dir: "auto",
     oninput: () => {
@@ -88,7 +84,6 @@ export function mount(root, ctx) {
     },
   });
   const referenceInput = h("input", { id: "submit-reference", class: "input", type: "text", maxlength: String(NAME_MAX), autocomplete: "off", dir: "auto", "aria-describedby": "submit-reference-hint" });
-  const warning = h("div", { class: "notice notice--warning", role: "status", hidden: true });
   const settingsNote = h("p", { class: "notice notice--info", hidden: true, text: t("submit.existing.settings") });
 
   const field = (id, label, control, ...extra) =>
@@ -97,11 +92,9 @@ export function mount(root, ctx) {
     h("h2", { id: "submit-settings-title", class: "card__title", text: t("submit.settings") }),
     h("div", { class: "settings__grid" },
       field("submit-profile", t("submit.profile"), profileSelect),
-      field("submit-provider", t("submit.provider"), providerSelect, providerHint),
-      field("submit-model", t("submit.model"), modelInput, h("p", { class: "field__help", id: "submit-model-hint", text: t("submit.model.hint") })),
       field("submit-name", t("submit.name"), nameInput),
       field("submit-reference", t("submit.reference"), referenceInput, h("p", { class: "field__help", id: "submit-reference-hint", text: t("submit.reference.hint") }))),
-    warning, settingsNote);
+    picker.element, settingsNote);
 
   // --- Choix des images ---
   const folderInput = h("input", { type: "file", id: "submit-folder", class: "file-input", webkitdirectory: true, multiple: true, onchange: (event) => picked(event.target) });
@@ -134,9 +127,30 @@ export function mount(root, ctx) {
   const hashProgress = h("progress", { class: "progress-bar", hidden: true, "aria-label": t("submit.hashing.label") });
   const recognition = h("div", { class: "submit__recognition" });
   const grid = h("ul", { class: "tiles", "aria-label": t("submit.pages") });
+
+  // --- Sélection des pages à envoyer ---
+  const command = (label, next) => h("button", { type: "button", class: "btn btn--small", text: label, onclick: () => {
+    if (busy()) return;
+    setSelection(next(pages.map((page) => page.selected), pages.map(canSelect)));
+  } });
+  const selectionCount = h("p", { class: "selection__count", "aria-live": "polite" });
+  const selectionCommands = [
+    command(t("submit.selection.all"), (selected, changeable) => applyAll(selected, changeable, true)),
+    command(t("submit.selection.none"), (selected, changeable) => applyAll(selected, changeable, false)),
+    command(t("submit.selection.invert"), (selected, changeable) => invert(selected, changeable)),
+  ];
+  const knownText = h("p", { class: "selection__known-text" });
+  const knownCommands = [
+    command(t("submit.known.newOnly"), (_selected, changeable) => selectByKnown(pages, changeable, false)),
+    command(t("submit.known.alsoKnown"), (_selected, changeable) => selectByKnown(pages, changeable, true)),
+  ];
+  const knownBar = h("div", { class: "selection__known", hidden: true }, knownText, h("div", { class: "selection__actions" }, knownCommands));
+  const selectionBar = h("div", { class: "selection", role: "group", "aria-label": t("submit.selection"), hidden: true },
+    h("div", { class: "selection__row" }, selectionCount, h("div", { class: "selection__actions" }, selectionCommands)),
+    h("p", { class: "field__help", text: t("submit.selection.hint") }), knownBar);
   const images = h("section", { class: "card", "aria-labelledby": "submit-images-title" },
     h("h2", { id: "submit-images-title", class: "card__title", text: t("submit.images") }),
-    dropzone, summary, hashProgress, recognition, grid);
+    dropzone, summary, hashProgress, recognition, selectionBar, grid);
 
   // --- Envoi ---
   const sendButton = h("button", { type: "button", class: "btn btn--primary", disabled: true, onclick: () => send() });
@@ -180,45 +194,16 @@ export function mount(root, ctx) {
     page.url = null;
   }
 
-  // --- Profil, fournisseur, modèle ---
-  const currentProvider = () => providers.find((provider) => provider.id === providerSelect.value);
-
+  // --- Profil : son fournisseur et son modèle deviennent le choix détaillé du sélecteur ---
   function applyProfile() {
     const profile = profiles.find((item) => item.id === profileSelect.value);
-    const wantedProvider = profile?.settings?.provider;
-    if (wantedProvider && providers.some((provider) => provider.id === wantedProvider)) providerSelect.value = wantedProvider;
-    modelTouched = false;
-    applyProvider(true);
-    const wantedModel = profile?.settings?.model;
-    if (wantedModel && currentProvider()?.id === (wantedProvider ?? currentProvider()?.id)) modelInput.value = wantedModel;
-  }
-
-  function applyProvider(byUser) {
-    const provider = currentProvider();
-    if (!provider) return;
-    if (!modelTouched || modelInput.value.trim() === "") {
-      modelInput.value = provider.defaultModel ?? "";
-      modelTouched = false;
-    }
-    providerHint.textContent = t(provider.local ? "submit.provider.local" : "submit.provider.remote");
-    // L'avertissement n'apparaît qu'au passage d'un fournisseur local à un fournisseur distant.
-    if (byUser && wasLocal === true && !provider.local) {
-      clear(warning).append(
-        h("p", { text: t("submit.remoteWarning", { provider: provider.id }) }),
-        h("button", { type: "button", class: "btn btn--small", text: t("common.understood"), onclick: () => {
-          warning.hidden = true;
-          providerSelect.focus();
-        } }));
-      warning.hidden = false;
-    } else if (provider.local) {
-      warning.hidden = true;
-    }
-    wasLocal = provider.local;
+    const provider = profile?.settings?.provider ?? providers.find((item) => item.default)?.id ?? providers[0]?.id;
+    if (provider) picker.applyTarget({ provider, ...(profile?.settings?.model && { model: profile.settings.model }) });
   }
 
   async function loadSettings() {
     try {
-      [profiles, providers] = await Promise.all([ctx.profiles(), ctx.providers()]);
+      [profiles, providers] = await Promise.all([ctx.profiles(), ctx.providers(), picker.ready]);
     } catch (error) {
       if (destroyed) return;
       loadError.textContent = errorMessage(t, error);
@@ -227,15 +212,7 @@ export function mount(root, ctx) {
     }
     if (destroyed) return;
     for (const profile of profiles) profileSelect.append(h("option", { value: profile.id, text: `${profile.id} (${profile.version})` }));
-    for (const provider of providers) {
-      providerSelect.append(h("option", {
-        value: provider.id, selected: provider.default === true,
-        text: `${provider.id} — ${t(provider.local ? "submit.provider.localTag" : "submit.provider.remoteTag")}`,
-      }));
-    }
     applyProfile();
-    wasLocal = currentProvider()?.local ?? null;
-    warning.hidden = true;
     refresh();
   }
 
@@ -260,7 +237,7 @@ export function mount(root, ctx) {
       nameTouched = false;
     }
     pages = kept.map((item, index) => ({
-      index, file: item.file, name: item.name, size: item.size, sha: null, known: null, reprocess: false,
+      index, file: item.file, name: item.name, size: item.size, sha: null, known: null, selected: true,
       status: "ready", jobId: null, error: "", url: null, refs: null,
     }));
     for (const page of pages) {
@@ -276,6 +253,7 @@ export function mount(root, ctx) {
     observer.disconnect();
     for (const page of pages) releaseThumb(page);
     pages = [];
+    anchor = null;
     clear(grid);
     clear(recognition);
     documentId = null;
@@ -291,59 +269,83 @@ export function mount(root, ctx) {
     sendAlert.hidden = true;
   }
 
+  const sendOptions = () => ({ target, existingId: existing?.id ?? null });
+  /** Une page se coche tant qu'elle peut encore partir. */
+  const canSelect = (page) => isSendable(page, sendOptions());
+  /** Pages à envoyer : les pages cochées, dans l'ordre des noms. */
+  const included = (page) => page.selected && canSelect(page);
+
+  function setSelection(next) {
+    pages.forEach((page, index) => {
+      page.selected = next[index];
+    });
+    refresh();
+  }
+
+  /** Coche ou décoche une vignette ; avec Maj, toute la plage depuis la dernière vignette touchée. */
+  function toggle(page, value, shift) {
+    if (busy() || !canSelect(page)) return;
+    const selected = pages.map((item) => item.selected);
+    const next = shift && anchor !== null
+      ? applyRange(selected, pages.map(canSelect), anchor, page.index, value)
+      : selected.with(page.index, value);
+    anchor = page.index;
+    setSelection(next);
+  }
+
   function tile(page) {
     const image = h("img", { class: "tile__image", alt: "", hidden: true, decoding: "async", draggable: "false" });
     const status = h("div", { class: "tile__status" });
     const detail = h("div", { class: "tile__detail" });
+    const boxId = `page-select-${page.index}`;
+    // Case réelle, libellée par le nom du fichier : Espace la coche ou la décoche.
+    const box = h("input", { type: "checkbox", id: boxId, checked: true });
+    box.addEventListener("click", (event) => toggle(page, box.checked, event.shiftKey));
+    const thumb = h("div", { class: "tile__thumb" }, image);
+    // Un clic sur l'image vaut un clic sur la case.
+    thumb.addEventListener("click", (event) => toggle(page, !page.selected, event.shiftKey));
     const element = h("li", { class: "tile", dataset: { index: String(page.index) } },
-      h("div", { class: "tile__thumb" }, image),
+      thumb,
       h("div", { class: "tile__body" },
-        h("p", { class: "tile__name", text: page.name, title: page.name, dir: "auto" }),
+        h("div", { class: "check tile__check" }, box,
+          h("label", { for: boxId, class: "tile__name", text: page.name, title: page.name, dir: "auto" })),
         h("p", { class: "tile__size", text: formatBytes(page.size, locale) }),
         status, detail));
-    return { element, image, status, detail };
-  }
-
-  /** Une page part à l'envoi si elle est nouvelle, ou connue et marquée « retraiter ». */
-  function included(page) {
-    if (page.status === "sent" || page.status === "failed") return false;
-    if (!page.known) return true;
-    if (target === "existing") return page.known.documentId !== existing.id && page.reprocess;
-    return page.reprocess;
+    return { element, image, status, detail, box };
   }
 
   function renderTile(page) {
-    const { status, detail } = page.refs;
+    const { element, status, detail, box } = page.refs;
     clear(status);
     clear(detail);
-    let kind = page.status;
-    if (kind === "ready" && page.known && !included(page)) kind = "known";
-    else if (kind === "ready" && phase === "sending" && included(page)) kind = "queued";
-    status.append(badge(STATUS_BADGE[kind] ?? "neutral", t(`submit.page.${kind}`)));
+    const selectable = canSelect(page);
+    const sending = included(page);
+    box.checked = sending;
+    box.disabled = busy() || !selectable;
+    element.classList.toggle("is-selected", sending);
+
+    const pending = page.status === "ready";
+    const kind = pending ? knownKind(page.known) : null;
+    for (const name of Object.keys(KNOWN_BADGE)) element.classList.toggle(`tile--${name}`, kind === name);
+    if (kind) status.append(badge(KNOWN_BADGE[kind], t(`submit.known.${kind}`)));
+    let state = page.status;
+    if (pending) state = !sending ? "skipped" : phase === "sending" ? "queued" : "ready";
+    status.append(badge(STATUS_BADGE[state] ?? "neutral", t(`submit.page.${state}`)));
+
     if (page.status === "failed") detail.append(h("p", { class: "tile__error", text: page.error }));
     if (page.status === "sent" && page.jobId) {
       detail.append(h("a", { class: "link", href: `#/travaux/${page.jobId}`, target: "_blank", rel: "noopener", text: t("submit.page.open") }));
     }
-    if (page.known && page.status === "ready") {
+    if (kind) {
       const known = page.known;
-      const state = displayState({ state: known.state, reviews: known.reviews });
+      // Document, date et modèle de l'extraction existante, puis le lien vers son travail.
       detail.append(h("p", { class: "tile__known", dir: "auto" },
-        [t(`state.${state}`), formatDateTime(known.createdAt, locale), known.profileId, known.usedModel, known.documentName].filter(Boolean).join(" · ")));
+        [known.documentName, formatDateTime(known.createdAt, locale), known.usedModel].filter(Boolean).join(" · ")));
       detail.append(h("a", {
-        class: "link", href: `#/travaux/${known.jobId}`, target: "_blank", rel: "noopener", text: t("submit.page.openExisting"),
-        "aria-label": t("submit.page.openExisting.label", { page: page.name }),
+        class: "link", href: `#/travaux/${known.jobId}`, target: "_blank", rel: "noopener", text: t("submit.known.open"),
+        "aria-label": t("submit.known.open.label", { page: page.name }),
       }));
-      const sameDocument = target === "existing" && known.documentId === existing.id;
-      if (!sameDocument) {
-        const id = `reprocess-${page.index}`;
-        detail.append(h("div", { class: "check" },
-          h("input", { type: "checkbox", id, checked: page.reprocess, disabled: busy(), onchange: (event) => {
-            page.reprocess = event.target.checked;
-            refresh(false);
-            renderTile(page);
-          } }),
-          h("label", { for: id, text: t("submit.page.reprocess") })));
-      }
+      if (!selectable) detail.append(h("p", { class: "tile__known", text: t("submit.known.sameDocument") }));
     }
   }
 
@@ -375,6 +377,8 @@ export function mount(root, ctx) {
         if (destroyed || mine !== token) return;
       }
       for (const page of pages) page.known = known.get(page.sha) ?? null;
+      // Les pages déjà traitées sont décochées par défaut.
+      for (const page of pages) page.selected = defaultSelected(page);
     } catch {
       if (destroyed || mine !== token) return;
       lookupFailed = true;
@@ -411,20 +415,11 @@ export function mount(root, ctx) {
         } }),
         h("label", { for: id, text: label }));
     };
-    const all = h("input", {
-      type: "checkbox", id: "reprocess-all", disabled: busy(),
-      checked: pages.every((page) => !page.known || page.reprocess),
-      onchange: (event) => {
-        for (const page of pages) if (page.known) page.reprocess = event.target.checked;
-        refresh();
-      },
-    });
     recognition.append(h("div", { class: "notice notice--info" },
       h("p", { class: "notice__title", dir: "auto", text: t("submit.existing", { name, known: knownCount, total: pages.length }) }),
       h("fieldset", { class: "choices" }, h("legend", { class: "visually-hidden", text: t("submit.target") }),
         choice("existing", t("submit.target.existing", { count: missing })),
         choice("new", t("submit.target.new"))),
-      target === "new" ? h("div", { class: "check" }, all, h("label", { for: "reprocess-all", text: t("submit.reprocessAll") })) : null,
       h("a", { class: "link", href: `#/travaux?q=${encodeURIComponent(name)}`, target: "_blank", rel: "noopener", text: t("submit.existing.open") })));
   }
 
@@ -441,14 +436,22 @@ export function mount(root, ctx) {
       renderRecognition();
       for (const page of pages) renderTile(page);
     }
+    const counts = countSelected(pages, sendOptions());
+    const knownCounts = knownSummary(pages);
+    selectionBar.hidden = pages.length === 0 || phase === "hashing";
+    selectionCount.textContent = t("submit.selection.count", { count: counts.selected, total: counts.total });
+    knownBar.hidden = knownCounts.known === 0;
+    knownText.textContent = t("submit.known.summary", { count: knownCounts.known, total: knownCounts.total, reviewed: knownCounts.reviewed });
+    for (const button of [...selectionCommands, ...knownCommands]) button.disabled = busy() || phase === "done";
     const locked = busy() || documentId !== null;
-    for (const control of [profileSelect, providerSelect, modelInput]) control.disabled = locked || target === "existing";
+    profileSelect.disabled = locked || target === "existing";
+    picker.setDisabled(locked || target === "existing");
     for (const control of [nameInput, referenceInput]) control.disabled = locked || target === "existing";
     settingsNote.hidden = target !== "existing";
     folderInput.disabled = filesInput.disabled = busy();
     dropzone.classList.toggle("is-disabled", busy());
 
-    sendButton.textContent = phase === "interrupted" ? t("submit.resume", { count: pending.length }) : t("submit.send", { count: pending.length });
+    sendButton.textContent = phase === "interrupted" ? t("submit.resume", { count: pending.length }) : t("submit.send", { count: pending.length, total: counts.total });
     sendButton.disabled = busy() || pending.length === 0 || profiles.length === 0 || !["ready", "interrupted", "done"].includes(phase);
     stopButton.hidden = phase !== "sending";
     sendProgress.hidden = !(phase === "sending" || phase === "interrupted");
@@ -507,8 +510,8 @@ export function mount(root, ctx) {
     }
     const queue = planBatches(pages.filter(included));
     const profile = profileSelect.value;
-    const provider = providerSelect.value;
-    const model = modelInput.value.trim();
+    // Montage choisi : exactement ses réglages ; sinon le choix détaillé.
+    const choice = picker.value() ?? {};
     // Le service refuse les caractères de contrôle dans le nom et la référence.
     const name = nameInput.value.replace(/\p{Cc}/gu, " ").trim();
     const reference = referenceInput.value.replace(/\p{Cc}/gu, " ").trim();
@@ -528,8 +531,8 @@ export function mount(root, ctx) {
         let answer;
         if (creating) {
           answer = await api.createDocument({
-            profile, provider, pages: payload,
-            ...(model !== "" && { model }), ...(name !== "" && { name }), ...(reference !== "" && { reference }),
+            profile, ...choice, pages: payload,
+            ...(name !== "" && { name }), ...(reference !== "" && { reference }),
           });
           documentId = answer.documentId;
         } else {
@@ -591,6 +594,7 @@ export function mount(root, ctx) {
       destroyed = true;
       token += 1;
       observer.disconnect();
+      picker.destroy();
       for (const page of pages) releaseThumb(page);
     },
   };

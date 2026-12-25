@@ -51,6 +51,9 @@ async function request(method, path, { params, body, signal } = {}) {
 
 const get = (path, params, signal) => request("GET", path, { params, signal });
 const post = (path, body = {}) => request("POST", path, { body });
+const put = (path, body) => request("PUT", path, { body });
+const remove = (path) => request("DELETE", path);
+const segment = (value) => encodeURIComponent(String(value));
 
 export const api = {
   profiles: () => get("profiles").then((result) => result.profiles ?? []),
@@ -68,5 +71,15 @@ export const api = {
   createDocument: (body) => post("documents", body),
   addPages: (id, pages) => post(`documents/${id}/pages`, { pages }),
   lookup: (sha256) => post("pages/lookup", { sha256 }).then((result) => result.known ?? []),
+  // Réglages : la clé n'est qu'envoyée, le service ne la rend jamais.
+  settingsProviders: () => get("settings/providers").then((result) => result.providers ?? []),
+  saveKey: (id, key) => put(`settings/providers/${segment(id)}/key`, { key }),
+  deleteKey: (id) => remove(`settings/providers/${segment(id)}/key`),
+  testProvider: (id) => post(`settings/providers/${segment(id)}/test`),
+  models: (id, refresh = false) => get(`providers/${segment(id)}/models`, refresh ? { refresh: 1 } : undefined),
+  presets: () => get("presets").then((result) => result.presets ?? []),
+  createPreset: (preset) => post("presets", preset),
+  updatePreset: (id, preset) => put(`presets/${segment(id)}`, preset),
+  deletePreset: (id) => remove(`presets/${segment(id)}`),
   imageUrl: (id) => address(`jobs/${id}/image`).href,
 };

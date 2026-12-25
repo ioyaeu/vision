@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { validateData } from "../profiles/index.ts";
 import type {
   DocumentSummary, Extraction, Job, JobContext, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
-  NewPage, Profile, QueueStatus, Store,
+  NewPage, NewPreset, Preset, PresetResult, PresetStore, Profile, QueueStatus, SecretStore, Store,
 } from "../types.ts";
 import { createDataDir } from "./data-dir.ts";
 import { diffData, type FieldDiff } from "./diff.ts";
@@ -78,7 +78,25 @@ const SETTINGS = "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, val
 const ADDED_COLUMNS: [table: string, column: string][] = [
   ["documents", "name"], ["documents", "reference"], ["jobs", "created_at"], ["jobs", "started_at"],
 ];
-const SCHEMA_VERSION = 1;
+// Version 2 : clés d'API chiffrées (une par fournisseur) et montages nommés.
+const SETTINGS_TABLES = `
+CREATE TABLE IF NOT EXISTS provider_keys (
+  provider TEXT PRIMARY KEY,
+  sealed TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS presets (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  name_key TEXT NOT NULL UNIQUE, -- nom sans casse ni forme Unicode : deux montages ne se distinguent pas par la casse
+  provider TEXT NOT NULL,
+  model TEXT,
+  reader TEXT,
+  with_image INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+`;
+const SCHEMA_VERSION = 2;
 
 // Un document sans nom porte celui de sa première page.
 const DOCUMENT_NAME =
@@ -154,6 +172,8 @@ export interface Queue {
 
 export type LocalStore = Store & {
   queue: Queue;
+  secrets: SecretStore;
+  presets: PresetStore;
   diff(jobId: number): FieldDiff[] | null; // proposition contre dernière relecture
 };
 
@@ -193,9 +213,9 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
 
   // Idempotent, et sûr si deux processus ouvrent la base au même instant : la version est relue sous verrou.
   const version = () => get<{ user_version: number }>("PRAGMA user_version")!.user_version;
-  if (version() < SCHEMA_VERSION) {
+  if (version() < 1) {
     transaction(() => {
-      if (version() >= SCHEMA_VERSION) return;
+      if (version() >= 1) return;
       db.exec(SETTINGS);
       for (const [table, column] of ADDED_COLUMNS) {
         const known = all<{ name: string }>(`PRAGMA table_info(${table})`).some((row) => row.name === column);
@@ -203,6 +223,13 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
       }
       run(`UPDATE jobs SET created_at = (SELECT d.created_at FROM pages p JOIN documents d ON d.id = p.document_id
            WHERE p.id = jobs.page_id) WHERE created_at IS NULL`);
+      db.exec("PRAGMA user_version = 1");
+    });
+  }
+  if (version() < SCHEMA_VERSION) {
+    transaction(() => {
+      if (version() >= SCHEMA_VERSION) return;
+      db.exec(SETTINGS_TABLES);
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
   }
@@ -451,6 +478,49 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
     if (!paused) notify(); // le premier travail en attente démarre
   }
 
+  const secrets: SecretStore = {
+    get(name) {
+      const row = get<{ sealed: string; updated_at: string }>("SELECT sealed, updated_at FROM provider_keys WHERE provider = ?", name);
+      return row ? { sealed: row.sealed, updatedAt: row.updated_at } : null;
+    },
+    set(name, sealed) {
+      const updatedAt = now();
+      run(`INSERT INTO provider_keys (provider, sealed, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT (provider) DO UPDATE SET sealed = excluded.sealed, updated_at = excluded.updated_at`, name, sealed, updatedAt);
+      return { updatedAt };
+    },
+    delete: (name) => run("DELETE FROM provider_keys WHERE provider = ?", name).changes > 0,
+  };
+
+  interface PresetRow { id: number; name: string; provider: string; model: string | null; reader: string | null; with_image: number }
+  const toPreset = (row: PresetRow): Preset => ({
+    id: row.id, name: row.name, provider: row.provider,
+    ...(row.model !== null && { model: row.model }),
+    ...(row.reader !== null && { reader: row.reader, withImage: row.with_image === 1 }),
+  });
+  const presetColumns = (preset: NewPreset): Param[] =>
+    [preset.name, fold(preset.name), preset.provider, preset.model ?? null, preset.reader ?? null, preset.reader && preset.withImage ? 1 : 0, now()];
+  // La contrainte d'unicité porte sur le nom sans casse : son refus (code SQLite 19) est un nom déjà pris.
+  function writePreset(write: () => number | null): PresetResult {
+    try {
+      const id = write();
+      const row = id === null ? undefined : get<PresetRow>("SELECT * FROM presets WHERE id = ?", id);
+      return row ? { ok: true, preset: toPreset(row) } : { ok: false, reason: "missing" };
+    } catch (error) {
+      if (((error as { errcode?: number }).errcode ?? 0) % 256 === 19) return { ok: false, reason: "name_taken" };
+      throw error;
+    }
+  }
+  const presets: PresetStore = {
+    list: () => all<PresetRow>("SELECT * FROM presets ORDER BY name_key, id").map(toPreset),
+    create: (preset) => writePreset(() => insert(
+      "INSERT INTO presets (name, name_key, provider, model, reader, with_image, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)", ...presetColumns(preset))),
+    update: (id, preset) => writePreset(() => (run(
+      "UPDATE presets SET name = ?, name_key = ?, provider = ?, model = ?, reader = ?, with_image = ?, updated_at = ? WHERE id = ?",
+      ...presetColumns(preset), id).changes > 0 ? id : null)),
+    delete: (id) => run("DELETE FROM presets WHERE id = ?", id).changes > 0,
+  };
+
   const hasPending = () => get("SELECT 1 FROM jobs WHERE state = 'pending' LIMIT 1") !== undefined;
 
   const queue: Queue = {
@@ -510,6 +580,8 @@ export function openStore(dataDir: string, deps: { profiles: Map<string, Profile
 
   return {
     queue,
+    secrets,
+    presets,
     submit,
     getJob,
     addPages,

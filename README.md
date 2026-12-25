@@ -95,6 +95,41 @@ Ses fichiers sont dans `web/` (HTML, CSS et modules JavaScript, sans compilation
 avec une politique de sécurité de contenu qui interdit scripts et styles en ligne et toute
 ressource externe.
 
+Trois écrans : la file des travaux (`#/travaux`), la soumission d'un dossier (`#/soumettre`) et
+les réglages (`#/reglages`).
+
+### Réglages
+
+L'écran des réglages montre une carte par fournisseur :
+
+- l'état de sa clé d'API (absente, de l'environnement, enregistrée avec ses quatre derniers
+  caractères), un champ pour l'enregistrer et un bouton pour la supprimer ;
+- « Tester la connexion », qui n'envoie aucune image et dit ce qui échoue (injoignable, clé
+  refusée, quota) ;
+- « Rafraîchir les modèles », qui relit les modèles réellement disponibles (Ollama : ceux
+  installés et exécutés sur le serveur, les modèles relayés vers un service distant sont écartés).
+
+Une clé enregistrée est chiffrée (AES-256-GCM) avant d'être écrite dans la base ; l'API ne la
+rend jamais. La clé de chiffrement vient de `VISION_SECRET_KEY` ; à défaut elle est créée dans
+`secret.key`, dans le dossier de données, lisible du seul propriétaire. Une clé définie dans
+l'environnement (`GEMINI_API_KEY`…) prime sur la clé enregistrée. Si la clé de chiffrement est
+perdue ou changée, les clés enregistrées sont signalées illisibles et sont à ressaisir.
+Avec `secret.key` dans le même dossier que la base, le chiffrement protège une copie de la base
+seule (sauvegarde, export), pas un accès complet au dossier : sur un serveur, donner
+`VISION_SECRET_KEY` comme secret du conteneur.
+
+Les montages nomment une combinaison de fournisseur, de modèles et d'options. À la soumission,
+on choisit un montage ou, en détail, un fournisseur, puis « lecture directe » ou « double
+passe » (lecteur, interprète, et l'option de transmettre aussi l'image à l'interprète). Chaque
+modèle indique s'il est local ou distant, sa taille et la durée médiane mesurée sur ce poste.
+Si le modèle par défaut n'est pas disponible, le premier modèle de vision de la liste est
+proposé et l'écran le dit. Si la liste est indisponible, le nom du modèle se saisit librement.
+
+À la soumission, chaque vignette porte une case à cocher : seules les pages cochées sont
+envoyées (tout sélectionner, tout désélectionner, inverser, plage par Maj+clic). Les pages
+déjà traitées, reconnues par l'empreinte de leur image, sont encadrées, décochées par défaut,
+et renvoient vers leur travail.
+
 ## API
 
 `http://127.0.0.1:8377`, en JSON sauf l'interface et les images.
@@ -103,7 +138,14 @@ ressource externe.
 | --- | --- |
 | `GET /`, `GET /assets/...` | interface web |
 | `GET /profiles` | profils (identifiant, version, réglages, schéma, libellés des champs par langue) |
-| `GET /providers` | fournisseurs |
+| `GET /providers` | fournisseurs ; `doublePassOf` nomme le fournisseur dont celui-ci est la double passe |
+| `GET /providers/:id/models[?refresh=1]` | modèles disponibles, gardés en mémoire : `{"models": [...], "fetchedAt": ...}` ; pour `ollama-ocr` : `{"readers": [...], "interpreters": [...], "fetchedAt": ...}` |
+| `GET /settings/providers` | par fournisseur : `id`, `local`, `defaultModel` et `key` (`source` : `"env"`, `"stored"` ou `null` ; `lastFour`, `updatedAt` ; `unreadable` si la clé enregistrée ne se déchiffre plus) |
+| `PUT /settings/providers/:id/key` | enregistre la clé chiffrée : `{"key": "..."}` ; depuis le poste seulement |
+| `DELETE /settings/providers/:id/key` | supprime la clé enregistrée ; depuis le poste seulement |
+| `POST /settings/providers/:id/test` | test de connexion sans image : `{"ok": true}` ou `{"ok": false, "code": "unreachable"\|"auth"\|"quota"\|"provider", "message": ...}` |
+| `GET /presets`, `POST /presets` | montages : `{"name", "provider", "model"?, "reader"?, "withImage"?}` ; nom unique, 100 caractères au plus |
+| `PUT /presets/:id`, `DELETE /presets/:id` | modifie (ou renomme) et supprime un montage |
 | `POST /documents` | soumet un document ; `name` et `reference` facultatifs |
 | `GET /documents[?q=&limit=&offset=]` | documents, le plus récent d'abord : avancement, pages relues ; `total` avant pagination |
 | `POST /documents/:id/pages` | ajoute des pages à la suite : `{"pages": [...]}` ; une image déjà dans le document rend son travail existant |
@@ -141,6 +183,16 @@ Un nom ne doit pas contenir de caractère de contrôle. Une requête entière es
 fois la taille maximale d'une image ; pour un gros dossier, utiliser `submit` ou envoyer les
 pages par lots avec `POST /documents/:id/pages`.
 
+Double passe : avec `"provider": "ollama-ocr"`, `reader` nomme le lecteur, `model` l'interprète,
+et `"withImage": true` transmet aussi l'image à l'interprète. Le nom composé
+`lecteur+interprète[+image]` dans `model` reste accepté ; c'est sous cette forme qu'un travail
+est enregistré. En réponse, un travail en double passe garde `model` (nom composé) et porte en
+plus `reader`, `interpreter` et `withImage`.
+
+Une clé d'API n'est jamais rendue, ni écrite dans un journal, ni reprise dans une erreur. Une
+liste de modèles indisponible répond `502` avec un code stable : `provider_unreachable`,
+`provider_auth`, `provider_missing_key`, `provider_quota` ou `provider_error`.
+
 Les erreurs ont la forme `{"error": {"code": "...", "message": "...", "details": ...}}`.
 
 ## Accès
@@ -151,7 +203,9 @@ Il n'y a pas encore d'authentification. En conséquence :
 - une requête portant un en-tête `Origin` est refusée, sauf si c'est l'origine du service
   lui-même (l'interface web) ou une origine listée dans `VISION_ORIGINS` (les outils en ligne
   de commande, qui n'en envoient pas, sont acceptés) ;
-- une requête dont l'en-tête `Host` n'est pas local est refusée (protection contre le DNS rebinding).
+- une requête dont l'en-tête `Host` n'est pas local est refusée (protection contre le DNS rebinding) ;
+- l'enregistrement et la suppression d'une clé d'API ne sont acceptés que d'un client de la
+  boucle locale (réponse `403 local_only` sinon), règle qui restera quand l'écoute s'ouvrira.
 
 Tout programme lancé sur le poste peut appeler l'API.
 
@@ -168,14 +222,16 @@ Variables d'environnement, ou fichier `.env` à la racine (modèle : `.env.examp
 | `VISION_MAX_IMAGE_BYTES` | `31457280` (30 Mo) | taille maximale d'une image |
 | `VISION_APPLE_OCR` | `tools/bin/apple-vision-ocr` | programme de lecture à la place d'Apple Vision |
 | `OLLAMA_URL` | `http://localhost:11434` | serveur Ollama |
-| `GEMINI_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY` | | clés des fournisseurs distants |
+| `GEMINI_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY` | | clés des fournisseurs distants ; elles priment sur celles enregistrées dans les réglages |
+| `VISION_SECRET_KEY` | fichier `secret.key` du dossier de données | clé de chiffrement des clés d'API enregistrées : 32 octets en base64 ou en hexadécimal (`openssl rand -base64 32`) ; une valeur invalide empêche de démarrer |
 
 ## Où vont les données
 
 Tout est sous `VISION_DATA` (`data/` par défaut). S'il n'existe pas, le dossier est créé lisible
 du seul propriétaire (mode 700) ; les droits d'un dossier existant ne sont pas modifiés.
 
-- `vision.sqlite` : documents, travaux, propositions des modèles et relectures ;
+- `vision.sqlite` : documents, travaux, propositions des modèles, relectures, montages et clés d'API chiffrées ;
+- `secret.key` : clé de chiffrement des clés d'API, créée au premier démarrage si `VISION_SECRET_KEY` n'est pas définie (mode 600) ;
 - `store/` : copies des images, nommées par leur empreinte ;
 - `serve.lock` : verrou du service en cours.
 
@@ -187,8 +243,8 @@ de la machine : les modèles « cloud » d'Ollama sont refusés. Avec un fournis
 (Gemini, OpenAI, Mistral), **l'image et la consigne
 lui sont envoyées**. Avec `OLLAMA_URL` vers une autre machine, elles y sont envoyées.
 
-Les clés d'API ne viennent que de l'environnement : elles ne sont ni en base, ni dans les
-journaux, ni dans les réponses.
+Les clés d'API viennent de l'environnement ou, à défaut, des réglages, où elles sont chiffrées
+dans la base : elles ne sont ni en clair sur le disque, ni dans les journaux, ni dans les réponses.
 
 ## Profils
 

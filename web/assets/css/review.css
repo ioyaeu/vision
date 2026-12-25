@@ -229,30 +229,37 @@
   overflow-wrap: anywhere;
 }
 
-/* L'aide d'un champ n'apparaît qu'à la saisie, en surimpression : seize champs tiennent sans long défilement. */
-.record .field {
-  position: relative;
+/* L'aide du champ en cours de saisie s'affiche dans une zone fixe, au-dessus de la barre d'enregistrement :
+   elle ne recouvre aucun champ et ne déplace rien. Sa hauteur est réservée d'avance. */
+.review__foot {
+  flex: none;
 }
 
-.record .field__help {
-  display: none;
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  z-index: 3;
-  margin-top: var(--space-1);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--card-border);
-  border-radius: var(--radius-sm);
-  background: var(--elevated);
-  box-shadow: var(--shadow-md);
+.helpbar {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+  height: 62px;
+  overflow-y: auto;
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--divider);
+  background: var(--surface);
   color: var(--text);
-  pointer-events: none;
+  font-size: var(--text-small);
+  line-height: 1.35;
 }
 
-.record .field:focus-within .field__help {
-  display: block;
+.helpbar[hidden] {
+  display: none;
+}
+
+.helpbar.is-idle {
+  color: var(--text-secondary);
+}
+
+.helpbar__label {
+  font-weight: 600;
 }
 
 /* Champ modifié : marque, trait orange et proposition d'origine. */
@@ -440,7 +447,7 @@
     overflow: visible;
   }
 
-  .savebar {
+  .review__foot {
     position: sticky;
     bottom: 0;
     z-index: 5;

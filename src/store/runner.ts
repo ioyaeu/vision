@@ -17,6 +17,8 @@ export interface RunnerDeps {
   profiles: Map<string, Profile>;
   getProvider: (id: string) => Provider;
   ollamaUrl?: string;
+  /** Clé d'un fournisseur distant (environnement, sinon clé enregistrée) ; absente : le fournisseur lit sa variable. */
+  resolveKey?: (providerId: string) => string | undefined;
   pollMs?: number; // détection des soumissions faites par un autre processus
   logError?: (message: string) => void;
   /** Journal du service : début et fin de chaque travail, sans nom de page ni donnée. */
@@ -100,6 +102,7 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
       schema: profile.schema,
       model: requestedModel(task, profile, provider),
       baseUrl: provider.local ? deps.ollamaUrl : undefined,
+      ...(!provider.local && { apiKey: deps.resolveKey?.(provider.id) }),
       timeoutMs: profile.settings.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       signal,
     });

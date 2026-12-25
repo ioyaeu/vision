@@ -177,3 +177,102 @@
   color: var(--text-secondary);
   font-size: var(--text-form);
 }
+
+/* Sélection des pages : compteur, commandes, résumé des pages déjà traitées. */
+.selection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: var(--text-form);
+}
+
+.selection[hidden],
+.selection__known[hidden] {
+  display: none;
+}
+
+.selection__row,
+.selection__known {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+
+.selection__known {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--divider);
+}
+
+.selection__count {
+  font-weight: 600;
+}
+
+.selection__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* Vignette : case à cocher libellée par le nom du fichier ; une page non retenue s'efface un peu. */
+.tile__thumb {
+  cursor: pointer;
+}
+
+.tile__check {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.tile__check .tile__name {
+  min-width: 0;
+  cursor: pointer;
+}
+
+.tile:not(.is-selected) .tile__image {
+  opacity: 0.55;
+}
+
+.tile.is-selected {
+  border-color: var(--accent-text);
+}
+
+.tile__status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+/* Page déjà traitée : encadré d'état, toujours doublé d'une pastille avec libellé. */
+.tile--reviewed,
+.tile--extracted,
+.tile--running,
+.tile--error {
+  border-width: 2px;
+}
+
+.tile--reviewed,
+.tile--reviewed.is-selected {
+  border-color: var(--success);
+}
+
+.tile--extracted,
+.tile--extracted.is-selected {
+  border-color: var(--warning);
+}
+
+.tile--running,
+.tile--running.is-selected {
+  border-color: var(--accent-text);
+}
+
+.tile--error,
+.tile--error.is-selected {
+  border-color: var(--danger);
+}

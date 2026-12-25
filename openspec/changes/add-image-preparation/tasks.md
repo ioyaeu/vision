@@ -10,7 +10,7 @@
 
 ## 3. Interface
 
-- [ ] 3.1 Rotation mémorisée et outil de recadrage dans la visionneuse, cadre applicable à tout le document
+- [ ] 3.1 Outil de cadre et de rotation à la soumission (cadre proposé, appliquer à tout le dossier, détecter pour chaque page) et à la relecture
 
 ## 4. Vérification
 

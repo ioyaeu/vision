@@ -46,6 +46,11 @@ const SHOW_CONCURRENCY = 4;
 const CATALOGS: Record<string, CatalogSpec> = { gemini: geminiCatalog, openai: openaiCatalog, mistral: mistralCatalog };
 const OLLAMA_IDS = ["ollama", "ollama-ocr"];
 
+/** Variable d'environnement de la clé d'un fournisseur distant ; undefined s'il n'en demande pas. */
+export function keyVariableOf(providerId: string): string | undefined {
+  return Object.hasOwn(CATALOGS, providerId) ? CATALOGS[providerId]!.keyVariable : undefined;
+}
+
 function unknownProvider(id: string): Error {
   const known = [...OLLAMA_IDS, ...Object.keys(CATALOGS)].join(", ");
   return new Error(`Fournisseur inconnu : « ${id} » (disponibles : ${known}).`);

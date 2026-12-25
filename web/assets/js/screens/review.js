@@ -194,6 +194,19 @@ export function mount(root, ctx, route) {
     const saveButton = h("button", { type: "button", class: "btn btn--primary", onclick: () => save() },
       h("span", { text: t("review.save") }), h("kbd", { class: "kbd", text: t("review.save.shortcut") }));
 
+    // Aide du champ en cours de saisie : dans une zone fixe au bas du volet, elle ne recouvre aucun champ.
+    // Le texte reste aussi attaché au champ (aria-describedby) pour les lecteurs d'écran.
+    const helpTitle = h("span", { class: "helpbar__label" });
+    const helpText = h("span", { class: "helpbar__text" });
+    const helpbar = h("p", { class: "helpbar", "aria-hidden": "true", hidden: !form.fields.some((field) => field.help) }, helpTitle, helpText);
+    const showHelp = (field) => {
+      const known = Boolean(field?.help);
+      helpbar.classList.toggle("is-idle", !known);
+      helpTitle.textContent = known ? field.label : "";
+      helpText.textContent = known ? field.help : t("review.help.idle");
+    };
+    showHelp(null);
+
     const updateSummary = () => {
       summary.textContent = t("review.modified", { count: state.modifiedCount() + state.removed.length });
     };
@@ -272,7 +285,7 @@ export function mount(root, ctx, route) {
       const fieldId = `f-${record.id}-${fieldIndex}`;
       const mark = h("span", { class: "field__mark", hidden: true, text: t("review.field.modified") });
       const originValue = h("span", { class: "field__origin-value", dir: "auto" });
-      const help = field.help ? h("p", { class: "field__help", id: `${fieldId}-help`, text: field.help }) : null;
+      const help = field.help ? h("p", { class: "field__help visually-hidden", id: `${fieldId}-help`, text: field.help }) : null;
       const error = h("p", { class: "field__error", id: `${fieldId}-error`, hidden: true });
       const restore = h("button", {
         type: "button", class: "btn btn--small", text: t("review.field.restore"),
@@ -293,6 +306,8 @@ export function mount(root, ctx, route) {
         setError(problem);
         decorate();
       });
+      input.element.addEventListener("focus", () => showHelp(field));
+      input.element.addEventListener("blur", () => showHelp(null));
       const row = h("div", { class: `field field--${field.kind}` },
         h("div", { class: "field__head" }, h("label", { for: fieldId, class: "field__label", text: field.label }), mark),
         input.element, help, error, origin);
@@ -443,7 +458,7 @@ export function mount(root, ctx, route) {
     renderRecords();
     clear(pane).append(
       h("div", { class: "review__scroll" }, info, alert, records, details),
-      h("div", { class: "savebar" }, summary, saveButton));
+      h("div", { class: "review__foot" }, helpbar, h("div", { class: "savebar" }, summary, saveButton)));
     if (focusFirst) {
       const firstRecord = state.records[0];
       const target = firstRecord ? refs.get(firstRecord.id)?.values().next().value?.control : null;

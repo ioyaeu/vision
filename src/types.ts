@@ -32,6 +32,8 @@ export interface ExtractRequest {
   model?: string;
   baseUrl?: string;
   timeoutMs: number;
+  /** Clé d'un fournisseur distant ; à défaut, sa variable d'environnement. Jamais journalisée. */
+  apiKey?: string;
   maxAttempts?: number;
   signal?: AbortSignal;
   onStatus?: (message: string) => void;
@@ -41,6 +43,8 @@ export interface Provider {
   id: string;
   local: boolean;
   defaultModel: string;
+  /** Variante en double passe (lecteur puis interprète) du fournisseur nommé : modèle « lecteur+interprète[+image] ». */
+  doublePassOf?: string;
   extract(request: ExtractRequest): Promise<ExtractResult>;
 }
 // Exports attendus :
@@ -76,6 +80,10 @@ export interface JobContext {
   provider: string;
   model?: string;      // modèle demandé
   usedModel?: string;  // modèle de l'extraction
+  // Double passe (ajoutés par l'API) : `model` garde le nom composé « lecteur+interprète[+image] ».
+  reader?: string;
+  interpreter?: string;
+  withImage?: boolean;
   durationMs?: number; // durée de l'extraction
   documentName: string;
   documentReference?: string;
@@ -113,6 +121,10 @@ export interface DocumentSummary {
   profileId: string;
   provider: string;
   model?: string;
+  // Double passe (ajoutés par l'API), comme pour un travail.
+  reader?: string;
+  interpreter?: string;
+  withImage?: boolean;
   createdAt: string;
   progress: { done: number; total: number };
   reviewed: number; // pages ayant au moins une relecture
@@ -156,6 +168,23 @@ export interface Store {
   retry(id: number): boolean;    // false si le job n'est pas en erreur ou annulé
   addReview(jobId: number, data: unknown, author: string): Validation;
   close(): void;
+}
+// --- Réglages : clés chiffrées et montages (tables de la base) ---
+/** Chiffrés du coffre, un par nom ; la base ne voit jamais une clé en clair. */
+export interface SecretStore {
+  get(name: string): { sealed: string; updatedAt: string } | null;
+  set(name: string, sealed: string): { updatedAt: string };
+  delete(name: string): boolean;
+}
+/** Montage : une combinaison nommée. En double passe, `model` est l'interprète. */
+export interface NewPreset { name: string; provider: string; model?: string; reader?: string; withImage?: boolean }
+export interface Preset extends NewPreset { id: number }
+export type PresetResult = { ok: true; preset: Preset } | { ok: false; reason: "name_taken" | "missing" };
+export interface PresetStore {
+  list(): Preset[];
+  create(preset: NewPreset): PresetResult;
+  update(id: number, preset: NewPreset): PresetResult;
+  delete(id: number): boolean;
 }
 export interface Runner { start(): void; stop(): Promise<void>; drain(): Promise<void> }
 // Exports attendus :

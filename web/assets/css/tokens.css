@@ -25,6 +25,8 @@
   --success-bg: rgba(52, 199, 89, 0.12);
   --info-bg: rgba(0, 113, 227, 0.08);
   --stage-bg: #E8E8ED;
+  /* Chevron des menus déroulants, à la couleur du texte secondaire de chaque thème. */
+  --chevron: url("../img/chevron-light.png");
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.08);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08);
 
@@ -73,6 +75,7 @@
     --success-bg: rgba(52, 199, 89, 0.18);
     --info-bg: rgba(41, 151, 255, 0.16);
     --stage-bg: #0E0E10;
+    --chevron: url("../img/chevron-dark.png");
     --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.5);
     --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
   }
@@ -100,6 +103,7 @@
   --success-bg: rgba(52, 199, 89, 0.18);
   --info-bg: rgba(41, 151, 255, 0.16);
   --stage-bg: #0E0E10;
+  --chevron: url("../img/chevron-dark.png");
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.5);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
 }

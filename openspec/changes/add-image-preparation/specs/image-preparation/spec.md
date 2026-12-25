@@ -10,6 +10,10 @@ Le système SHALL enregistrer la rotation d'une page et l'appliquer à l'afficha
 ### Requirement: Recadrage
 Le système SHALL proposer un recadrage aux bords détectés de la page, modifiable et refusable, et envoyer au modèle l'image recadrée.
 
+#### Scenario: Avant la soumission
+- **WHEN** un cadre est défini sur une page avant l'envoi du dossier
+- **THEN** la première lecture par le modèle utilise déjà l'image recadrée
+
 #### Scenario: Proposition ajustée
 - **WHEN** l'utilisateur ajuste le cadre proposé et valide
 - **THEN** les lectures suivantes de cette page utilisent ce cadre

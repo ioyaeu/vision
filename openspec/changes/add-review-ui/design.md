@@ -41,6 +41,7 @@ Une liste groupée par document, la plus récente en haut. Un sélecteur segment
 
 ### D6. Soumission d'un dossier
 Choix d'un dossier ou glisser-déposer (PNG, JPEG, WebP), dans l'ordre naturel des noms. Les vignettes sont créées à l'approche de la zone visible, jamais toutes à la fois. L'envoi se fait par lots : le document est créé avec le premier lot, les suivants s'y ajoutent (`POST /documents/:id/pages`) ; le traitement commence dès le premier lot. Une coupure reprend au lot manquant.
+Chaque vignette porte une case à cocher : tout sélectionner, tout désélectionner, inverser, plage par Maj+clic. Les pages déjà traitées sont décochées par défaut.
 Le fournisseur et le modèle se choisissent avec les éléments de `add-provider-settings` ; en son absence, un champ libre pré-rempli. L'avertissement « les images seront transmises à … » apparaît une fois, au moment où l'on bascule d'un fournisseur local vers un distant, pas à chaque envoi.
 Alternative écartée : désigner un dossier du serveur. Utile sur NAS, mais c'est une lecture de fichiers pilotée à distance : elle attend les comptes.
 
