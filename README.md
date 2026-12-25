@@ -33,6 +33,33 @@ autre machine, voir `OLLAMA_URL`) avec un modèle de vision installé. Sans `--m
 ollama pull qwen3-vl:8b-instruct
 ```
 
+### Double passe
+
+Le fournisseur `ollama-ocr` fait transcrire la page par un premier modèle, puis fait ranger la
+transcription dans le schéma par un second. Le modèle demandé nomme le couple :
+
+```sh
+npm run vision -- submit <dossier> --profile ofpra-person \
+  --provider ollama-ocr --model qwen3-vl:4b-instruct+bonsai-2:9b
+```
+
+C'est aussi le couple par défaut. Avec le suffixe `+image`, le second modèle reçoit la page en
+plus de la transcription. La transcription est conservée dans la réponse brute de l'extraction.
+Les deux modèles restent en mémoire 30 minutes après le dernier appel.
+
+Sur macOS, la lecture peut aussi être faite par le framework Vision d'Apple, sans modèle Ollama :
+
+```sh
+npm run build:apple-vision          # une fois ; demande Xcode ou ses outils en ligne de commande
+npm run vision -- submit <dossier> --profile ofpra-person \
+  --provider ollama-ocr --model apple-vision+bonsai-2:9b
+```
+
+Il lit le français, le russe, l'allemand et l'italien. Il ne prend pas en charge le serbe : les
+lettres propres au cyrillique serbe sont fausses et `đ` est lu `d`.
+
+Les durées et la justesse mesurées par modèle sont dans [docs/mesures-modeles.md](docs/mesures-modeles.md).
+
 ## Lancer
 
 ```sh
@@ -112,6 +139,7 @@ Variables d'environnement, ou fichier `.env` à la racine (modèle : `.env.examp
 | `VISION_HOST` | `127.0.0.1` | adresse d'écoute (boucle locale seulement) |
 | `VISION_ORIGINS` | aucune | origines navigateur autorisées, séparées par des virgules |
 | `VISION_MAX_IMAGE_BYTES` | `31457280` (30 Mo) | taille maximale d'une image |
+| `VISION_APPLE_OCR` | `tools/bin/apple-vision-ocr` | programme de lecture à la place d'Apple Vision |
 | `OLLAMA_URL` | `http://localhost:11434` | serveur Ollama |
 | `GEMINI_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY` | | clés des fournisseurs distants |
 

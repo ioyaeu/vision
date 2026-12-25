@@ -7,3 +7,4 @@ dist/
 *.jsonl
 !.env.example
 .DS_Store
+tools/bin/

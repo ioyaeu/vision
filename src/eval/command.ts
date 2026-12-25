@@ -72,7 +72,7 @@ function prepare(argv: string[], deps: EvalDeps) {
       profile,
       provider,
       model: target.model,
-      baseUrl: provider.id === "ollama" ? deps.env.OLLAMA_URL || undefined : undefined,
+      baseUrl: provider.local ? deps.env.OLLAMA_URL || undefined : undefined,
       timeoutMs: timeout === undefined ? profile.settings.timeoutMs ?? DEFAULT_TIMEOUT_MS : timeout * 1000,
       sample: values.sample === undefined ? undefined : integer("--sample", values.sample, 1),
       seed: values.seed === undefined ? 1 : integer("--seed", values.seed, Number.MIN_SAFE_INTEGER),

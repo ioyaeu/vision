@@ -9,7 +9,9 @@ const KEYS: Record<string, string> = {
   openai: "OPENAI_API_KEY",
   mistral: "MISTRAL_API_KEY",
 };
+// Le contrat commun porte sur un modèle unique ; « ollama-ocr » (deux modèles) a ses propres tests.
 const IDS = ["ollama", "gemini", "openai", "mistral"];
+const ALL = ["ollama", "ollama-ocr", "gemini", "openai", "mistral"];
 
 beforeEach(() => {
   for (const name of Object.values(KEYS)) process.env[name] = "cle-fictive-de-test";
@@ -22,10 +24,10 @@ const failsWith = (code: string, check: (error: ProviderError) => void = () => {
   return true;
 };
 
-test("Ollama est le fournisseur par défaut et le seul local", () => {
+test("Ollama est le fournisseur par défaut, les seuls locaux passent par lui", () => {
   assert.equal(DEFAULT_PROVIDER, "ollama");
-  assert.deepEqual(listProviders().map((provider) => provider.id), IDS);
-  assert.deepEqual(listProviders().filter((provider) => provider.local).map((provider) => provider.id), ["ollama"]);
+  assert.deepEqual(listProviders().map((provider) => provider.id), ALL);
+  assert.deepEqual(listProviders().filter((provider) => provider.local).map((provider) => provider.id), ["ollama", "ollama-ocr"]);
   for (const provider of listProviders()) assert.ok(provider.defaultModel);
 });
 

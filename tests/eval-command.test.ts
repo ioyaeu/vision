@@ -261,3 +261,15 @@ test("profil sans champ de nom reconnu : signalé, l'évaluation continue", asyn
     rmSync(s.dir, { recursive: true, force: true });
   }
 });
+
+test("tout fournisseur local reçoit l'adresse Ollama", async () => {
+  const s = setup(echo, { OLLAMA_URL: "http://exemple.invalid:11434" });
+  try {
+    const provider = { ...s.deps.getProvider("ollama"), id: "ollama-ocr" };
+    const code = await runEvalWith([s.file, "--provider", "ollama-ocr"], { ...s.deps, getProvider: () => provider });
+    assert.equal(code, 0);
+    assert.equal(s.calls[0]!.baseUrl, "http://exemple.invalid:11434");
+  } finally {
+    rmSync(s.dir, { recursive: true, force: true });
+  }
+});

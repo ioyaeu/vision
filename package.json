@@ -12,7 +12,8 @@
     "start": "node src/cli.ts serve",
     "vision": "node src/cli.ts",
     "test": "node --test \"tests/**/*.test.ts\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:apple-vision": "mkdir -p tools/bin && swiftc -O tools/apple-vision-ocr.swift -o tools/bin/apple-vision-ocr"
   },
   "dependencies": {
     "ajv": "^8.20.0"

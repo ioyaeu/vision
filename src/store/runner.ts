@@ -82,7 +82,7 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
         getProvider: deps.getProvider,
         defaultProvider: DEFAULT_PROVIDER,
       }).model,
-      baseUrl: provider.id === "ollama" ? deps.ollamaUrl : undefined,
+      baseUrl: provider.local ? deps.ollamaUrl : undefined,
       timeoutMs: profile.settings.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       signal,
     });

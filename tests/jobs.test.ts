@@ -37,7 +37,7 @@ function fake(handler: Handler = (_request, page) => ({ nom: page }), id = "olla
   const calls: (ExtractRequest & { page: string })[] = [];
   const provider: Provider = {
     id,
-    local: id === "ollama",
+    local: id.startsWith("ollama"),
     defaultModel: "faux-modele",
     async extract(request) {
       const page = request.image.toString();
@@ -146,6 +146,15 @@ test("réglages du profil appliqués au fournisseur prévu ; l'adresse Ollama ne
   assert.equal(local.calls[0]!.timeoutMs, 1234);
   assert.equal(remote.calls[0]!.model, undefined);
   assert.equal(remote.calls[0]!.baseUrl, undefined);
+  store.close();
+});
+
+test("tout fournisseur local reçoit l'adresse Ollama", async () => {
+  const store = open();
+  const { provider, calls } = fake(undefined, "ollama-ocr");
+  store.submit(doc(["a"], { provider: "ollama-ocr" }));
+  await runnerFor(store, provider, "http://autre-mac:11434").drain();
+  assert.equal(calls[0]!.baseUrl, "http://autre-mac:11434");
   store.close();
 });
 

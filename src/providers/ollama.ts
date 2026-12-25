@@ -12,9 +12,9 @@ const DEFAULT_BASE_URL = "http://localhost:11434";
 // Le tag « qwen3-vl » seul désigne la variante Thinking, qui ne répond jamais dans le budget.
 const DEFAULT_MODEL = "qwen3-vl:8b-instruct";
 // Toujours fixé : sinon Ollama choisit le contexte d'après la mémoire et peut réserver des dizaines de Go.
-const NUM_CTX = 32768;
+export const NUM_CTX = 32768;
 // Plafond sur tous les jetons produits : un modèle local qui boucle tournerait sinon jusqu'au délai.
-const NUM_PREDICT = 3072;
+export const NUM_PREDICT = 3072;
 const LOOP_CHECK_EVERY = 100;
 // Les modèles « cloud » d'Ollama s'exécutent sur ollama.com alors que ce fournisseur est annoncé local.
 const CLOUD_MODEL = /[-:]cloud$/i;
@@ -52,8 +52,14 @@ const cloudRefusal = (model: string) =>
     `Le modèle « ${model} » est un modèle « cloud » : il enverrait les images à ollama.com. Choisissez un modèle local.`,
   );
 
+export function assertLocalName(model: string): void {
+  if (CLOUD_MODEL.test(model)) throw cloudRefusal(model);
+}
+
 // Avant tout envoi d'image : en cas de doute (réponse en erreur ou illisible), l'appel échoue.
-async function checkModel(base: string, model: string, signal: AbortSignal): Promise<string[] | null> {
+export async function checkModel(
+  base: string, model: string, signal: AbortSignal, { vision = true } = {},
+): Promise<string[] | null> {
   const target: Target = { url: parseUrl(`${base}/api/show`), label: "Ollama", signal };
   const response = await postJson(target, { model });
   if (response.statusCode !== 200) throw await httpError(response, target, model);
@@ -71,7 +77,7 @@ async function checkModel(base: string, model: string, signal: AbortSignal): Pro
   // Certains modèles d'OCR ne déclarent pas la vision alors qu'ils ne travaillent que sur des images.
   const family = isObject(info.details) ? String(info.details.family ?? "") : "";
   const ocr = /ocr/i.test(model) || /ocr/i.test(family);
-  if (!info.capabilities.includes("vision") && !(ocr && info.capabilities.includes("completion"))) {
+  if (vision && !info.capabilities.includes("vision") && !(ocr && info.capabilities.includes("completion"))) {
     throw new ProviderError("provider", `Le modèle « ${model} » n'a pas la capacité vision ; choisissez un modèle de vision.`);
   }
   return info.capabilities;
@@ -89,7 +95,7 @@ function parseLine(line: string): ChatLine {
   return parsed as ChatLine;
 }
 
-async function chat(target: Target, payload: object, model: string): Promise<string> {
+export async function chat(target: Target, payload: object, model: string): Promise<string> {
   const response = await postJson(target, payload);
   if (response.statusCode !== 200) throw await httpError(response, target, model);
 
@@ -144,7 +150,7 @@ async function extract(request: ExtractRequest): Promise<ExtractResult> {
   const base = ollamaBaseUrl(request.baseUrl);
   const deadline = createDeadline(request, "Ollama");
   try {
-    if (CLOUD_MODEL.test(model)) throw cloudRefusal(model);
+    assertLocalName(model);
     const capabilities = await checkModel(base, model, deadline.signal);
     const target: Target = { url: parseUrl(`${base}/api/chat`), label: "Ollama", signal: deadline.signal };
     request.onStatus?.(`Ollama : génération avec ${model}.`);
