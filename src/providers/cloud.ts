@@ -5,7 +5,8 @@ import { isObject } from "../shared/guards.ts";
 import { errorDetail, getJson, postJson, readText } from "./http.ts";
 import type { Target } from "./http.ts";
 import { findRepetition } from "./loop.ts";
-import type { ExtractRequest, ExtractResult, Provider } from "../types.ts";
+import { finishText } from "./text.ts";
+import type { ExtractRequest, ExtractResult, Provider, TextRequest, TextResult } from "../types.ts";
 
 // Valeurs de l'extension : cinq tentatives, 4 s doublées à chaque fois.
 const DEFAULT_ATTEMPTS = 5;
@@ -34,6 +35,8 @@ export interface CloudSpec {
   keyVariable: string;
   baseUrl: string;
   call(request: ExtractRequest, model: string, key: string): CloudCall;
+  /** Appel de texte seul, sans image ni schéma ; absent : le fournisseur ne transforme pas de texte. */
+  textCall?(request: TextRequest, model: string, key: string): CloudCall;
   // Texte produit par le modèle ; `truncated` donne le motif d'une réponse inachevée.
   read(response: any): { text?: string; truncated?: string };
   // Vrai quand un 429 signale un crédit épuisé, qu'il est inutile de retenter.
@@ -184,15 +187,20 @@ export function createCloudProvider(spec: CloudSpec, options: CloudOptions = {})
     }
   }
 
-  async function extract(request: ExtractRequest): Promise<ExtractResult> {
-    const started = performance.now();
+  type Demand = Pick<ExtractRequest, "model" | "baseUrl" | "timeoutMs" | "apiKey" | "maxAttempts" | "signal" | "onStatus">;
+
+  // Clé, délai, tentatives et lecture de la réponse, pour une page comme pour un texte.
+  async function complete<T>(
+    request: Demand, build: (model: string, key: string) => CloudCall,
+    finish: (text: string, call: CloudCall, model: string) => T,
+  ): Promise<T> {
     const model = request.model || spec.defaultModel;
     const deadline = createDeadline(request, spec.label);
     const { signal } = deadline;
     try {
       signal.throwIfAborted();
       const key = readKey(spec.keyVariable, request.apiKey);
-      const call = spec.call(request, model, key);
+      const call = build(model, key);
       const url = parseUrl(endpoint(request.baseUrl, spec.baseUrl) + call.path);
       const target: Target = { url, label: spec.label, signal };
       const attempts = Math.max(1, request.maxAttempts ?? DEFAULT_ATTEMPTS);
@@ -219,9 +227,7 @@ export function createCloudProvider(spec: CloudSpec, options: CloudOptions = {})
         throw new ProviderError("invalid_output", `${spec.label} : réponse inachevée (${truncated}).`, { raw: text ?? "" });
       }
       if (!text) throw new ProviderError("invalid_output", `${spec.label} n'a rendu aucun contenu.`, { raw: "" });
-      const parsed = parseModelJson(text);
-      const data = call.finish ? call.finish(parsed, text) : parsed;
-      return { data, raw: text, model, durationMs: Math.round(performance.now() - started) };
+      return finish(text, call, model);
     } catch (error) {
       throw signal.aborted ? signal.reason : error;
     } finally {
@@ -229,5 +235,21 @@ export function createCloudProvider(spec: CloudSpec, options: CloudOptions = {})
     }
   }
 
-  return { id: spec.id, local: false, defaultModel: spec.defaultModel, extract };
+  function extract(request: ExtractRequest): Promise<ExtractResult> {
+    const started = performance.now();
+    return complete(request, (model, key) => spec.call(request, model, key), (text, call, model) => {
+      const parsed = parseModelJson(text);
+      const data = call.finish ? call.finish(parsed, text) : parsed;
+      return { data, raw: text, model, durationMs: Math.round(performance.now() - started) };
+    });
+  }
+
+  const { textCall } = spec;
+  function generateText(request: TextRequest): Promise<TextResult> {
+    const started = performance.now();
+    return complete(request, (model, key) => textCall!(request, model, key), (text, _call, model) =>
+      ({ text: finishText(text, spec.label), model, durationMs: Math.round(performance.now() - started) }));
+  }
+
+  return { id: spec.id, local: false, defaultModel: spec.defaultModel, extract, ...(textCall && { generateText }) };
 }

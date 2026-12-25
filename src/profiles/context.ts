@@ -39,14 +39,23 @@ function schemaFields(schema: JsonSchema): Record<string, unknown> {
   return isObject(root) && isObject(root.properties) ? root.properties : {};
 }
 
-/** Message d'erreur si `field` n'est pas un champ de texte du schéma, sinon undefined. */
-export function textFieldError(schema: JsonSchema, field: string): string | undefined {
+/**
+ * Message d'erreur si `field` n'est pas un champ du schéma, ou pas du type attendu (« string »,
+ * « boolean » ; sans type attendu, tout champ du schéma convient), sinon undefined.
+ */
+export function fieldError(schema: JsonSchema, field: string, where: string, expected?: "string" | "boolean"): string | undefined {
   const fields = schemaFields(schema);
-  if (!Object.hasOwn(fields, field)) return `/settings/textField : champ inconnu du schéma « ${field} »`;
+  if (!Object.hasOwn(fields, field)) return `${where} : champ inconnu du schéma « ${field} »`;
+  if (expected === undefined) return undefined;
   const type = isObject(fields[field]) ? fields[field].type : undefined;
-  const isText = type === "string" || (Array.isArray(type) && type.includes("string"));
-  return isText ? undefined : `/settings/textField : « ${field} » n'est pas un champ de texte du schéma`;
+  const matches = type === expected || (Array.isArray(type) && type.includes(expected));
+  const name = expected === "string" ? "de texte" : "booléen";
+  return matches ? undefined : `${where} : « ${field} » n'est pas un champ ${name} du schéma`;
 }
+
+/** Message d'erreur si `field` n'est pas un champ de texte du schéma, sinon undefined. */
+export const textFieldError = (schema: JsonSchema, field: string): string | undefined =>
+  fieldError(schema, field, "/settings/textField", "string");
 
 /** Texte du champ ; dans une liste, celui du dernier élément où il n'est pas vide. */
 function fieldText(data: unknown, field: string): string {

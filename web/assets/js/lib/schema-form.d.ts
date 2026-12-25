@@ -1,4 +1,5 @@
-export type FieldKind = "text" | "textarea" | "select" | "number" | "boolean" | "json";
+/** « checkbox » : booléen requis et sans null ; « boolean » : booléen qui peut rester vide. */
+export type FieldKind = "text" | "textarea" | "select" | "number" | "boolean" | "checkbox" | "json";
 export interface FormField {
   name: string;
   kind: FieldKind;

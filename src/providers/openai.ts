@@ -4,6 +4,7 @@ import type { CatalogSpec, CloudOptions } from "./cloud.ts";
 import { isObject } from "../shared/guards.ts";
 import { ProviderError, abbreviate } from "./common.ts";
 import { dropAddedNulls, toStrictSchema, unwrap, wrapRoot, wrappedPrompt } from "./schema.ts";
+import { REASONING_MARGIN } from "./text.ts";
 import type { Provider } from "../types.ts";
 
 // Plafond de l'extension.
@@ -69,6 +70,16 @@ export function createOpenAIProvider(options: CloudOptions = {}): Provider {
           },
         },
         finish: (data, raw) => dropAddedNulls(unwrap(data, raw, request.schema), request.schema),
+      }),
+      // Texte seul, sans format de sortie. Les jetons de raisonnement comptent dans le plafond : marge ajoutée.
+      textCall: (request, model, key) => ({
+        path: "/v1/responses",
+        headers: { authorization: `Bearer ${key}` },
+        body: {
+          model,
+          max_output_tokens: request.maxOutputTokens + REASONING_MARGIN,
+          input: [{ role: "user", content: [{ type: "input_text", text: request.prompt }] }],
+        },
       }),
       read(response) {
         if (response.status === "failed") {

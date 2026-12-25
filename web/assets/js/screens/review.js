@@ -303,6 +303,15 @@ export function mount(root, ctx, route) {
     function control(record, field, fieldId, onChange) {
       const value = state.get(record.id, field.name);
       const common = { id: fieldId, dir: "auto", autocomplete: "off", spellcheck: "false" };
+      if (field.kind === "checkbox") {
+        const box = h("input", { id: fieldId, type: "checkbox", class: "checkbox" });
+        const write = (current) => {
+          box.checked = current === true;
+        };
+        write(value);
+        box.addEventListener("change", () => onChange(box.checked));
+        return { element: box, write };
+      }
       if (field.kind === "select" || field.kind === "boolean") {
         const options = field.kind === "boolean" ? [true, false] : field.options;
         const labelOf = (option) => (field.kind === "boolean" ? t(option ? "form.yes" : "form.no") : String(option));
@@ -356,6 +365,8 @@ export function mount(root, ctx, route) {
         : h("input", { ...common, type: "text", class: "input" });
       const write = (current) => {
         element.value = current === null ? "" : String(current);
+        // Texte long (une page entière) : la zone s'ouvre à sa mesure, et reste redimensionnable.
+        if (field.kind === "textarea") element.rows = Math.min(18, Math.max(3, Math.ceil(element.value.length / 60)));
       };
       write(value);
       element.addEventListener("input", () => onChange(element.value));
@@ -407,6 +418,7 @@ export function mount(root, ctx, route) {
           const original = state.original(record.id, field.name);
           originValue.classList.toggle("is-empty", original === null);
           originValue.textContent = original === null ? t("review.field.empty")
+            : typeof original === "boolean" ? t(original ? "form.yes" : "form.no")
             : typeof original === "object" ? JSON.stringify(original) : String(original);
         }
         describe();

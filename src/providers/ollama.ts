@@ -6,7 +6,8 @@ import { ProviderError, abbreviate, createDeadline, endpoint, parseModelJson, pa
 import { errorDetail, postJson, readChunks, readText } from "./http.ts";
 import type { Target } from "./http.ts";
 import { findRepetition } from "./loop.ts";
-import type { ExtractRequest, ExtractResult, Provider } from "../types.ts";
+import { finishText } from "./text.ts";
+import type { ExtractRequest, ExtractResult, Provider, TextRequest, TextResult } from "../types.ts";
 
 const DEFAULT_BASE_URL = "http://localhost:11434";
 // Le tag « qwen3-vl » seul désigne la variante Thinking, qui ne répond jamais dans le budget.
@@ -46,14 +47,15 @@ export async function httpError(response: IncomingMessage, target: Target, model
   return new ProviderError(code, `Ollama : erreur HTTP ${status}. ${detail}`);
 }
 
-const cloudRefusal = (model: string) =>
+// `sent` : ce qui partirait à ollama.com (les images d'une page, le texte d'un bloc).
+const cloudRefusal = (model: string, sent = "les images") =>
   new ProviderError(
     "provider",
-    `Le modèle « ${model} » est un modèle « cloud » : il enverrait les images à ollama.com. Choisissez un modèle local.`,
+    `Le modèle « ${model} » est un modèle « cloud » : il enverrait ${sent} à ollama.com. Choisissez un modèle local.`,
   );
 
-export function assertLocalName(model: string): void {
-  if (CLOUD_MODEL.test(model)) throw cloudRefusal(model);
+export function assertLocalName(model: string, sent?: string): void {
+  if (CLOUD_MODEL.test(model)) throw cloudRefusal(model, sent);
 }
 
 export const isCloudName = (model: string): boolean => CLOUD_MODEL.test(model);
@@ -69,7 +71,7 @@ export function readsImages(model: string, family: string, capabilities: unknown
 
 // Avant tout envoi d'image : en cas de doute (réponse en erreur ou illisible), l'appel échoue.
 export async function checkModel(
-  base: string, model: string, signal: AbortSignal, { vision = true } = {},
+  base: string, model: string, signal: AbortSignal, { vision = true, sent = undefined as string | undefined } = {},
 ): Promise<string[] | null> {
   const target: Target = { url: parseUrl(`${base}/api/show`), label: "Ollama", signal };
   const response = await postJson(target, { model });
@@ -82,7 +84,7 @@ export async function checkModel(
     if (error instanceof ProviderError) throw error; // sinon : corps non JSON, refusé ci-dessous
   }
   if (!isObject(info)) throw new ProviderError("provider", `${target.url.origin} ne répond pas comme un serveur Ollama.`);
-  if (isRelayed(info)) throw cloudRefusal(model);
+  if (isRelayed(info)) throw cloudRefusal(model, sent);
   if (!Array.isArray(info.capabilities)) return null;
   const family = isObject(info.details) ? String(info.details.family ?? "") : "";
   if (vision && !readsImages(model, family, info.capabilities)) {
@@ -103,7 +105,8 @@ function parseLine(line: string): ChatLine {
   return parsed as ChatLine;
 }
 
-export async function chat(target: Target, payload: object, model: string): Promise<string> {
+/** `limit` : plafond de jetons demandé, repris dans le message quand il est atteint. */
+export async function chat(target: Target, payload: object, model: string, limit = NUM_PREDICT): Promise<string> {
   const response = await postJson(target, payload);
   if (response.statusCode !== 200) throw await httpError(response, target, model);
 
@@ -143,7 +146,7 @@ export async function chat(target: Target, payload: object, model: string): Prom
   if (last?.done_reason === "length") {
     throw new ProviderError(
       "degenerate",
-      `${model} a atteint le plafond de ${NUM_PREDICT} jetons sans terminer sa réponse (boucle probable).`,
+      `${model} a atteint le plafond de ${limit} jetons sans terminer sa réponse (boucle probable).`,
       { raw: content },
     );
   }
@@ -180,4 +183,40 @@ async function extract(request: ExtractRequest): Promise<ExtractResult> {
   }
 }
 
-export const ollamaProvider: Provider = { id: "ollama", local: true, defaultModel: DEFAULT_MODEL, extract };
+// Texte seul : ni image ni schéma. Mêmes vérifications que pour une page avant d'envoyer quoi que ce soit.
+async function generateText(request: TextRequest): Promise<TextResult> {
+  const started = performance.now();
+  const model = request.model || DEFAULT_MODEL;
+  const base = ollamaBaseUrl(request.baseUrl);
+  const deadline = createDeadline(request, "Ollama");
+  const sent = "le texte";
+  try {
+    assertLocalName(model, sent);
+    const capabilities = await checkModel(base, model, deadline.signal, { vision: false, sent });
+    // Au-delà du contexte, Ollama tronque la consigne sans le dire : le début du texte serait perdu.
+    // Estimation prudente : un jeton par caractère de consigne.
+    if (request.prompt.length + request.maxOutputTokens > NUM_CTX) {
+      throw new ProviderError(
+        "provider",
+        `Texte trop long pour une seule transformation par un modèle local (contexte de ${NUM_CTX} jetons) : découpez le bloc ou choisissez un autre fournisseur.`,
+      );
+    }
+    const target: Target = { url: parseUrl(`${base}/api/chat`), label: "Ollama", signal: deadline.signal };
+    request.onStatus?.(`Ollama : génération avec ${model}.`);
+    const payload = {
+      model,
+      messages: [{ role: "user", content: request.prompt }],
+      stream: true,
+      options: { num_predict: request.maxOutputTokens, num_ctx: NUM_CTX },
+      ...(capabilities?.includes("thinking") ? { think: false } : {}),
+    };
+    const text = finishText(await chat(target, payload, model, request.maxOutputTokens), "Ollama");
+    return { text, model, durationMs: Math.round(performance.now() - started) };
+  } catch (error) {
+    throw deadline.signal.aborted ? deadline.signal.reason : error;
+  } finally {
+    deadline.dispose();
+  }
+}
+
+export const ollamaProvider: Provider = { id: "ollama", local: true, defaultModel: DEFAULT_MODEL, extract, generateText };

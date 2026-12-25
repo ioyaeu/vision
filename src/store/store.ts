@@ -1,11 +1,14 @@
 // Base SQLite et stockage des images. Seul accès aux données par node:sqlite
 // (api/lock.ts s'en sert aussi, pour le verrou du service).
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { assemble } from "../assembly/index.ts";
+import type { AssemblyPage } from "../assembly/index.ts";
 import { isIdentity, parsePreparation, prepare } from "../images/index.ts";
 import { pageContext, validateData } from "../profiles/index.ts";
 import type {
-  DocumentSummary, Extraction, ExtractionContext, Job, JobContext, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
+  BlockStore, BlockTransform, DocumentBlocks, DocumentSummary, Extraction, ExtractionContext, Job, JobContext, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
   NewPage, NewPreset, PagePreparation, Preset, PresetResult, PresetStore, Profile, PromptContext, QueueStatus,
   SecretStore, Store,
 } from "../types.ts";
@@ -106,7 +109,36 @@ const PREPARATION_COLUMNS: [table: string, column: string, type: string][] = [
   ["extractions", "rotation", "INTEGER NOT NULL DEFAULT 0"], ["extractions", "crop", "TEXT"],
 ];
 // Version 4 : provenance du contexte de la page précédente joint à chaque extraction (JSON, sans donnée).
-const SCHEMA_VERSION = 4;
+// Version 5 : transformations de blocs. Une ligne par (document, bloc, transformation) : la demande en
+// cours et le dernier résultat, gardé avec l'empreinte du texte dont il vient tant qu'il n'est pas remplacé.
+const TRANSFORM_TABLES = `
+CREATE TABLE IF NOT EXISTS block_transforms (
+  id INTEGER PRIMARY KEY,
+  document_id INTEGER NOT NULL REFERENCES documents(id),
+  block_id TEXT NOT NULL,
+  transform_id TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('pending', 'running', 'done', 'error', 'cancelled')),
+  provider TEXT NOT NULL,
+  model TEXT,
+  requested_at TEXT NOT NULL,
+  started_at TEXT,
+  error_code TEXT,
+  error_message TEXT,
+  error_at TEXT,
+  result TEXT,
+  result_sha256 TEXT,
+  result_provider TEXT,
+  result_model TEXT,
+  result_duration_ms INTEGER,
+  result_at TEXT,
+  result_uncertain INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (document_id, block_id, transform_id)
+);
+CREATE INDEX IF NOT EXISTS block_transforms_state ON block_transforms (state, requested_at, id);
+`;
+const SCHEMA_VERSION = 5;
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 // Un document sans nom porte celui de sa première page.
 const DOCUMENT_NAME =
@@ -191,10 +223,37 @@ export interface Task {
   preparation: PagePreparation;
 }
 
+/** Transformation prise dans la file : le texte du bloc tel qu'il est assemblé à cet instant. */
+export interface TransformTask {
+  id: number;
+  documentId: number;
+  blockId: string;
+  transformId: string;
+  profileId: string;
+  provider: string;
+  model?: string;
+  text: string;
+  sourceSha256: string;
+  /** Le bloc est incertain : le résultat en gardera la marque. */
+  uncertain: boolean;
+}
+
 // Opérations réservées au traitement de la file (voir runner.ts).
 export interface Queue {
   recover(): void;
+  /** Vrai s'il reste une page ou une transformation en attente. */
   hasPending(): boolean;
+  /**
+   * Transformation en attente la plus ancienne ; null s'il n'y en a pas ou si la file est en pause.
+   * À n'appeler que lorsque claim() n'a plus rien : une page passe toujours avant.
+   */
+  claimTransform(): TransformTask | null;
+  trackTransform(id: number, controller: AbortController, model?: string): void;
+  releaseTransform(id: number): void;
+  // Sans effet si la transformation n'est plus « en cours » (annulée entre-temps).
+  completeTransform(id: number, result: { text: string; provider: string; model: string; durationMs: number; sourceSha256: string; uncertain: boolean }): void;
+  failTransform(id: number, error: { code: string; message: string }): void;
+  requeueTransform(id: number): void;
   claim(): Task | null; // null aussi quand la file est en pause
   readImage(sha256: string): Buffer;
   /** Image tournée et recadrée, tirée du cache ou calculée ; lève une ImageError si c'est impossible. */
@@ -212,6 +271,7 @@ export interface Queue {
 
 export type LocalStore = Store & {
   queue: Queue;
+  blocks: BlockStore;
   secrets: SecretStore;
   presets: PresetStore;
   diff(jobId: number): FieldDiff[] | null; // proposition contre dernière relecture
@@ -296,10 +356,17 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       db.exec("PRAGMA user_version = 3");
     });
   }
+  if (version() < 4) {
+    transaction(() => {
+      if (version() >= 4) return;
+      addColumns([["extractions", "context", "TEXT"]]);
+      db.exec("PRAGMA user_version = 4");
+    });
+  }
   if (version() < SCHEMA_VERSION) {
     transaction(() => {
       if (version() >= SCHEMA_VERSION) return;
-      addColumns([["extractions", "context", "TEXT"]]);
+      db.exec(TRANSFORM_TABLES);
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
   }
@@ -547,11 +614,169 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
 
   const isPaused = () => get("SELECT 1 FROM settings WHERE key = 'paused' AND value = '1'") !== undefined;
 
+  // --- Blocs assemblés et transformations ---
+
+  interface TransformRow {
+    id: number; document_id: number; block_id: string; transform_id: string; state: string;
+    provider: string; model: string | null; started_at: string | null;
+    error_code: string | null; error_message: string | null; error_at: string | null;
+    result: string | null; result_sha256: string | null; result_provider: string | null; result_model: string | null;
+    result_duration_ms: number | null; result_at: string | null; result_uncertain: number;
+  }
+  const activeTransforms = new Map<number, { controller: AbortController; model?: string }>();
+
+  /** Pages du document dans l'ordre, chacune avec sa dernière relecture, sinon sa proposition. */
+  function assemblyPages(documentId: number): AssemblyPage[] {
+    return all<{ page_index: number; name: string; id: number; state: JobState; data: string | null; review: string | null }>(
+      `SELECT p.page_index, p.name, j.id, j.state, e.data,
+              (SELECT r.data FROM reviews r WHERE r.job_id = j.id ORDER BY r.id DESC LIMIT 1) AS review
+       FROM pages p JOIN jobs j ON j.page_id = p.id LEFT JOIN extractions e ON e.job_id = j.id
+       WHERE p.document_id = ? ORDER BY p.page_index`, documentId,
+    ).map((row) => {
+      const data = row.review ?? row.data;
+      return {
+        pageIndex: row.page_index, jobId: row.id, name: row.name, state: row.state,
+        ...(data !== null && { data: JSON.parse(data) as unknown }),
+      };
+    });
+  }
+
+  function toBlockTransform(id: string, row: TransformRow | undefined, blockSha256: string): BlockTransform {
+    if (!row) return { id, state: "absent" };
+    const result = row.result === null ? undefined : {
+      text: row.result, sourceSha256: row.result_sha256!, provider: row.result_provider!, model: row.result_model!,
+      durationMs: row.result_duration_ms!, createdAt: row.result_at!,
+      stale: row.result_sha256 !== blockSha256, uncertain: row.result_uncertain === 1,
+    };
+    // Annulée, ou terminée : c'est le résultat gardé qui parle.
+    const settled = result ? (result.stale ? "stale" : "done") : "absent";
+    const state = row.state === "pending" || row.state === "running" || row.state === "error" ? row.state : settled;
+    return {
+      id, state,
+      ...(state === "error" && { error: { code: row.error_code ?? "provider", message: row.error_message ?? "", at: row.error_at ?? "" } }),
+      ...(result && { result }),
+    };
+  }
+
+  function documentBlocks(documentId: number): DocumentBlocks | null {
+    const document = get<{ name: string; reference: string | null; profile_id: string; provider: string; model: string | null }>(
+      `SELECT ${DOCUMENT_NAME} AS name, d.reference, d.profile_id, d.provider, d.model FROM documents d WHERE d.id = ?`, documentId);
+    if (!document) return null;
+    const profile = deps.profiles.get(document.profile_id);
+    const { done, total } = get<{ done: number; total: number }>(
+      `SELECT COUNT(*) FILTER (WHERE j.state = 'done') AS done, COUNT(*) AS total
+       FROM pages p JOIN jobs j ON j.page_id = p.id WHERE p.document_id = ?`, documentId)!;
+    const declared = profile?.assembly ? profile.transforms ?? [] : [];
+    const rows = new Map(all<TransformRow>("SELECT * FROM block_transforms WHERE document_id = ?", documentId)
+      .map((row) => [`${row.block_id}\n${row.transform_id}`, row]));
+    const blocks = profile?.assembly ? assemble(profile.assembly, assemblyPages(documentId)) : [];
+    return {
+      documentId,
+      name: document.name,
+      ...(document.reference !== null && { reference: document.reference }),
+      profileId: document.profile_id,
+      provider: document.provider,
+      ...(document.model !== null && { model: document.model }),
+      progress: { done, total },
+      assembly: profile?.assembly !== undefined,
+      // La consigne reste au service : seuls l'identifiant, les libellés et la cible sont rendus.
+      transforms: declared.map(({ prompt: _prompt, ...transform }) => transform),
+      blocks: blocks.map((block) => {
+        const hash = sha256(block.text);
+        return {
+          ...block, sha256: hash,
+          transforms: declared.map(({ id }) => toBlockTransform(id, rows.get(`${block.id}\n${id}`), hash)),
+        };
+      }),
+    };
+  }
+
+  const blockStore: BlockStore = {
+    list: documentBlocks,
+    request(documentId, blockId, transformId, target) {
+      const view = documentBlocks(documentId);
+      const known = view?.transforms.some((transform) => transform.id === transformId)
+        && view.blocks.some((block) => block.id === blockId);
+      if (!known) return "missing";
+      const queued = transaction(() => {
+        const row = get<{ state: string }>(
+          "SELECT state FROM block_transforms WHERE document_id = ? AND block_id = ? AND transform_id = ?",
+          documentId, blockId, transformId);
+        if (row?.state === "pending" || row?.state === "running") return false;
+        // Le dernier résultat reste en place jusqu'à ce que le nouveau le remplace.
+        run(`INSERT INTO block_transforms (document_id, block_id, transform_id, state, provider, model, requested_at)
+             VALUES (?, ?, ?, 'pending', ?, ?, ?)
+             ON CONFLICT (document_id, block_id, transform_id) DO UPDATE SET
+               state = 'pending', provider = excluded.provider, model = excluded.model, requested_at = excluded.requested_at,
+               started_at = NULL, error_code = NULL, error_message = NULL, error_at = NULL`,
+          documentId, blockId, transformId, target.provider, target.model ?? null, now());
+        return true;
+      });
+      if (queued) notify();
+      return queued ? "queued" : "busy";
+    },
+    cancel(documentId, blockId, transformId) {
+      const row = get<{ id: number }>(
+        `UPDATE block_transforms SET state = 'cancelled'
+         WHERE document_id = ? AND block_id = ? AND transform_id = ? AND state IN ('pending', 'running') RETURNING id`,
+        documentId, blockId, transformId);
+      if (!row) return false;
+      activeTransforms.get(row.id)?.controller.abort();
+      return true;
+    },
+  };
+
+  const hasPendingTransforms = () => get("SELECT 1 FROM block_transforms WHERE state = 'pending' LIMIT 1") !== undefined;
+  const failTransform = (id: number, error: { code: string; message: string }) => void run(
+    "UPDATE block_transforms SET state = 'error', error_code = ?, error_message = ?, error_at = ? WHERE id = ? AND state = 'running'",
+    error.code, error.message, now(), id);
+
+  function claimTransform(): TransformTask | null {
+    for (;;) {
+      if (!hasPendingTransforms() || isPaused()) return null;
+      const row = get<TransformRow>(
+        `UPDATE block_transforms SET state = 'running', started_at = ?
+         WHERE id = (SELECT id FROM block_transforms WHERE state = 'pending' ORDER BY requested_at, id LIMIT 1) RETURNING *`, now());
+      if (!row) return null;
+      // Le bloc est recalculé maintenant : une relecture faite depuis la demande est prise en compte.
+      const view = documentBlocks(row.document_id);
+      const block = view?.blocks.find((candidate) => candidate.id === row.block_id);
+      if (!view || !block || !view.transforms.some((transform) => transform.id === row.transform_id)) {
+        failTransform(row.id, { code: "block_missing", message: "Ce bloc ou cette transformation n'existe plus : les pages ou le profil ont changé depuis la demande." });
+        continue;
+      }
+      if (block.text === "") {
+        failTransform(row.id, { code: "empty_block", message: "Ce bloc n'a pas de texte à transformer." });
+        continue;
+      }
+      return {
+        id: row.id, documentId: row.document_id, blockId: row.block_id, transformId: row.transform_id,
+        profileId: view.profileId, provider: row.provider, ...(row.model !== null && { model: row.model }),
+        text: block.text, sourceSha256: block.sha256, uncertain: block.uncertain.length > 0,
+      };
+    }
+  }
+
+  function transformStatus(): QueueStatus["transforms"] {
+    const pending = get<{ pending: number }>("SELECT COUNT(*) AS pending FROM block_transforms WHERE state = 'pending'")!.pending;
+    const row = get<TransformRow>("SELECT * FROM block_transforms WHERE state = 'running' ORDER BY id LIMIT 1");
+    if (pending === 0 && !row) return undefined;
+    const model = row && (activeTransforms.get(row.id)?.model ?? row.model ?? undefined);
+    return {
+      pending,
+      current: row ? {
+        documentId: row.document_id, blockId: row.block_id, transformId: row.transform_id, provider: row.provider,
+        ...(model !== undefined && { model }), startedAt: row.started_at ?? now(),
+      } : null,
+    };
+  }
+
   function queueStatus(): QueueStatus {
     const running = get<{ id: number; provider: string; model: string | null; started_at: string | null }>(
       `SELECT j.id, d.provider, d.model, j.started_at FROM jobs j JOIN pages p ON p.id = j.page_id
        JOIN documents d ON d.id = p.document_id WHERE j.state = 'running' ORDER BY j.id LIMIT 1`);
     const model = running && (active.get(running.id)?.model ?? running.model ?? undefined);
+    const transforms = transformStatus();
     const durations = new Map<string, number[]>();
     for (const row of all<{ model: string; duration_ms: number }>(
       "SELECT model, duration_ms FROM extractions ORDER BY duration_ms")) {
@@ -564,6 +789,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         : null,
       pending: get<{ pending: number }>("SELECT COUNT(*) AS pending FROM jobs WHERE state = 'pending'")!.pending,
       medianDurationMs: Object.fromEntries([...durations].map(([name, sorted]) => [name, median(sorted)])),
+      ...(transforms && { transforms }),
     };
   }
 
@@ -620,8 +846,22 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   const hasPending = () => get("SELECT 1 FROM jobs WHERE state = 'pending' LIMIT 1") !== undefined;
 
   const queue: Queue = {
-    recover: () => void run("UPDATE jobs SET state = 'pending' WHERE state = 'running'"),
-    hasPending,
+    recover() {
+      run("UPDATE jobs SET state = 'pending' WHERE state = 'running'");
+      run("UPDATE block_transforms SET state = 'pending' WHERE state = 'running'");
+    },
+    hasPending: () => hasPending() || hasPendingTransforms(),
+    claimTransform,
+    trackTransform: (id, controller, model) => void activeTransforms.set(id, { controller, model }),
+    releaseTransform: (id) => void activeTransforms.delete(id),
+    completeTransform(id, result) {
+      run(`UPDATE block_transforms SET state = 'done', result = ?, result_sha256 = ?, result_provider = ?, result_model = ?,
+             result_duration_ms = ?, result_at = ?, result_uncertain = ?, error_code = NULL, error_message = NULL, error_at = NULL
+           WHERE id = ? AND state = 'running'`,
+        result.text, result.sourceSha256, result.provider, result.model, result.durationMs, now(), result.uncertain ? 1 : 0, id);
+    },
+    failTransform,
+    requeueTransform: (id) => void run("UPDATE block_transforms SET state = 'pending' WHERE id = ? AND state = 'running'", id),
     claim() {
       // Lecture seule quand la file est vide : pas de verrou d'écriture à chaque interrogation.
       if (!hasPending() || isPaused()) return null;
@@ -687,6 +927,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
 
   return {
     queue,
+    blocks: blockStore,
     secrets,
     presets,
     submit,

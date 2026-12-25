@@ -54,6 +54,23 @@ describe("formulaire tiré d'un schéma", () => {
     assert.equal(fields.comments.required, false);
   });
 
+  test("booléen : requis sans null, il vaut une case à cocher, décochée dans une fiche neuve", () => {
+    const form = buildForm({
+      type: "array",
+      items: {
+        type: "object",
+        properties: { text: { type: "string" }, suite: { type: "boolean" }, visible: { type: ["boolean", "null"] } },
+        required: ["text", "suite"],
+      },
+    });
+    assert.deepEqual(form.fields.map(({ name, kind, nullable }) => ({ name, kind, nullable })), [
+      { name: "text", kind: "textarea", nullable: false },
+      { name: "suite", kind: "checkbox", nullable: false },
+      { name: "visible", kind: "boolean", nullable: true },
+    ]);
+    assert.deepEqual(emptyRecord(form), { text: null, suite: false, visible: null });
+  });
+
   test("racine objet : une seule fiche", () => {
     const form = buildForm({
       type: "object",

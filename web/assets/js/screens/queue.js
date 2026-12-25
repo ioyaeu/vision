@@ -1,5 +1,6 @@
 // File des travaux : avancement, filtre, recherche, liste groupée par document.
 import { badge, clear, h } from "../dom.js";
+import { declaresAssembly } from "../lib/blocks.js";
 import { formatDuration, formatNumber } from "../lib/format.js";
 import { displayState, estimateRemainingMs, groupByDocument, queriesFor, shouldRefresh } from "../lib/jobs.js";
 import { errorMessage } from "../lib/messages.js";
@@ -24,6 +25,14 @@ export function mount(root, ctx, route) {
   let destroyed = false;
   let generation = 0;
   let lastSnapshot = "";
+  // Profils du service : un document dont le profil déclare un assemblage reçoit un lien vers ses blocs.
+  let profiles = [];
+  ctx.profiles().then((found) => {
+    if (destroyed) return;
+    profiles = found;
+    lastSnapshot = "";
+    if (jobs.length > 0) render();
+  }).catch(() => {});
 
   ctx.setTitle(t("queue.title"));
 
@@ -202,6 +211,8 @@ export function mount(root, ctx, route) {
       const remaining = queue.paused ? null : estimateRemainingMs(queue, Date.now());
       if (remaining !== null) parts.push(t("queue.estimate", { duration: formatDuration(Math.max(remaining, 1000), locale) }));
       if (queue.paused && queue.current) parts.push(t("queue.pausedAfterCurrent"));
+      const transforms = (queue.transforms?.pending ?? 0) + (queue.transforms?.current ? 1 : 0);
+      if (transforms > 0) parts.push(t("queue.transforms", { count: transforms }));
       progressDetail.textContent = parts.join(" · ");
     };
     update();
@@ -214,7 +225,13 @@ export function mount(root, ctx, route) {
     const header = h("header", { class: "group__header" },
       h("h2", { class: "group__title", text: title, dir: "auto" }),
       group.reference !== "" ? h("span", { class: "group__reference", text: group.reference, dir: "auto" }) : null,
-      h("span", { class: "group__count", text: t("queue.group.count", { done, count: group.jobs.length }) }));
+      h("span", { class: "group__count", text: t("queue.group.count", { done, count: group.jobs.length }) }),
+      declaresAssembly(profiles, group.jobs[0]?.profileId)
+        ? h("a", {
+          class: "link group__blocks", href: `#/documents/${group.documentId}/blocs`, text: t("queue.blocks"),
+          "aria-label": t("queue.blocks.label", { document: title }), dataset: { key: `blocks-${group.documentId}` },
+        })
+        : null);
 
     const head = h("thead", {}, h("tr", {},
       ["queue.col.page", "queue.col.profile", "queue.col.model", "queue.col.state", "queue.col.duration"].map((key) =>

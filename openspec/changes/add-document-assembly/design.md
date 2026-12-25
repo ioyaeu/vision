@@ -36,7 +36,7 @@ Le numéro de page imprimé et les titres courants ne font pas partie du texte.
 
 ### D7. Lire en russe moderne, réécrire en orthographe ancienne
 Constat de l'utilisateur, éprouvé avec un modèle performant : les modèles lisent le russe d'avant la réforme mais rendent du russe moderne, et les moteurs d'OCR poussent dans le même sens. Exiger la lecture fidèle des lettres anciennes va contre leur pente. La voie fiable est en deux temps : le modèle lit et rend du russe moderne ; une seconde étape lui fait réécrire ce texte en orthographe prérévolutionnaire, dont il applique bien les règles (environ 99 % de résultats valides sur les relectures de l'utilisateur).
-Le profil porte donc deux textes par segment : `text` (lu, moderne) et `text_old_orthography` (réécrit). Le second est une reconstruction, marquée comme telle : l'image reste la référence. La réécriture se fait sur le bloc assemblé plutôt que page par page, pour ne pas couper un mot ou une phrase.
+Chaque bloc assemblé porte donc deux textes : le texte lu (moderne), issu du champ `text` des segments, et sa réécriture, conservée à côté du bloc et non dans le schéma des pages. La réécriture est une reconstruction, marquée comme telle : l'image reste la référence. La réécriture se fait sur le bloc assemblé plutôt que page par page, pour ne pas couper un mot ou une phrase.
 C'est une étape de transformation déclarée par le profil (consigne, champ source, champ cible), réutilisable ailleurs : modernisation, traduction, résumé.
 Alternative écartée : demander la transcription fidèle en une passe, que les modèles ne tiennent pas.
 

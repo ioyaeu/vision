@@ -3,10 +3,12 @@ import { isObject } from "../shared/guards.ts";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { finished } from "node:stream/promises";
+import { exportJson, exportText } from "../assembly/export.ts";
 import { ImageError, detectPage, parsePreparation } from "../images/index.ts";
 import { joinModel, splitModel } from "../shared/passes.ts";
 import type {
-  Job, JobFilter, JobState, ListRange, NewPage, NewPreset, PagePreparation, PresetResult, PresetStore, Profile, Provider,
+  BlockStore, DocumentBlock, DocumentBlocks, Job, JobFilter, JobState, ListRange, NewPage, NewPreset, PagePreparation,
+  PresetResult, PresetStore, Profile, Provider,
 } from "../types.ts";
 import { integer, WEB_DIR } from "./config.ts";
 import { detectImageMime } from "./images.ts";
@@ -469,13 +471,117 @@ function presetReply(result: PresetResult, created: boolean): Result {
   throw notFound("Montage introuvable.");
 }
 
+// --- Blocs assemblés et transformations ---
+
+const BLOCK_ID = /^p[1-9]\d{0,8}-s[1-9]\d{0,5}$/;
+const TRANSFORM_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const TRANSFORM_KEYS = ["provider", "model"];
+
+function blocksOf(deps: ApiDeps): BlockStore {
+  if (!deps.store.blocks) throw notFound("Blocs indisponibles.");
+  return deps.store.blocks;
+}
+
+/** Blocs d'un document dont le profil déclare un assemblage. */
+function findBlocks({ deps, params }: Context): DocumentBlocks {
+  const blocks = blocksOf(deps);
+  const view = ID.test(params[0]) ? blocks.list(Number(params[0])) : null;
+  if (!view) throw notFound(`Document introuvable : ${params[0]}`);
+  if (!view.assembly) throw new HttpError(404, "no_assembly", "Le profil de ce document ne déclare pas d'assemblage : il n'a pas de blocs.");
+  return view;
+}
+
+/** Bloc et transformation désignés par l'adresse (`params` : document, bloc, transformation). */
+function findTransform(context: Context): { view: DocumentBlocks; block: DocumentBlock; transform: DocumentBlocks["transforms"][number] } {
+  const view = findBlocks(context);
+  const [, blockId, transformId] = context.params;
+  const block = BLOCK_ID.test(blockId) ? view.blocks.find((candidate) => candidate.id === blockId) : undefined;
+  if (!block) throw notFound("Bloc introuvable : les pages ont peut-être changé depuis.");
+  const transform = TRANSFORM_ID.test(transformId) ? view.transforms.find((candidate) => candidate.id === transformId) : undefined;
+  if (!transform) throw notFound("Transformation inconnue de ce profil.");
+  return { view, block, transform };
+}
+
+/** Corps facultatif : absent, il vaut un objet vide. */
+async function readOptionalJson(req: IncomingMessage, limit: number): Promise<unknown> {
+  const { "content-length": length, "content-type": type, "transfer-encoding": encoding } = req.headers;
+  if (length === "0" || (length === undefined && type === undefined && encoding === undefined)) return {};
+  return readJson(req, limit);
+}
+
+/**
+ * Fournisseur et modèle d'une transformation : la demande, sinon ce que déclare le profil, sinon ceux
+ * du document. Un document lu en double passe donne le fournisseur doublé et son interprète.
+ */
+function transformTarget(
+  deps: ApiDeps, view: DocumentBlocks, transform: DocumentBlocks["transforms"][number], requested: TargetFields,
+): { provider: string; model?: string } {
+  let base = { provider: view.provider, model: view.model };
+  try {
+    const { doublePassOf } = deps.getProvider(view.provider);
+    if (doublePassOf !== undefined) base = { provider: doublePassOf, model: splitModel(view.model)?.interpreter };
+  } catch {
+    // fournisseur du document retiré depuis : la cible déclarée ou demandée décide, sinon l'erreur suit
+  }
+  const declared = transform.provider !== undefined
+    ? { provider: transform.provider, model: transform.model }
+    : { provider: base.provider, model: transform.model ?? base.model };
+  const provider = knownProvider(deps, requested.provider ?? declared.provider);
+  const model = requested.model ?? (provider.id === declared.provider ? declared.model : undefined);
+  if (!provider.generateText) {
+    throw new HttpError(400, "unsupported_provider", `Le fournisseur « ${provider.id} » ne transforme pas de texte : indiquez-en un autre (« provider »).`);
+  }
+  return { provider: provider.id, ...(model !== undefined && { model }) };
+}
+
+/** État de la transformation d'un bloc, relu après une écriture. */
+function transformReply(deps: ApiDeps, documentId: number, blockId: string, transformId: string): unknown {
+  const block = blocksOf(deps).list(documentId)?.blocks.find((candidate) => candidate.id === blockId);
+  return { blockId, transform: block?.transforms.find((candidate) => candidate.id === transformId) ?? { id: transformId, state: "absent" } };
+}
+
+const requestTransform: Handler = async (context) => {
+  const { view, block, transform } = findTransform(context);
+  const body = await readOptionalJson(context.req, MAX_SETTINGS_BYTES);
+  if (!isObject(body)) throw invalid("Un objet JSON est attendu.");
+  const unknown = Object.keys(body).find((key) => !TRANSFORM_KEYS.includes(key));
+  if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
+  const target = transformTarget(context.deps, view, transform, targetFields(body));
+  if (block.text === "") throw new HttpError(409, "empty_block", "Ce bloc n'a pas de texte à transformer.");
+  const outcome = blocksOf(context.deps).request(view.documentId, block.id, transform.id, target);
+  if (outcome === "missing") throw notFound("Bloc introuvable : les pages ont peut-être changé depuis.");
+  if (outcome === "busy") throw new HttpError(409, "conflict", "Cette transformation est déjà en attente ou en cours pour ce bloc.");
+  return [202, transformReply(context.deps, view.documentId, block.id, transform.id)];
+};
+
+const cancelTransform: Handler = (context) => {
+  const { view, block, transform } = findTransform(context);
+  if (!blocksOf(context.deps).cancel(view.documentId, block.id, transform.id)) {
+    throw new HttpError(409, "conflict", "Seule une transformation en attente ou en cours peut être annulée.");
+  }
+  return [200, transformReply(context.deps, view.documentId, block.id, transform.id)];
+};
+
+const exportBlocks: Handler = (context) => {
+  const view = findBlocks(context);
+  const format = context.params[1];
+  const text = format === "txt" ? exportText(view) : `${JSON.stringify(exportJson(view), null, 2)}\n`;
+  return [200, new Raw(format === "txt" ? "text/plain; charset=utf-8" : "application/json; charset=utf-8", Buffer.from(text), {
+    "content-disposition": `attachment; filename="blocs-document-${view.documentId}.${format}"`,
+  })];
+};
+
 const routes: [RegExp, Record<string, Handler>][] = [
   [/^\/$/, { GET: async ({ deps }) => servedFile(await readIndex(deps.webDir ?? WEB_DIR)) }],
   [/^\/assets\/(.+)$/, { GET: async ({ deps, params }) => servedFile(await readAsset(deps.webDir ?? WEB_DIR, params[0])) }],
   [/^\/profiles$/, {
     GET: ({ deps }) => [200, {
-      profiles: [...deps.profiles.values()].map(({ id, version, settings, schema, labels }) =>
-        ({ id, version, settings, schema, labels: labels ?? {} })),
+      // La consigne d'une transformation reste au service, comme celle du profil.
+      profiles: [...deps.profiles.values()].map(({ id, version, settings, schema, labels, assembly, transforms }) => ({
+        id, version, settings, schema, labels: labels ?? {},
+        ...(assembly && { assembly }),
+        ...(transforms && { transforms: transforms.map(({ prompt: _prompt, ...transform }) => transform) }),
+      })),
     }],
   }],
   [/^\/providers$/, {
@@ -517,6 +623,10 @@ const routes: [RegExp, Record<string, Handler>][] = [
     POST: submitDocument,
   }],
   [/^\/documents\/([^/]+)\/pages$/, { POST: addPages }],
+  [/^\/documents\/([^/]+)\/blocks$/, { GET: (context) => [200, findBlocks(context)] }],
+  [/^\/documents\/([^/]+)\/blocks\.(txt|json)$/, { GET: exportBlocks }],
+  [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)$/, { POST: requestTransform }],
+  [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)\/cancel$/, { POST: cancelTransform }],
   [/^\/pages\/lookup$/, { POST: lookupPages }],
   [/^\/queue$/, { GET: ({ deps }) => [200, deps.store.queueStatus()] }],
   [/^\/queue\/pause$/, { POST: setPaused(true) }],

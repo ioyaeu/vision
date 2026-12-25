@@ -84,6 +84,12 @@ export const api = {
   documents: (params) => get("documents", params),
   createDocument: (body) => post("documents", body),
   addPages: (id, pages) => post(`documents/${id}/pages`, { pages }),
+  // Blocs assemblés d'un document et transformations d'un bloc.
+  blocks: (id, signal) => get(`documents/${id}/blocks`, undefined, signal),
+  startTransform: (id, blockId, transformId) => post(`documents/${id}/blocks/${segment(blockId)}/transforms/${segment(transformId)}`),
+  cancelTransform: (id, blockId, transformId) => post(`documents/${id}/blocks/${segment(blockId)}/transforms/${segment(transformId)}/cancel`),
+  /** Adresse de l'export (« txt » ou « json »), à ouvrir ou à télécharger. */
+  blocksExportUrl: (id, format) => address(`documents/${id}/blocks.${format}`).href,
   lookup: (sha256) => post("pages/lookup", { sha256 }).then((result) => result.known ?? []),
   // Réglages : la clé n'est qu'envoyée, le service ne la rend jamais.
   settingsProviders: () => get("settings/providers").then((result) => result.providers ?? []),

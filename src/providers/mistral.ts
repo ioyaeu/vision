@@ -3,6 +3,7 @@ import { createCloudProvider } from "./cloud.ts";
 import { catalogItems } from "./cloud.ts";
 import type { CatalogSpec, CloudOptions } from "./cloud.ts";
 import { isObject } from "../shared/guards.ts";
+import { ProviderError } from "./common.ts";
 import { unwrap, wrapRoot, wrappedPrompt } from "./schema.ts";
 import type { Provider } from "../types.ts";
 
@@ -75,6 +76,17 @@ export function createMistralProvider(options: CloudOptions = {}): Provider {
             response_format: format,
             messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: image }] }],
           },
+        };
+      },
+      // Texte seul : complétion de conversation. Un modèle d'OCR ne lit que des documents.
+      textCall: (request, model, key) => {
+        if (/ocr/i.test(model)) {
+          throw new ProviderError("provider", `Mistral : « ${model} » est un modèle d'OCR, qui ne transforme pas de texte. Choisissez un modèle de conversation.`);
+        }
+        return {
+          path: "/v1/chat/completions",
+          headers: { authorization: `Bearer ${key}` },
+          body: { model, max_tokens: request.maxOutputTokens, messages: [{ role: "user", content: request.prompt }] },
         };
       },
       read(response) {

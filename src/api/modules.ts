@@ -1,6 +1,6 @@
 // Ce que la ligne de commande et le service attendent des autres modules (voir types.ts).
 import type { FieldDiff } from "../store/diff.ts";
-import type { PresetStore, Profile, Provider, Runner, SecretStore, Store } from "../types.ts";
+import type { BlockStore, PresetStore, Profile, Provider, Runner, SecretStore, Store } from "../types.ts";
 
 /** La base locale offre en plus, si elle le peut, la différence après relecture. */
 export type ServiceStore = Store & {
@@ -8,6 +8,8 @@ export type ServiceStore = Store & {
   /** Réglages : chiffrés des clés d'API et montages nommés. */
   secrets?: SecretStore;
   presets?: PresetStore;
+  /** Blocs assemblés et transformations ; sans eux, ces routes répondent 404. */
+  blocks?: BlockStore;
 };
 
 export interface Modules {
