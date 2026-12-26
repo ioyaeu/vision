@@ -24,7 +24,9 @@ export interface FakePost {
   /** Liens du module de langues : site → article. */
   translations: Record<number, number>;
 }
-export interface FakeCategory { id: number; name: string; parent: number }
+/** `slug` : fixé à la création d'après le nom, comme sur un vrai site ; renommer la rubrique ne le change pas. */
+export interface FakeCategory { id: number; name: string; parent: number; slug?: string }
+const slugOf = (name: string) => name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
 export interface FakeSite { path: string; blogId: number; language: string; posts: FakePost[]; categories: FakeCategory[]; roles: string[]; nextPostId: number; nextTermId: number }
 /** `raw` : corps reçu, tel quel (XML-RPC). */
 export interface FakeCall { method: string; path: string; query: URLSearchParams; headers: IncomingHttpHeaders; body: any; raw: string }
@@ -234,16 +236,18 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
 
     if (route === "wp/v2/categories" && call.method === "GET") {
       const search = (call.query.get("search") ?? "").toLowerCase();
-      return send(res, 200, site.categories.filter((category) => category.name.toLowerCase().includes(search))
-        .slice(0, Number(call.query.get("per_page") ?? 10)).map((category) => ({ ...category, slug: `c${category.id}` })));
+      const slug = call.query.get("slug");
+      const slugged = (category: FakeCategory) => category.slug ?? slugOf(category.name);
+      return send(res, 200, site.categories.filter((category) => (slug === null ? category.name.toLowerCase().includes(search) : slugged(category) === slugOf(slug)))
+        .slice(0, Number(call.query.get("per_page") ?? 10)).map((category) => ({ ...category, slug: slugged(category) })));
     }
     if (route === "wp/v2/categories" && call.method === "POST") {
       const name = String(body.name ?? "");
       const parent = Number(body.parent ?? 0);
       if (site.categories.some((category) => category.name === name && category.parent === parent)) return fail(400, "term_exists");
-      const category = { id: site.nextTermId++, name, parent };
+      const category = { id: site.nextTermId++, name, parent, slug: slugOf(name) };
       site.categories.push(category);
-      return send(res, 201, { ...category, slug: `c${category.id}` });
+      return send(res, 201, category);
     }
     if (route === "wp/v2/posts" && call.method === "GET") {
       const wanted = (call.query.get("categories") ?? "").split(",").filter(Boolean).map(Number);
@@ -349,7 +353,7 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       const parentId = parent === undefined ? 0 : site.categories.find((category) => category.name === parent)!.id;
       const known = site.categories.find((category) => category.name === name && category.parent === parentId);
       if (known) return known.id;
-      const category = { id: site.nextTermId++, name, parent: parentId };
+      const category = { id: site.nextTermId++, name, parent: parentId, slug: slugOf(name) };
       site.categories.push(category);
       return category.id;
     },

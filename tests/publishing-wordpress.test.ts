@@ -88,6 +88,25 @@ describe("appels", () => {
     assert.equal(await wp.findCategory("", "Prikazy", 0), created);
   });
 
+  test("rubrique renommée sur le site : retrouvée par son slug, qui n'a pas bougé", async () => {
+    const fake = await site();
+    const wp = client(fake.url);
+    const orders = fake.category("fr", "Prikazy");
+    const child = fake.category("fr", "Annexes", "Prikazy");
+    fake.site("fr").categories.find((category) => category.id === orders)!.name = "Ordres";
+    assert.equal(await wp.findCategory("", "Prikazy", 0), orders);
+    assert.equal(await wp.findCategory("", "prikazy", 0), orders);
+    assert.equal(await wp.findCategory("", "Ordres", 0), orders, "le nouveau nom vaut aussi");
+    // La rubrique mère compte toujours : le même slug ailleurs dans l'arbre ne convient pas.
+    assert.equal(await wp.findCategory("", "Prikazy", child), null);
+    assert.equal(await wp.findCategory("", "Annexes", orders), child);
+    // Un nom accentué ou en cyrillique : le slug demandé suit la règle du site.
+    const ru = fake.category("ru", "Приказы");
+    fake.site("ru").categories.find((category) => category.id === ru)!.name = "Распоряжения";
+    assert.equal(await wp.findCategory("/ru", "Приказы", 0), ru);
+    assert.equal(await wp.findCategory("", "Inconnue", 0), null);
+  });
+
   test("article : création en brouillon, lecture, mise à jour, recherche par rubrique et par jour", async () => {
     const fake = await site();
     const wp = client(fake.url);

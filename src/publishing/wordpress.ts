@@ -144,6 +144,8 @@ export const decodeEntities = (text: string): string => text.replace(/&(#x[0-9a-
   const code = body[1]!.toLowerCase() === "x" ? Number.parseInt(body.slice(2), 16) : Number.parseInt(body.slice(1), 10);
   return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
 });
+/** Slug qu'un site donne à une rubrique de ce nom : minuscules, sans accents, tirets entre les mots. */
+export const categorySlug = (name: string) => name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
 const sameName = (a: string, b: string) => a.normalize("NFC").trim().toLowerCase() === b.normalize("NFC").trim().toLowerCase();
 
 export function createWordPressClient(access: WordPressAccess): WordPressClient {
@@ -371,6 +373,15 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
     },
 
     async findCategory(sitePath, name, parentId, signal) {
+      // Par le slug d'abord : il ne change pas quand la rubrique est renommée sur le site. Le site compare
+      // lui-même le slug demandé au sien ; la rubrique mère reste exigée.
+      const slug = categorySlug(name);
+      if (slug !== "") {
+        const bySlug = await call("GET", address(sitePath, "wp/v2/categories", { slug, per_page: 100, _fields: "id,name,parent" }), undefined, signal);
+        if (!Array.isArray(bySlug)) throw invalid("rubriques");
+        const same = bySlug.find((category) => isObject(category) && typeof category.id === "number" && (category.parent ?? 0) === parentId);
+        if (same) return (same as { id: number }).id;
+      }
       const value = await call("GET", address(sitePath, "wp/v2/categories", { search: name, per_page: 100, _fields: "id,name,parent" }), undefined, signal);
       if (!Array.isArray(value)) throw invalid("rubriques");
       const found = value.find((category) => isObject(category) && typeof category.id === "number" && typeof category.name === "string" &&
