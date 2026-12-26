@@ -157,6 +157,18 @@ describe("appels", () => {
     assert.equal(fake.calls.at(-1)!.method, "GET");
   });
 
+  test("plus grand identifiant d'article d'un site, tous statuts confondus ; 0 sur un site vide", async () => {
+    const fake = await site();
+    const wp = client(fake.url);
+    assert.equal(await wp.latestPostId(""), 0);
+    fake.seed("fr", { title: "En ligne", status: "publish" });
+    const draft = fake.seed("fr", { title: "From ru: A", status: "draft" });
+    fake.seed("ru", { title: "Ailleurs", status: "draft" });
+    assert.equal(await wp.latestPostId(""), draft);
+    const last = fake.calls.at(-1)!;
+    assert.deepEqual([last.method, last.query.get("orderby"), last.query.get("order"), last.query.get("per_page")], ["GET", "id", "desc", "1"]);
+  });
+
   test("liaison des langues : brouillon relié créé sur le site cible", async () => {
     const fake = await site();
     const wp = client(fake.url);

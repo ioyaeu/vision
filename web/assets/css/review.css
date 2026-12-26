@@ -754,3 +754,28 @@
     z-index: 5;
   }
 }
+
+/* Champ en Markdown : bascule « Aperçu / Modifier » dans l'en-tête du champ, aperçu à la place de la saisie. */
+.field__toggle {
+  display: inline-flex;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+
+.field__preview {
+  max-height: 60vh;
+  overflow: auto;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-size: var(--text-form);
+}
+
+.field__preview-empty {
+  color: var(--text-secondary);
+}
+
+.field.is-invalid .field__preview {
+  border-color: var(--danger);
+}

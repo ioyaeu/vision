@@ -9,6 +9,7 @@ import { labelOf, targetView } from "../lib/blocks.js";
 import { formatDateTime } from "../lib/format.js";
 import { errorMessage } from "../lib/messages.js";
 import { batchPlan, blockWord, cellView, confirmationsFor, isBusy, reviewView, safeLink } from "../lib/publication.js";
+import { markdownView } from "../markdown-view.js";
 import { dismissOnBackdrop, trapFocus } from "../modal.js";
 import { transmitBanner } from "../transmit-banner.js";
 
@@ -370,7 +371,10 @@ export function mountPublication(root, ctx, documentId, { profile = null, consen
           h("h3", { class: "article__title", dir: "auto", text: article.title }),
           article.parts.map((part) => (part.type === "separator" ? h("hr", { class: "article__rule" })
             : part.type === "heading" ? h("h4", { class: "article__heading", dir: "auto", text: part.text })
-              : part.paragraphs.map((paragraph) => h("p", { class: "article__text", dir: "auto", text: paragraph })))),
+              : part.type === "line" ? h("p", { class: `article__text article__line${part.align === "right" ? " article__line--right" : ""}`, dir: "auto", text: part.text })
+              // Profil en Markdown : le texte est montré mis en forme, comme le site le rendra.
+              : article.markup === "markdown" ? markdownView(part.paragraphs.join("\n"), { class: "article__text" })
+                : part.paragraphs.map((paragraph) => h("p", { class: "article__text", dir: "auto", text: paragraph })))),
         ]);
       }).catch((error) => {
         clear(preview).append(h("p", { class: "field__help", text: error?.code === "not_ready" ? t("publication.preview.none") : errorMessage(t, error) }));

@@ -1,5 +1,5 @@
 {
-  "version": "1.3.0",
+  "version": "1.5.0",
   "settings": {
     "timeoutMs": 900000,
     "textField": "text",
@@ -22,14 +22,17 @@
     ],
     "closingFields": [
       "date",
-      "place"
+      "place",
+      "signature"
     ],
     "extraTextFields": [
       "text_old"
     ],
     "extraKeyFields": [
       "title",
-      "title_old"
+      "title_old",
+      "signature",
+      "signature_old"
     ],
     "blockLabel": {
       "fr": {
@@ -40,6 +43,12 @@
         "one": "order",
         "other": "orders"
       }
+    },
+    "openUntilClosed": true,
+    "markup": "markdown",
+    "endFields": {
+      "text": "signature",
+      "text_old": "signature_old"
     }
   },
   "transforms": [
@@ -56,7 +65,10 @@
         "title": {
           "source": "title"
         },
-        "text": {}
+        "text": {},
+        "signature": {
+          "source": "signature"
+        }
       }
     },
     {
@@ -72,7 +84,10 @@
         "title": {
           "source": "title"
         },
-        "text": {}
+        "text": {},
+        "signature": {
+          "source": "signature"
+        }
       }
     }
   ],
@@ -83,27 +98,44 @@
     "languages": {
       "ru": {
         "title": [
-          "Приказъ {number}.",
-          "{title_old}"
+          "Приказ {number}",
+          "{title}"
         ],
         "body": [
           {
             "type": "text",
-            "field": "text_old"
-          },
-          {
-            "type": "separator"
-          },
-          {
-            "type": "heading",
-            "templates": [
-              "Приказ {number}",
-              "{title}"
-            ]
-          },
-          {
-            "type": "text",
             "field": "text"
+          },
+          {
+            "type": "line",
+            "templates": [
+              "{signature}"
+            ],
+            "align": "right"
+          },
+          {
+            "type": "details",
+            "summary": "Текст в дореформенной орфографии",
+            "body": [
+              {
+                "type": "heading",
+                "templates": [
+                  "Приказъ {number}.",
+                  "{title_old}"
+                ]
+              },
+              {
+                "type": "text",
+                "field": "text_old"
+              },
+              {
+                "type": "line",
+                "templates": [
+                  "{signature_old}"
+                ],
+                "align": "right"
+              }
+            ]
           }
         ],
         "categories": [
@@ -120,18 +152,14 @@
         "body": [
           {
             "type": "text",
-            "field": "text_old"
-          },
-          {
-            "type": "separator"
-          },
-          {
-            "type": "heading",
-            "sameAsTitle": true
-          },
-          {
-            "type": "text",
             "transform": "fr.text"
+          },
+          {
+            "type": "line",
+            "templates": [
+              "{transform:fr.signature}"
+            ],
+            "align": "right"
           }
         ],
         "categories": [
@@ -148,18 +176,14 @@
         "body": [
           {
             "type": "text",
-            "field": "text_old"
-          },
-          {
-            "type": "separator"
-          },
-          {
-            "type": "heading",
-            "sameAsTitle": true
-          },
-          {
-            "type": "text",
             "transform": "en.text"
+          },
+          {
+            "type": "line",
+            "templates": [
+              "{transform:en.signature}"
+            ],
+            "align": "right"
           }
         ],
         "categories": [

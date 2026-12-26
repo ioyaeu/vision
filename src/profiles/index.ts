@@ -81,6 +81,12 @@ const MANIFEST_SCHEMA: JsonSchema = {
           },
         },
         joiner: { type: "string", maxLength: MAX_JOINER_CHARS },
+        // Seul un en-tête ouvre un bloc tant que le bloc courant n'est pas clos par un champ de fin.
+        openUntilClosed: { type: "boolean" },
+        // Balisage des textes des segments : un sous-ensemble fermé de Markdown, converti à la publication.
+        markup: { enum: ["markdown"] },
+        // Champ gardé avec le bloc, montré à la fin d'un texte du bloc : { "text": "signature" }.
+        endFields: { type: "object", additionalProperties: { type: "string", minLength: 1 } },
       },
       required: ["textField", "continuesField", "keyFields"],
       additionalProperties: false,
@@ -211,6 +217,12 @@ function loadProfile(dir: string, id: string): Profile {
         ...(assembly.closingFields ?? []).map((field) => fieldError(schema, field, "/assembly/closingFields")),
         ...(assembly.extraTextFields ?? []).map((field) => fieldError(schema, field, "/assembly/extraTextFields", "string")),
         ...(assembly.extraKeyFields ?? []).map((field) => fieldError(schema, field, "/assembly/extraKeyFields")),
+        ...Object.entries(assembly.endFields ?? {}).flatMap(([text, field]) => [
+          [assembly.textField, ...(assembly.extraTextFields ?? [])].includes(text) ? undefined : `/assembly/endFields : « ${text} » n'est pas un texte du bloc (textField, extraTextFields)`,
+          blockFields(assembly).includes(field) ? undefined : `/assembly/endFields : « ${field} » n'est pas un champ gardé avec le bloc (keyFields, extraKeyFields)`,
+        ]),
+        assembly.openUntilClosed === true && (assembly.closingFields ?? []).length === 0
+          ? "/assembly/openUntilClosed : la règle demande au moins un champ de fin (closingFields), sans quoi aucun bloc ne se clôt" : undefined,
       ].filter((error) => error !== undefined);
       if (assemblyErrors.length > 0) throw new Error(assemblyErrors.join(" ; "));
     }

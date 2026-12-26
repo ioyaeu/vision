@@ -32,7 +32,51 @@ export interface Profile {
   glossary?: GlossaryEntry[];
 }
 /** Terme du fonds et ses équivalents par langue ; une langue sans équivalent sûr est simplement absente. */
-export interface GlossaryEntry { source: string; targets: Record<string, string>; note?: string }
+/** `variants` : autres graphies du terme source ; le terme est reconnu si l'une d'elles figure dans le texte. */
+export interface GlossaryEntry { source: string; variants?: string[]; targets: Record<string, string>; note?: string }
+/**
+ * Entrée du glossaire local d'un profil, tenue par l'utilisateur dans sa base. `entry` remplace l'entrée du
+ * fichier de même terme, ou s'y ajoute ; null : l'entrée du fichier est seulement désactivée.
+ */
+export interface LocalGlossaryEntry { source: string; entry: GlossaryEntry | null; disabled: boolean }
+/** D'où vient une entrée montrée : du fichier du profil, du fichier mais modifiée ici, d'ici seulement, ou désactivée ici. */
+export type GlossaryOrigin = "profile" | "modified" | "local" | "disabled";
+/** Entrée telle que l'écran la montre. `profile` : sa valeur dans le fichier du profil ; `overridden` : une valeur locale la remplace. */
+export interface GlossaryRow extends GlossaryEntry { origin: GlossaryOrigin; overridden: boolean; profile?: GlossaryEntry }
+/** Graphie portée à la fois par une entrée locale et par une entrée du fichier : la locale l'emporte. */
+export interface GlossaryConflict { term: string; kept: string; dropped: string }
+export interface GlossaryView { profileId: string; languages: string[]; entries: GlossaryRow[]; conflicts: GlossaryConflict[] }
+export type GlossaryChange =
+  | {
+    action: "save"; entry: GlossaryEntry;
+    /**
+     * Terme de l'entrée que l'on modifie (celui du profil qu'elle remplace, ou celui de l'entrée locale, que
+     * l'on peut renommer). Absent : c'est un ajout, refusé si une entrée porte déjà ce terme.
+     */
+    replaces?: string;
+    /** L'entrée est enregistrée désactivée (modification d'une entrée désactivée) ; active sinon. */
+    disabled?: boolean;
+  }
+  | { action: "disable" | "enable" | "remove"; source: string };
+/** Refus d'une entrée : le champ fautif (« source », « variants/1 », « targets/fr », « note » ; vide : l'entrée entière). */
+export interface GlossaryIssue { field: string; message: string }
+export type GlossaryRefusal = { ok: false; reason: "missing" } | { ok: false; reason: "invalid"; issues: GlossaryIssue[] };
+/** Traductions à jour qu'une modification du glossaire périmerait ; `corrected` : celles qui portent une correction manuelle. */
+export interface GlossaryImpact { stale: number; corrected: number; documents: number }
+/** Entrée reconnue dans un texte : la graphie trouvée et le passage du texte qui lui correspond. */
+export interface GlossaryMatch { source: string; found: string; text: string }
+export interface GlossaryStore {
+  /** Glossaire effectif d'un profil : fichier du profil et entrées locales fusionnés ; vide pour un profil inconnu. */
+  effective(profileId: string): GlossaryEntry[];
+  /** null : profil inconnu. */
+  view(profileId: string): GlossaryView | null;
+  /** Ce que la modification périmerait, sans rien écrire. */
+  impact(profileId: string, change: GlossaryChange): { ok: true; impact: GlossaryImpact } | GlossaryRefusal;
+  /** Écrit la modification dans le glossaire local ; aucune traduction n'est relancée. */
+  apply(profileId: string, change: GlossaryChange): { ok: true } | GlossaryRefusal;
+  /** Entrées reconnues dans un texte, désactivées comprises ; calcul local. null : profil inconnu. */
+  match(profileId: string, text: string): (GlossaryMatch & { origin: GlossaryOrigin; targets: Record<string, string> })[] | null;
+}
 /** Entrée du glossaire jointe à une traduction : le terme source et son équivalent dans la langue visée. */
 export interface GlossaryLine { source: string; target: string; note?: string }
 /**
@@ -59,7 +103,18 @@ export type PublishPart =
   | { type: "text"; transform: string }
   | { type: "separator" }
   | { type: "heading"; templates: string[] }
-  | { type: "heading"; sameAsTitle: true };
+  | { type: "heading"; sameAsTitle: true }
+  /**
+   * Ligne seule (une signature) : un paragraphe tiré du premier modèle applicable, comme un titre ; omise
+   * quand aucun ne s'applique. `align` : « right », rendu par une classe fixe, jamais par un style libre.
+   */
+  | { type: "line"; templates: string[]; align?: "right" }
+  /**
+   * Partie repliée, placée telle quelle dans l'article (« details » et son résumé, `summary`, texte fixe du
+   * profil) : son corps est fait des mêmes parties, sans autre partie repliée. Un intertitre dont aucun modèle
+   * ne peut être rempli y est omis, au lieu d'empêcher l'article.
+   */
+  | { type: "details"; summary: string; body: PublishPart[] };
 /** Rubrique désignée par son nom ; `parent` : nom de sa rubrique mère, nommée avant elle dans la liste. */
 export interface PublishCategory { name: string; parent?: string }
 /**
@@ -72,7 +127,11 @@ export interface PublishCategory { name: string; parent?: string }
  * à la lecture) ; `closingFields` : champs dont la présence dit que le texte s'achève dans ce segment (date et
  * lieu en fin d'ordre) ; `joiner` sépare deux pages (une espace par défaut) ; `extraKeyFields` : champs
  * gardés avec le bloc comme les champs clés (première valeur non vide), sans entrer dans son titre ;
- * `blockLabel` : nom d'un bloc dans l'interface, par langue, au singulier et au pluriel (« ordre », « ordres »).
+ * `blockLabel` : nom d'un bloc dans l'interface, par langue, au singulier et au pluriel (« ordre », « ordres ») ;
+ * `openUntilClosed` : seul un en-tête ouvre un bloc tant que le bloc courant n'est pas clos par un champ de
+ * `closingFields` sur un segment qui n'annonce pas lui-même une suite — un segment sans en-tête s'y rattache, même s'il ne se dit pas « suite » ; `markup` :
+ * balisage des textes des segments (« markdown » : sous-ensemble fermé, voir src/publishing/markdown.ts),
+ * respecté à la jointure des pages et converti à la publication.
  */
 export interface AssemblyRules {
   textField: string;
@@ -86,6 +145,14 @@ export interface AssemblyRules {
   extraKeyFields?: string[];
   blockLabel?: Record<string, { one: string; other: string }>;
   joiner?: string;
+  /** Demande au moins un champ dans `closingFields`. */
+  openUntilClosed?: boolean;
+  markup?: "markdown";
+  /**
+   * Pour un texte du bloc (`textField`, `extraTextFields`), le champ gardé avec le bloc que l'interface
+   * montre à la fin de ce texte (une signature, sortie du texte à la lecture) : { "text": "signature" }.
+   */
+  endFields?: Record<string, string>;
 }
 /**
  * `prompt` : contenu du fichier de consigne ; `{{text}}` y reçoit le texte du bloc, ajouté à la fin sinon.
@@ -383,7 +450,17 @@ export interface TransformResult {
   stale: boolean;
   /** Le bloc était incertain quand il a été transformé. */
   uncertain: boolean;
+  /**
+   * Présent : `text` et `outputs` sont une correction saisie à la main, enregistrée à côté du résultat du
+   * modèle (jamais écrasé) ; `sourceSha256` et `stale` sont alors ceux de la correction. Fournisseur, modèle
+   * et date restent ceux du résultat du modèle qu'elle corrige.
+   */
+  manual?: { at: string };
 }
+/** Issue de l'enregistrement d'une correction ; « invalid » dit le motif (`reason`) et nomme la sortie en cause (`field`) quand il y en a une. */
+export type SaveCorrectionResult =
+  | { outcome: "saved" | "missing" | "busy" | "no_result" }
+  | { outcome: "invalid"; reason: string; field?: string; message: string };
 export interface BlockTransform {
   id: string;
   state: TransformState;
@@ -418,20 +495,39 @@ export interface DocumentBlocks {
   transforms: (Omit<ProfileTransform, "prompt"> & { retired?: true })[];
   /** Champs de texte supplémentaires des blocs (règle `extraTextFields`), avec leur libellé par langue. */
   extraTextFields?: { field: string; label: Record<string, string> }[];
+  /** Balisage des textes des blocs et de leurs transformations (règle `markup`) : l'écran les montre mis en forme. */
+  markup?: "markdown";
+  /** Champ du bloc montré à la fin de chaque texte (règle `endFields`), et nom du texte assemblé (`textField`). */
+  endFields?: Record<string, string>;
+  textField?: string;
   blocks: DocumentBlock[];
 }
 export interface BlockStore {
   /** Blocs recalculés à chaque appel (relecture d'abord) ; null : document inconnu. */
   list(documentId: number): DocumentBlocks | null;
-  /** Met en file ; « busy » : déjà en attente ou en cours ; « missing » : document, bloc ou transformation inconnus. */
-  request(documentId: number, blockId: string, transformId: string, target: { provider: string; model?: string }): "queued" | "busy" | "missing";
+  /**
+   * Met en file ; « busy » : déjà en attente ou en cours ; « missing » : document, bloc ou transformation
+   * inconnus ; « manual » : le résultat porte une correction manuelle et `replaceManual` n'est pas donné —
+   * rien n'est mis en file. Avec `replaceManual`, la correction reste lue jusqu'au nouveau résultat, qui la remplace.
+   */
+  request(documentId: number, blockId: string, transformId: string, target: { provider: string; model?: string }, options?: { replaceManual?: boolean }): "queued" | "busy" | "missing" | "manual";
   /** false si rien n'est en attente ni en cours ; interrompt l'appel en cours. */
   cancel(documentId: number, blockId: string, transformId: string): boolean;
   /**
    * Met en file, pour chaque bloc désigné (tous par défaut), les transformations désignées qui manquent,
-   * sont périmées ou en erreur. Rend ce qui a été mis en file ; un bloc sans rien à transformer est ignoré.
+   * sont périmées ou en erreur. Rend ce qui a été mis en file (`queued`) ; un bloc sans rien à transformer
+   * est ignoré. Un résultat corrigé à la main n'est jamais relancé par lot : il est sauté et nommé (`manual`).
+   * `except` : transformations à laisser telles quelles ; celles qui seraient parties sont nommées (`held`).
    */
-  requestMany(documentId: number, options: { blockIds?: string[]; transformIds: string[]; target: (transformId: string) => { provider: string; model?: string } | null }): { blockId: string; transformId: string }[] | null;
+  requestMany(documentId: number, options: { blockIds?: string[]; transformIds: string[]; target: (transformId: string) => { provider: string; model?: string } | null; except?: { blockId: string; transformId: string }[] }): (Record<"queued" | "manual", { blockId: string; transformId: string }[]> & { held?: { blockId: string; transformId: string }[] }) | null;
+  /**
+   * Enregistre une correction manuelle des sorties que ce bloc demande aujourd'hui, à côté du résultat du
+   * modèle, et la rattache à l'empreinte courante de la source (elle est donc à jour). Rien ne part à un
+   * fournisseur. « no_result » : aucun résultat du modèle à corriger ; « busy » : un calcul attend ou tourne.
+   */
+  saveCorrection(documentId: number, blockId: string, transformId: string, outputs: unknown): SaveCorrectionResult;
+  /** Retire la correction : le résultat du modèle est de nouveau lu. « missing » : aucune correction. */
+  removeCorrection(documentId: number, blockId: string, transformId: string): "removed" | "busy" | "missing";
   /** Efface le résultat gardé (transformation déclarée ou retirée) ; « busy » : un calcul attend ou tourne ; « missing » : rien à effacer. */
   deleteResult(documentId: number, blockId: string, transformId: string): "deleted" | "busy" | "missing";
 }
@@ -596,7 +692,14 @@ export interface PublishOutcome {
  * Liaison demandée au module de langues et pas encore aboutie : écrite avant l'appel, pour qu'une réponse
  * perdue ou un arrêt se reprenne sur le brouillon que le site a peut-être créé, sans en créer un second.
  */
-export interface PublishIntent { documentId: number; blockKey: string; language: string; destinationId: number; sourcePostId: number; startedAt: string }
+/**
+ * Relevé du site visé pris avant de demander une liaison : le plus grand identifiant d'article présent ou,
+ * s'il ne se lit pas, les identifiants des brouillons déjà là. Un brouillon que la reprise adopte est
+ * forcément postérieur à ce relevé.
+ */
+export type IntentBaseline = { maxPostId: number } | { draftIds: number[] };
+/** `baseline` absent : intention écrite avant que le relevé existe (base d'avant la version 14). */
+export interface PublishIntent { documentId: number; blockKey: string; language: string; destinationId: number; sourcePostId: number; startedAt: string; baseline?: IntentBaseline }
 export interface PublishRequest { destinationId: number; languages: string[]; confirm: PublishConfirm }
 /** Dernière demande de publication d'un bloc. */
 export interface PublishJob extends PublishRequest {
@@ -628,7 +731,7 @@ export interface PublicationStore {
   forgetRecord(documentId: number, id: number): boolean;
   /** Liaison en cours pour ce bloc dans cette langue ; null s'il n'y en a pas. */
   intent(documentId: number, blockKey: string, language: string): PublishIntent | null;
-  /** Garde l'intention existante (et sa date) si elle vise la même destination et le même article source ; sinon la remplace. */
+  /** Garde l'intention existante (sa date et son relevé) si elle vise la même destination et le même article source ; sinon la remplace. */
   saveIntent(intent: Omit<PublishIntent, "startedAt">): PublishIntent;
   clearIntent(documentId: number, blockKey: string, language: string): void;
   /** Bloc et langue auxquels cet article du site est déjà lié, dans n'importe quel document ; null s'il ne l'est pas. */

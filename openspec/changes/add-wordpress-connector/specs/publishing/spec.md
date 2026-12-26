@@ -186,6 +186,10 @@ Le système SHALL relier entre eux les articles d'un même bloc quand le site le
 - **WHEN** la liaison a créé son brouillon mais que sa réponse s'est perdue ou que le service s'est arrêté
 - **THEN** la reprise retrouve ce brouillon sur le site cible et poursuit sur lui, sans second article ni brouillon orphelin
 
+#### Scenario: Brouillon provisoire d'un autre ordre de même titre
+- **WHEN** un brouillon provisoire de même titre, laissé par un autre bloc, était sur le site cible avant la demande de liaison
+- **THEN** il n'est jamais adopté, ni à la reprise ni après un refus « existe déjà », et rien n'y est écrit : seul un brouillon apparu depuis le relevé du site pris avant la demande (plus grand identifiant d'article, à défaut brouillons déjà présents) peut l'être, sans dépendre de l'horloge du site
+
 #### Scenario: Traduction déjà existante
 - **WHEN** le module répond que la traduction existe déjà
 - **THEN** aucun article non relié n'est créé : le brouillon lié est retrouvé, ou l'envoi s'arrête avec une erreur explicite

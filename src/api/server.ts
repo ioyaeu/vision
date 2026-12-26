@@ -8,7 +8,7 @@ import { compareAttempts, matchReview } from "../eval/attempts.ts";
 import { ImageError, describeLimit, detectPage, oversized, parsePreparation } from "../images/index.ts";
 import { joinModel, splitModel } from "../shared/passes.ts";
 import type {
-  AttemptRequest, BlockStore, DeleteManyResult, DeleteOptions, DeleteResult, DocumentBlock, DocumentBlocks, Job, JobFilter, JobState, ListRange, NewPage, NewPreset,
+  AttemptRequest, BlockStore, DeleteManyResult, GlossaryChange, GlossaryEntry, GlossaryRefusal, GlossaryStore, DeleteOptions, DeleteResult, DocumentBlock, DocumentBlocks, Job, JobFilter, JobState, ListRange, NewPage, NewPreset,
   PagePreparation, PresetResult, PresetStore, Profile, Provider,
 } from "../types.ts";
 import { integer, WEB_DIR } from "./config.ts";
@@ -22,6 +22,7 @@ import type { ProviderSettings } from "./settings.ts";
 import { CONTENT_SECURITY_POLICY, DATA_SECURITY_POLICY, readAsset, readIndex } from "./static.ts";
 import type { StaticFile } from "./static.ts";
 import { AUTHOR, resolveTarget } from "./submission.ts";
+import { glossaryFile } from "../profiles/glossary.ts";
 import { requestedSources } from "../profiles/outputs.ts";
 import { titleOf } from "../publishing/template.ts";
 
@@ -705,7 +706,9 @@ function presetReply(result: PresetResult, created: boolean): Result {
 
 const BLOCK_ID = /^j[1-9]\d{0,14}-s[1-9]\d{0,5}$/;
 const TRANSFORM_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const TRANSFORM_KEYS = ["provider", "model"];
+const TRANSFORM_KEYS = ["provider", "model", "replaceManual"];
+/** Corps d'une correction manuelle : les textes d'un bloc, titre et signature compris. */
+const MAX_CORRECTION_BYTES = 1024 * 1024;
 
 function blocksOf(deps: ApiDeps): BlockStore {
   if (!deps.store.blocks) throw notFound("Blocs indisponibles.");
@@ -793,10 +796,15 @@ const requestTransform: Handler = async (context) => {
   if (!isObject(body)) throw invalid("Un objet JSON est attendu.");
   const unknown = Object.keys(body).find((key) => !TRANSFORM_KEYS.includes(key));
   if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
-  const target = transformTarget(context.deps, view, transform, targetFields(body));
+  const { replaceManual = false, ...where } = body;
+  if (typeof replaceManual !== "boolean") throw invalid("« replaceManual » est un booléen.");
+  const target = transformTarget(context.deps, view, transform, targetFields(where));
   if (Object.keys(requestedSources(transform, block)).length === 0) throw new HttpError(409, "empty_block", "Ce bloc n'a pas de texte à transformer.");
-  const outcome = blocksOf(context.deps).request(view.documentId, block.id, transform.id, target);
+  const outcome = blocksOf(context.deps).request(view.documentId, block.id, transform.id, target, { replaceManual });
   if (outcome === "missing") throw notFound("Bloc introuvable : les pages ont peut-être changé depuis.");
+  if (outcome === "manual") {
+    throw new HttpError(409, "manual_correction", "Ce résultat a été corrigé à la main : la relance remplacerait la correction. Confirmez avec « replaceManual ».");
+  }
   if (outcome === "busy") throw new HttpError(409, "conflict", "Cette transformation est déjà en attente ou en cours pour ce bloc.");
   return [202, transformReply(context.deps, view.documentId, block.id, transform.id)];
 };
@@ -804,15 +812,20 @@ const requestTransform: Handler = async (context) => {
 /**
  * Met en file les traductions (transformations qui déclarent une langue) qui manquent, sont périmées ou en
  * erreur, pour les blocs désignés ou pour tous. Sans `blockIds`, les blocs incertains ou incomplets sont
- * laissés de côté et nommés, sauf demande explicite (`includeUncertain`).
+ * laissés de côté et nommés, sauf demande explicite (`includeUncertain`). `except` : traductions à ne pas
+ * toucher (une saisie y est en cours à l'écran) ; celles qui seraient parties sont nommées (`held`).
  */
 const requestTranslations: Handler = async (context) => {
   const view = findBlocks(context);
   const body = await readOptionalJson(context.req, MAX_SETTINGS_BYTES);
   if (!isObject(body)) throw invalid("Un objet JSON est attendu.");
-  const unknown = Object.keys(body).find((key) => !["blockIds", "includeUncertain"].includes(key));
+  const unknown = Object.keys(body).find((key) => !["blockIds", "includeUncertain", "except"].includes(key));
   if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
-  const { blockIds, includeUncertain = false } = body;
+  const { blockIds, includeUncertain = false, except = [] } = body;
+  // Traductions à laisser telles quelles : une saisie y est en cours à l'écran, le lot ne passe pas dessous.
+  const isRef = (item: unknown): item is { blockId: string; transformId: string } =>
+    isObject(item) && Object.keys(item).length === 2 && typeof item.blockId === "string" && BLOCK_ID.test(item.blockId) && typeof item.transformId === "string" && item.transformId.length <= 100;
+  if (!Array.isArray(except) || except.length > 200 || !except.every(isRef)) throw invalid("« except » est une liste d'au plus 200 traductions à laisser : { blockId, transformId }.");
   if (typeof includeUncertain !== "boolean") throw invalid("« includeUncertain » est un booléen.");
   if (blockIds !== undefined && (!Array.isArray(blockIds) || blockIds.length === 0 || blockIds.length > 5000 || blockIds.some((id) => typeof id !== "string" || !BLOCK_ID.test(id)))) {
     throw invalid("« blockIds » est une liste non vide d'identifiants de blocs.");
@@ -826,11 +839,43 @@ const requestTranslations: Handler = async (context) => {
   const doubtful = (block: DocumentBlock) => block.uncertain.length > 0 || Object.values(block.extraTexts ?? {}).some((extra) => !extra.complete);
   const chosen = view.blocks.filter((block) => (wanted ? wanted.includes(block.id) : includeUncertain || !doubtful(block)));
   const skipped = wanted || includeUncertain ? [] : view.blocks.filter(doubtful).map((block) => block.id);
-  const queued = chosen.length === 0 ? [] : blocksOf(context.deps).requestMany(view.documentId, {
-    blockIds: chosen.map((block) => block.id), transformIds: translations,
+  const requested = chosen.length === 0 ? null : blocksOf(context.deps).requestMany(view.documentId, {
+    blockIds: chosen.map((block) => block.id), transformIds: translations, except: except.map(({ blockId, transformId }) => ({ blockId, transformId })),
     target: (id) => transformTarget(context.deps, view, view.transforms.find((transform) => transform.id === id)!, {}),
-  }) ?? [];
-  return [202, { queued, skipped }];
+  });
+  // `manual` : traductions corrigées à la main, périmées ou en erreur, qu'un lot ne relance jamais.
+  // `held` : traductions qui seraient parties, laissées parce que la demande les excepte (saisie en cours).
+  return [202, { queued: requested?.queued ?? [], skipped, manual: requested?.manual ?? [], held: requested?.held ?? [] }];
+};
+
+/**
+ * Enregistre une correction manuelle des sorties d'une transformation pour un bloc, à côté du résultat du
+ * modèle. Rien n'est transmis à un fournisseur ; la correction est rattachée à la source telle qu'elle est.
+ */
+const saveCorrection: Handler = async (context) => {
+  const { view, block, transform } = findTransform(context);
+  const body = await readJson(context.req, MAX_CORRECTION_BYTES);
+  if (!isObject(body)) throw invalid("Un objet JSON est attendu.");
+  const unknown = Object.keys(body).find((key) => key !== "outputs");
+  if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
+  if (!isObject(body.outputs)) throw invalid("« outputs » est un objet : un texte par sortie.");
+  const result = blocksOf(context.deps).saveCorrection(view.documentId, block.id, transform.id, body.outputs);
+  if (result.outcome === "invalid") {
+    throw new HttpError(400, "invalid_correction", `Correction refusée : ${result.message}`, { reason: result.reason, ...(result.field !== undefined && { field: result.field }) });
+  }
+  if (result.outcome === "missing") throw notFound("Bloc introuvable : les pages ont peut-être changé depuis.");
+  if (result.outcome === "no_result") throw new HttpError(409, "no_result", "Aucun résultat à corriger pour ce bloc : lancez d'abord la transformation.");
+  if (result.outcome === "busy") throw new HttpError(409, "conflict", "Cette transformation attend ou tourne : annulez-la d'abord.");
+  return [200, transformReply(context.deps, view.documentId, block.id, transform.id)];
+};
+
+/** Retire la correction manuelle : le résultat du modèle, resté intact, est de nouveau lu. */
+const removeCorrection: Handler = (context) => {
+  const { view, block, transform } = findTransform(context);
+  const outcome = blocksOf(context.deps).removeCorrection(view.documentId, block.id, transform.id);
+  if (outcome === "missing") throw notFound("Aucune correction manuelle pour cette transformation.");
+  if (outcome === "busy") throw new HttpError(409, "conflict", "Cette transformation attend ou tourne : annulez-la d'abord.");
+  return [200, transformReply(context.deps, view.documentId, block.id, transform.id)];
 };
 
 /** Titre qu'aurait chaque bloc dans chaque langue du gabarit de publication, et d'où il vient ; absent sans gabarit. */
@@ -867,6 +912,90 @@ const exportBlocks: Handler = (context) => {
   const text = format === "txt" ? exportText(view, options) : `${JSON.stringify(exportJson(view, options), null, 2)}\n`;
   return [200, new Raw(format === "txt" ? "text/plain; charset=utf-8" : "application/json; charset=utf-8", Buffer.from(text), {
     "content-disposition": `attachment; filename="blocs-document-${view.documentId}.${format}"`,
+  })];
+};
+
+// --- Glossaire d'un profil ---
+
+const MAX_GLOSSARY_BYTES = 16 * 1024;
+const MAX_MATCH_BYTES = 128 * 1024;
+const MAX_MATCH_TEXT = 20_000;
+
+/** Glossaire et profil désigné par l'adresse ; 404 sans base locale ou pour un profil inconnu. */
+function glossaryOf({ deps, params }: Context): { glossary: GlossaryStore; profileId: string } {
+  const profileId = params[0]!;
+  if (!deps.store.glossary || !deps.profiles.has(profileId)) throw notFound("Profil introuvable.");
+  return { glossary: deps.store.glossary, profileId };
+}
+
+// Forme de la demande seulement : le contenu d'une entrée est vérifié par le glossaire lui-même, champ par champ.
+function readGlossaryChange(body: unknown, allowed: readonly GlossaryChange["action"][]): GlossaryChange {
+  if (!isObject(body)) throw invalid("Un objet est attendu.");
+  const { action, entry, source, replaces, disabled, ...rest } = body;
+  const term = (value: unknown): value is string => typeof value === "string" && value.trim() !== "" && value.length <= MAX_TEXT;
+  if (typeof action !== "string" || !(allowed as readonly string[]).includes(action)) throw invalid(`« action » doit valoir ${allowed.map((name) => `« ${name} »`).join(" ou ")}.`);
+  if (Object.keys(rest).length > 0) throw invalid(`Champ inconnu : « ${Object.keys(rest)[0]!.slice(0, 40)} ».`);
+  if (action === "save") {
+    if (!isObject(entry) || source !== undefined) throw invalid("« entry » doit porter l'entrée à enregistrer.");
+    if (replaces !== undefined && !term(replaces)) throw invalid(`« replaces » doit être un terme de ${MAX_TEXT} caractères au plus.`);
+    if (disabled !== undefined && typeof disabled !== "boolean") throw invalid("« disabled » est un booléen.");
+    return { action, entry: entry as unknown as GlossaryEntry, ...(replaces !== undefined && { replaces }), ...(disabled !== undefined && { disabled }) };
+  }
+  if (!term(source) || entry !== undefined || replaces !== undefined || disabled !== undefined) throw invalid(`« source » doit être un terme de ${MAX_TEXT} caractères au plus.`);
+  return { action: action as "disable" | "enable" | "remove", source };
+}
+
+function glossaryRefusal(refusal: GlossaryRefusal): HttpError {
+  if (refusal.reason === "missing") return notFound("Entrée du glossaire introuvable.");
+  return new HttpError(422, "invalid_glossary_entry", "Entrée du glossaire refusée.", refusal.issues);
+}
+
+const getGlossary: Handler = (context) => {
+  const { glossary, profileId } = glossaryOf(context);
+  return [200, glossary.view(profileId)];
+};
+
+function applyGlossaryChange(context: Context, change: GlossaryChange): Result {
+  const { glossary, profileId } = glossaryOf(context);
+  const result = glossary.apply(profileId, change);
+  if (!result.ok) throw glossaryRefusal(result);
+  return [200, glossary.view(profileId)];
+}
+
+const saveGlossaryEntry: Handler = async (context) => {
+  glossaryOf(context);
+  return applyGlossaryChange(context, readGlossaryChange(await readJson(context.req, MAX_GLOSSARY_BYTES), ["save", "disable", "enable"]));
+};
+
+/** Supprime l'entrée locale : une entrée du profil retrouve sa valeur, une entrée d'ici disparaît. */
+const removeGlossaryEntry: Handler = (context) => {
+  glossaryOf(context);
+  return applyGlossaryChange(context, readGlossaryChange({ action: "remove", source: context.query.get("source") ?? undefined }, ["remove"]));
+};
+
+/** Traductions à jour que la modification périmerait ; rien n'est écrit ni relancé. */
+const glossaryImpact: Handler = async (context) => {
+  const { glossary, profileId } = glossaryOf(context);
+  const result = glossary.impact(profileId, readGlossaryChange(await readJson(context.req, MAX_GLOSSARY_BYTES), ["save", "disable", "enable", "remove"]));
+  if (!result.ok) throw glossaryRefusal(result);
+  return [200, result.impact];
+};
+
+/** Essai de reconnaissance : calcul local, aucun appel à un modèle. */
+const matchGlossaryText: Handler = async (context) => {
+  const { glossary, profileId } = glossaryOf(context);
+  const body = await readJson(context.req, MAX_MATCH_BYTES);
+  if (!isObject(body) || typeof body.text !== "string" || body.text.trim() === "" || body.text.length > MAX_MATCH_TEXT) {
+    throw invalid(`« text » doit être un texte non vide de ${MAX_MATCH_TEXT} caractères au plus.`);
+  }
+  return [200, { matches: glossary.match(profileId, body.text) ?? [] }];
+};
+
+/** Glossaire effectif au format du fichier du profil, pour le reporter dans le dépôt. */
+const exportGlossary: Handler = (context) => {
+  const { glossary, profileId } = glossaryOf(context);
+  return [200, new Raw("application/json; charset=utf-8", Buffer.from(glossaryFile(glossary.effective(profileId))), {
+    "content-disposition": `attachment; filename="glossary-${profileId.replace(/[^A-Za-z0-9_-]/g, "_")}.json"`,
   })];
 };
 
@@ -939,6 +1068,11 @@ const routes: [RegExp, Record<string, Handler>][] = [
       })),
     }],
   }],
+  [/^\/profiles\/([^/]+)\/glossary$/, { GET: getGlossary }],
+  [/^\/profiles\/([^/]+)\/glossary\.json$/, { GET: exportGlossary }],
+  [/^\/profiles\/([^/]+)\/glossary\/entries$/, { PUT: saveGlossaryEntry, DELETE: removeGlossaryEntry }],
+  [/^\/profiles\/([^/]+)\/glossary\/impact$/, { POST: glossaryImpact }],
+  [/^\/profiles\/([^/]+)\/glossary\/match$/, { POST: matchGlossaryText }],
   [/^\/providers$/, {
     GET: ({ deps }) => [200, {
       providers: deps.listProviders().map(({ id, local, defaultModel, doublePassOf }) =>
@@ -1005,6 +1139,7 @@ const routes: [RegExp, Record<string, Handler>][] = [
   [/^\/documents\/([^/]+)\/blocks\.(txt|json)$/, { GET: exportBlocks }],
   [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)$/, { POST: requestTransform, DELETE: deleteTransformResult }],
   [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)\/cancel$/, { POST: cancelTransform }],
+  [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)\/correction$/, { PUT: saveCorrection, DELETE: removeCorrection }],
   [/^\/destinations$/, {
     GET: ({ deps }) => [200, { destinations: publishingOf(deps).destinations() }],
     POST: destinationWrite((publishing, _context, body) => [201, publishing.createDestination(body)]),

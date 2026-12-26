@@ -3,6 +3,7 @@ import { api } from "./api.js";
 import { clear, h, storage } from "./dom.js";
 import { createTranslator, pickLocale, SUPPORTED } from "./lib/messages.js";
 import * as documentScreen from "./screens/document.js";
+import * as glossary from "./screens/glossary.js";
 import * as queue from "./screens/queue.js";
 import * as review from "./screens/review.js";
 import * as settings from "./screens/settings.js";
@@ -76,6 +77,8 @@ function screenFor({ parts }) {
   if (parts[0] === "documents" && /^[1-9]\d{0,14}$/.test(parts[1] ?? "") && (parts.length === 2 || (parts.length === 3 && ["blocs", "publication"].includes(parts[2])))) return documentScreen;
   if (parts[0] === "soumettre" && parts.length === 1) return submit;
   if (parts[0] === "reglages" && parts.length === 1) return settings;
+  // Glossaire d'un profil : atteint depuis les réglages et depuis les blocs d'un document.
+  if (parts[0] === "reglages" && parts[1] === "glossaire" && parts.length === 3 && parts[2] !== "") return glossary;
   return null;
 }
 

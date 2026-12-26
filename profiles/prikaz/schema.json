@@ -13,9 +13,10 @@
       "text_old": { "type": ["string", "null"] },
       "continues_previous": { "type": "boolean" },
       "continues_next": { "type": "boolean" },
-      "signature": { "type": ["string", "null"] }
+      "signature": { "type": ["string", "null"] },
+      "signature_old": { "type": ["string", "null"] }
     },
-    "required": ["number", "title", "title_old", "date", "place", "text", "text_old", "continues_previous", "continues_next", "signature"],
+    "required": ["number", "title", "title_old", "date", "place", "text", "text_old", "continues_previous", "continues_next", "signature", "signature_old"],
     "additionalProperties": false
   }
 }

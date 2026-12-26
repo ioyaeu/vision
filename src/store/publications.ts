@@ -1,8 +1,9 @@
 // Destinations, articles connus et demandes de publication : tables des versions 9 et 10 et leurs accès.
 // La base ne voit jamais un jeton en clair : seul son chiffré y est écrit (voir secrets/vault.ts).
 import { blockKeys } from "../assembly/index.ts";
+import { isObject } from "../shared/guards.ts";
 import type {
-  DestinationResult, DestinationSite, DestinationStore, DocumentBlocks, JobState, NewDestination, Publication, PublicationStore, PublishConfirm,
+  IntentBaseline, DestinationResult, DestinationSite, DestinationStore, DocumentBlocks, JobState, NewDestination, Publication, PublicationStore, PublishConfirm,
   PublishIntent, PublishJob, PublishOutcome, QueueStatus, StoredDestination,
 } from "../types.ts";
 
@@ -68,6 +69,8 @@ CREATE INDEX IF NOT EXISTS publish_jobs_state ON publish_jobs (state, requested_
 // avant l'appel. Ajoutée « si absente » : une base de version 9 garde ses destinations et ses liens.
 // « publications.site_verified » (ajoutée par la migration, voir store.ts) : une liaison aboutie a prouvé
 // que l'identifiant de site de ce lien correspond à son chemin ; un lien d'avant la version 10 ne le prouve pas.
+// « publish_intents.baseline » (version 14, ajoutée par la migration) : relevé du site visé pris avant l'appel,
+// en JSON ; nul pour une intention d'avant.
 export const INTENT_TABLES = `
 CREATE TABLE IF NOT EXISTS publish_intents (
   id INTEGER PRIMARY KEY,
@@ -256,11 +259,26 @@ export function createPublicationStore(ctx: PublicationContext): { publications:
     "UPDATE publish_jobs SET state = 'error', error_code = ?, error_message = ?, error_at = ?, finished_at = ? WHERE id = ? AND state = 'running'",
     error.code, error.message, now(), now(), id);
 
-  interface IntentRow { document_id: number; block_key: string; language: string; destination_id: number; source_post_id: number; started_at: string }
+  interface IntentRow { document_id: number; block_key: string; language: string; destination_id: number; source_post_id: number; started_at: string; baseline: string | null }
+  const isId = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  /** Relevé gardé avec l'intention ; une valeur qui n'en a pas la forme ne vaut pas relevé. */
+  function toBaseline(text: string | null): IntentBaseline | undefined {
+    if (text === null) return undefined;
+    let value: unknown;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+    if (!isObject(value)) return undefined;
+    if (isId(value.maxPostId)) return { maxPostId: value.maxPostId };
+    return Array.isArray(value.draftIds) && value.draftIds.every(isId) ? { draftIds: value.draftIds } : undefined;
+  }
   const intentRow = (documentId: number, blockKey: string, language: string) =>
     get<IntentRow>("SELECT * FROM publish_intents WHERE document_id = ? AND block_key = ? AND language = ?", documentId, blockKey, language);
   const toIntent = (row: IntentRow): PublishIntent => ({
     documentId: row.document_id, blockKey: row.block_key, language: row.language, destinationId: row.destination_id, sourcePostId: row.source_post_id, startedAt: row.started_at,
+    ...(toBaseline(row.baseline) !== undefined && { baseline: toBaseline(row.baseline)! }),
   });
   const clearIntent = (documentId: number, blockKey: string, language: string) =>
     void run("DELETE FROM publish_intents WHERE document_id = ? AND block_key = ? AND language = ?", documentId, blockKey, language);
@@ -313,10 +331,10 @@ export function createPublicationStore(ctx: PublicationContext): { publications:
     saveIntent: (intent) => transaction(() => {
       const known = intentRow(intent.documentId, intent.blockKey, intent.language);
       if (known && known.destination_id === intent.destinationId && known.source_post_id === intent.sourcePostId) return toIntent(known);
-      run(`INSERT INTO publish_intents (document_id, block_key, language, destination_id, source_post_id, started_at) VALUES (?, ?, ?, ?, ?, ?)
+      run(`INSERT INTO publish_intents (document_id, block_key, language, destination_id, source_post_id, started_at, baseline) VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (document_id, block_key, language) DO UPDATE SET
-             destination_id = excluded.destination_id, source_post_id = excluded.source_post_id, started_at = excluded.started_at`,
-        intent.documentId, intent.blockKey, intent.language, intent.destinationId, intent.sourcePostId, now());
+             destination_id = excluded.destination_id, source_post_id = excluded.source_post_id, started_at = excluded.started_at, baseline = excluded.baseline`,
+        intent.documentId, intent.blockKey, intent.language, intent.destinationId, intent.sourcePostId, now(), intent.baseline === undefined ? null : JSON.stringify(intent.baseline));
       return toIntent(intentRow(intent.documentId, intent.blockKey, intent.language)!);
     }),
     clearIntent,

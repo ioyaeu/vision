@@ -7,6 +7,7 @@
   flex-wrap: wrap;
 }
 
+.blocks__tools,
 .blocks__exports {
   display: flex;
   gap: var(--space-2);
@@ -500,4 +501,64 @@
 .article__candidates ul {
   list-style: none;
   padding-left: 0;
+}
+
+/* Texte d'un bloc mis en forme (profil en Markdown) : ses paragraphes font les retours de ligne. */
+.block__text.md {
+  white-space: normal;
+}
+
+/* Ligne de fin d'un texte (signature) : à droite, comme dans l'article publié. */
+.block__endline,
+.article__line--right {
+  text-align: end;
+}
+
+.block__endline {
+  padding: 0 var(--space-3);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* Correction manuelle d'un résultat : bascule Aperçu / Modifier, une zone de saisie par sortie, barre d'enregistrement. */
+.block__toggle {
+  align-self: flex-end;
+}
+
+.block__editor,
+.block__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.block__field {
+  gap: var(--space-1);
+}
+
+.block__area {
+  width: 100%;
+  min-height: 8em;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-small);
+}
+
+.block__savebar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.block__unsaved {
+  margin-right: auto;
+  color: var(--warning-text, var(--text-secondary));
+  font-size: var(--text-small);
+  font-weight: 500;
+}
+
+.block__actions {
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }

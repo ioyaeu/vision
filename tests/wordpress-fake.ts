@@ -36,6 +36,8 @@ export interface FakeWordPressOptions {
   executeShortcodes?: boolean;
   /** Faux : le module de langues n'est pas installé (la route de liaison répond 404). */
   languageSwitcher?: boolean;
+  /** Décalage, en heures, de la date de modification GMT d'un brouillon de liaison, par langue du site visé : un site d'un autre fuseau la rend fausse (constaté). */
+  linkedModifiedSkewHours?: Record<string, number>;
   /** Vrai : une adresse seule dans un paragraphe est « embarquée » : la requête échoue (le fait est toujours consigné dans `embedded`). */
   failOnEmbed?: boolean;
   /** Premier identifiant d'article de chaque site, par langue ; par défaut 100 partout : les identifiants se recoupent d'un site à l'autre. */
@@ -251,6 +253,7 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       const found = site.posts.filter((post) =>
         (wanted.length === 0 || post.categories.some((id) => wanted.includes(id))) && statuses.includes(post.status) &&
         (after === null || post.date > after) && (before === null || post.date < before));
+      if (call.query.get("orderby") === "id") found.sort((a, b) => (b.id - a.id) * (call.query.get("order") === "asc" ? -1 : 1));
       if (call.query.get("orderby") === "modified") found.sort((a, b) => (a.modified < b.modified ? 1 : -1) * (call.query.get("order") === "asc" ? -1 : 1));
       return send(res, 200, found.slice(0, Number(call.query.get("per_page") ?? 10)).map((post) => view(site, post)));
     }
@@ -287,7 +290,8 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       if (target.posts.some((candidate) => candidate.id === original.translations[target.blogId])) return fail(409, "msls_translation_exists");
       delete original.translations[target.blogId];
       const post: FakePost = {
-        id: target.nextPostId++, title: `From ${source.language}: ${original.title}`, content: original.content, status: "draft", date: today(), modified: now(),
+        id: target.nextPostId++, title: `From ${source.language}: ${original.title}`, content: original.content, status: "draft", date: today(),
+        modified: new Date(Date.parse(`${now()}Z`) + 3_600_000 * (options.linkedModifiedSkewHours?.[target.language] ?? 0)).toISOString().slice(0, 19),
         categories: [DEFAULT_CATEGORY], comment_status: "open", ping_status: "open", translations: {},
       };
       target.posts.push(post);

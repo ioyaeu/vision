@@ -1,6 +1,7 @@
 // Gabarit de publication : validation à la lecture du profil et rendu d'un bloc en article.
 // Module pur : ni base, ni réseau, ni champ propre à un profil. Le corps est du HTML élémentaire
-// (paragraphes, ligne horizontale, intertitre) ; tout texte venu d'un document ou d'un modèle est
+// (paragraphes, ligne horizontale, intertitre, partie repliée, et ce que rend le sous-ensemble Markdown
+// d'un profil qui le déclare : voir markdown.ts) ; tout texte venu d'un document ou d'un modèle est
 // échappé, crochets compris : un code entre crochets laissé tel quel serait exécuté par le site. Une
 // adresse web y perd son « :// » lisible par le site, qui embarquerait sinon le contenu d'une adresse
 // seule dans son paragraphe.
@@ -8,19 +9,10 @@ import { createHash } from "node:crypto";
 import { isObject } from "../shared/guards.ts";
 import type { AssemblyRules, BlockTransform, ProfileTransform, PublishCategory, PublishLanguage, PublishPart, PublishTemplate } from "../types.ts";
 
-const ESCAPES: Record<string, string> = {
-  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;", "[": "&#91;", "]": "&#93;",
-};
+import { escapeText, paragraphsOf } from "./escape.ts";
+import { markdownBlocks } from "./markdown.ts";
 
-/**
- * Texte prêt à être placé dans le HTML d'un article : rien n'y est interprété, ni balise, ni entité, ni code
- * entre crochets, ni adresse web (« :// » devient « :&#47;&#47; » : l'affichage est le même, et le site n'y
- * reconnaît plus une adresse à embarquer).
- */
-export const escapeText = (text: string): string => text.replace(/[&<>"'[\]]/g, (character) => ESCAPES[character]!).replaceAll("://", ":&#47;&#47;");
-
-/** Un paragraphe par ligne non vide du texte. */
-export const paragraphsOf = (text: string): string[] => text.split(/[\r\n]+/).map((line) => line.trim()).filter((line) => line !== "");
+export { escapeText, paragraphsOf } from "./escape.ts";
 
 /** « JJ/MM/AAAA » → date ISO à midi, sans fuseau (heure du site) ; null si la date manque ou ne se lit pas ainsi. */
 export function parseBlockDate(value: string | null | undefined): string | null {
@@ -68,11 +60,15 @@ export function parseReference(reference: string): { id: string; output?: string
   return match ? { id: match[1]!, ...(match[2] !== undefined && { output: match[2] }) } : null;
 }
 
+/** Parties d'un corps, celles d'une partie repliée comprises, dans l'ordre. */
+const flatParts = (body: PublishPart[]): PublishPart[] => body.flatMap((part) => (part.type === "details" ? [part, ...flatParts(part.body)] : [part]));
+
 /** Références aux transformations d'une langue du gabarit : ses textes traduits et celles que citent ses titres et intertitres. */
 export function transformReferences(declared: PublishLanguage): string[] {
   const cited = (templates: string[]) => templates.flatMap((text) => [...text.matchAll(PLACEHOLDER)].flatMap(([, inside]) => TRANSFORM_PLACEHOLDER.exec(inside!)?.[1] ?? []));
   return [...new Set([
-    ...declared.body.flatMap((part) => (part.type === "text" && "transform" in part ? [part.transform] : part.type === "heading" && "templates" in part ? cited(part.templates) : [])),
+    ...flatParts(declared.body).flatMap((part) => (part.type === "text" && "transform" in part ? [part.transform]
+      : (part.type === "heading" || part.type === "line") && "templates" in part ? cited(part.templates) : [])),
     ...cited(declared.title),
   ])];
 }
@@ -119,7 +115,7 @@ function templateErrors(templates: unknown, where: string, fields: string[], tra
   });
 }
 
-function partErrors(part: unknown, where: string, rules: AssemblyRules, fields: string[], transforms: Declared): string[] {
+function partErrors(part: unknown, where: string, rules: AssemblyRules, fields: string[], transforms: Declared, nested = false): string[] {
   if (!isObject(part)) return [`${where} : un objet est attendu`];
   const keys = Object.keys(part).filter((key) => key !== "type").sort().join(",");
   if (part.type === "separator") return keys === "" ? [] : [`${where} : un séparateur ne porte aucun autre champ`];
@@ -137,7 +133,21 @@ function partErrors(part: unknown, where: string, rules: AssemblyRules, fields: 
     if (keys === "templates") return templateErrors(part.templates, `${where}/templates`, fields, transforms);
     return [`${where} : un intertitre porte « templates » ou « sameAsTitle », l'un ou l'autre`];
   }
-  return [`${where} : type inconnu (attendu : text, separator, heading)`];
+  if (part.type === "line") {
+    if (keys !== "templates" && keys !== "align,templates") return [`${where} : une ligne porte « templates » et, au besoin, « align », rien d'autre`];
+    if (part.align !== undefined && part.align !== "right") return [`${where} : « align » vaut « right » ou n'est pas déclaré`];
+    return templateErrors(part.templates, `${where}/templates`, fields, transforms);
+  }
+  if (part.type === "details") {
+    if (nested) return [`${where} : pas de repli dans un repli`];
+    const summary = part.summary;
+    if (keys !== "body,summary" || typeof summary !== "string" || summary.trim() === "" || summary.length > MAX_TEMPLATE || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(summary)) {
+      return [`${where} : une partie repliée porte un résumé (« summary » : une ligne de ${MAX_TEMPLATE} caractères au plus) et un corps (« body »), rien d'autre`];
+    }
+    if (!Array.isArray(part.body) || !part.body.some((inner) => isObject(inner) && inner.type === "text")) return [`${where}/body : au moins un texte est attendu`];
+    return part.body.flatMap((inner, index) => partErrors(inner, `${where}/body/${index}`, rules, fields, transforms, true));
+  }
+  return [`${where} : type inconnu (attendu : text, separator, heading, line, details)`];
 }
 
 function categoryErrors(categories: unknown, where: string): string[] {
@@ -200,7 +210,7 @@ function formsOf(template: PublishTemplate): RegExp[] {
   if (known) return known;
   const field = template.numberField;
   const models = field === undefined ? [] : Object.values(template.languages).flatMap((language) =>
-    [...language.title, ...language.body.flatMap((part) => (part.type === "heading" && "templates" in part ? part.templates : []))]);
+    [...language.title, ...flatParts(language.body).flatMap((part) => (part.type === "heading" && "templates" in part ? part.templates : []))]);
   const forms = [...new Set(models)].flatMap((model) => {
     const placeholders = [...model.matchAll(PLACEHOLDER)];
     if (placeholders.length !== 1 || FIELD_PLACEHOLDER.exec(placeholders[0]![1]!)?.[1] !== field) return [];
@@ -245,7 +255,15 @@ export type RenderBlockerCode =
 export interface RenderBlocker { code: RenderBlockerCode; detail: string }
 
 /** Parties de l'article telles qu'un écran peut les montrer, en texte seul. */
-export type ArticlePart = { type: "text"; paragraphs: string[] } | { type: "separator" } | { type: "heading"; text: string };
+export type ArticlePart =
+  | { type: "text"; paragraphs: string[] } | { type: "separator" } | { type: "heading"; text: string }
+  | { type: "line"; text: string; align?: "right" };
+
+/**
+ * Classe d'un paragraphe aligné à droite : celle que l'éditeur du site pose lui-même, et que son thème
+ * sait donc rendre. Une classe fixe écrite ici, jamais un attribut de style ni une valeur venue d'un texte.
+ */
+const ALIGN_RIGHT_CLASS = "has-text-align-right";
 
 export interface Article {
   /** Titre en texte seul (affichage) et tel qu'il est envoyé (échappé). */
@@ -363,33 +381,55 @@ export function renderArticle(template: PublishTemplate, rules: AssemblyRules, l
 
   const parts: ArticlePart[] = [];
   const html: string[] = [];
-  for (const part of declared.body) {
-    if (part.type === "separator") {
-      parts.push({ type: "separator" });
-      html.push("<hr />");
-    } else if (part.type === "heading") {
-      const heading = "sameAsTitle" in part ? title : resolveTemplates(part.templates, source);
-      // Intertitre identique au titre : ce qui manque au titre est déjà signalé.
-      if (heading === null) {
-        if (!("sameAsTitle" in part)) blockers.push({ code: "no_heading", detail: language });
-      } else if ("blocker" in heading) {
-        if (!("sameAsTitle" in part)) blockers.push(heading.blocker);
-      } else if (tooLong(heading)) {
-        blockers.push({ code: "title_too_long", detail: language });
+  const renderParts = (body: PublishPart[], folded = false): void => {
+    for (const part of body) {
+      if (part.type === "separator") {
+        parts.push({ type: "separator" });
+        html.push("<hr />");
+      } else if (part.type === "details") {
+        // Balises écrites ici, sans attribut ; le résumé est un texte fixe du profil, échappé comme tout texte.
+        // Aperçu en texte seul : la partie repliée est montrée à plat, sous son résumé.
+        parts.push({ type: "separator" }, { type: "heading", text: part.summary });
+        html.push("<details>", `<summary>${escapeText(oneLine(part.summary))}</summary>`);
+        renderParts(part.body, true);
+        html.push("</details>");
+      } else if (part.type === "line") {
+        // Une signature : omise quand rien ne la remplit, attendue quand sa traduction manque. Jamais du Markdown.
+        const line = resolveTemplates(part.templates, source);
+        if (line === null) continue;
+        if ("blocker" in line) blockers.push(line.blocker);
+        else if (tooLong(line)) blockers.push({ code: "title_too_long", detail: language });
+        else {
+          parts.push({ type: "line", text: line.text, ...(part.align && { align: part.align }) });
+          html.push(`<p${part.align === "right" ? ` class="${ALIGN_RIGHT_CLASS}"` : ""}>${escapeText(line.text)}</p>`);
+        }
+      } else if (part.type === "heading") {
+        const heading = "sameAsTitle" in part ? title : resolveTemplates(part.templates, source);
+        // Intertitre identique au titre : ce qui manque au titre est déjà signalé.
+        if (heading === null) {
+          // Dans une partie repliée, un intertitre qu'aucun modèle ne peut remplir est omis : le texte suit le résumé.
+          if (!("sameAsTitle" in part) && !folded) blockers.push({ code: "no_heading", detail: language });
+        } else if ("blocker" in heading) {
+          if (!("sameAsTitle" in part)) blockers.push(heading.blocker);
+        } else if (tooLong(heading)) {
+          blockers.push({ code: "title_too_long", detail: language });
+        } else {
+          parts.push({ type: "heading", text: heading.text });
+          html.push(`<h2>${escapeText(heading.text)}</h2>`);
+        }
       } else {
-        parts.push({ type: "heading", text: heading.text });
-        html.push(`<h2>${escapeText(heading.text)}</h2>`);
-      }
-    } else {
-      const found = partText(part, rules, source);
-      if ("blocker" in found) blockers.push(found.blocker);
-      else {
-        const paragraphs = paragraphsOf(found.text);
-        parts.push({ type: "text", paragraphs });
-        html.push(...paragraphs.map((paragraph) => `<p>${escapeText(paragraph)}</p>`));
+        const found = partText(part, rules, source);
+        if ("blocker" in found) blockers.push(found.blocker);
+        else {
+          const paragraphs = paragraphsOf(found.text);
+          parts.push({ type: "text", paragraphs });
+          // Balisage déclaré par le profil : le convertisseur échappe tout le texte et pose seul ses balises.
+          html.push(...(rules.markup === "markdown" ? markdownBlocks(found.text) : paragraphs.map((paragraph) => `<p>${escapeText(paragraph)}</p>`)));
+        }
       }
     }
-  }
+  };
+  renderParts(declared.body);
 
   const raw = source.key[template.dateField] ?? null;
   const date = parseBlockDate(raw);

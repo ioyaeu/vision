@@ -123,6 +123,11 @@ export function mount(root, ctx, route) {
       if (selected && focus) button.focus();
     }
     if (tab === active) return;
+    // Une saisie non enregistrée dans l'onglet quitté (correction d'une traduction) : même règle que pour quitter l'écran.
+    if (panel?.canLeave && !panel.canLeave() && !window.confirm(t("review.leave"))) {
+      select(active, { focus, replace: false });
+      return;
+    }
     active = tab;
     panel?.destroy();
     clear(panels);
@@ -176,6 +181,7 @@ export function mount(root, ctx, route) {
   })();
 
   return {
+    canLeave: () => panel?.canLeave?.() ?? true,
     destroy() {
       destroyed = true;
       panel?.destroy();

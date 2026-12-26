@@ -151,11 +151,32 @@ export function consentNeeds(view, consents) {
 }
 
 /**
+ * Ligne montrée à la fin d'un texte du bloc (règle `endFields` du profil : une signature, sortie du texte
+ * à la lecture) : la valeur du champ gardé avec le bloc ; null sans la règle ou sans valeur.
+ */
+export function endLine(view, block, textField) {
+  const field = view?.endFields?.[textField];
+  const value = typeof field === "string" ? block?.key?.[field] : null;
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+/** La même ligne dans le résultat d'une transformation : la sortie nommée qui a ce champ pour source ; null sinon. */
+export function translatedEndLine(view, textField, declared, result) {
+  const field = view?.endFields?.[textField];
+  if (typeof field !== "string") return null;
+  const name = Object.entries(declared?.outputs ?? {}).find(([, output]) => output?.source === field)?.[0];
+  const value = name === undefined ? null : result?.outputs?.[name];
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+/**
  * Carte d'une transformation pour un bloc. `translation` : elle déclare une langue. `title` : titre qu'aura
  * l'article dans cette langue (`text` nul : il viendra avec la traduction) et d'où il vient ; null sans
  * titre possible. `ownTitle` : titre propre du texte, traduit, quand l'article est titré autrement (par son
  * numéro). `action` nul : rien à lancer (aucune cible, ou rien à transformer). `locked` : la transmission au
- * fournisseur distant n'est pas encore autorisée sur cet écran.
+ * fournisseur distant n'est pas encore autorisée sur cet écran. `manual` : date de la correction manuelle
+ * que porte le résultat affiché, nul sans correction. `editable` : le résultat peut être corrigé à la main
+ * (il existe, aucun calcul n'attend ni ne tourne, la transformation est toujours déclarée).
  */
 export function cardView(view, block, declared, consents) {
   const found = (block?.transforms ?? []).find((transform) => transform.id === declared?.id);
@@ -173,16 +194,23 @@ export function cardView(view, block, declared, consents) {
     title,
     ownTitle: translated !== null && title?.origin !== "translated" ? translated : null,
     locked: shown.action !== "cancel" && target !== null && target.local !== true && !consents?.has?.(target.provider),
+    manual: shown.result?.manual ? String(shown.result.manual.at ?? "") : null,
+    editable: shown.result !== null && !shown.busy && Boolean(declared) && !declared.retired,
     glossary: Array.isArray(found?.glossary) ? found.glossary : [],
     glossaryUnset: Array.isArray(found?.glossaryUnset) ? found.glossaryUnset : [],
   };
 }
 
-/** Langues (transformations) à mettre en file pour ce bloc : traductions manquantes, périmées ou en erreur. */
+/**
+ * Langues (transformations) à mettre en file pour ce bloc : traductions manquantes, périmées ou en erreur.
+ * Une traduction corrigée à la main n'en est jamais : un lot ne la relance pas, le service la saute.
+ */
 export function blockTranslationPlan(view, block) {
   return (Array.isArray(view?.transforms) ? view.transforms : []).filter((transform) => {
     if (!isTranslation(transform) || !targetOf(view, transform.id) || !hasSource(block, transform)) return false;
-    const state = (block?.transforms ?? []).find((candidate) => candidate.id === transform.id)?.state ?? "absent";
+    const found = (block?.transforms ?? []).find((candidate) => candidate.id === transform.id);
+    const state = found?.state ?? "absent";
+    if (found?.result?.manual) return false;
     return state === "absent" || state === "stale" || state === "error";
   }).map((transform) => transform.id);
 }

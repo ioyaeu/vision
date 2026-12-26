@@ -39,7 +39,12 @@ export interface CardView extends TransformView {
   locked: boolean;
   glossary: { source: string; target: string; note?: string }[];
   glossaryUnset: string[];
+  /** Date de la correction manuelle que porte le résultat affiché ; null sans correction. */
+  manual: string | null;
+  editable: boolean;
 }
 export function cardView(view: unknown, block: unknown, declared: unknown, consents: ReadonlySet<string>): CardView;
 export function blockTranslationPlan(view: unknown, block: unknown): string[];
 export function translationPlan(view: unknown, options?: { includeDoubtful?: boolean }): { blocks: string[]; count: number; doubtful: { id: string; title: string }[]; languages: number };
+export function endLine(view: unknown, block: unknown, textField: string): string | null;
+export function translatedEndLine(view: unknown, textField: string, declared: unknown, result: unknown): string | null;

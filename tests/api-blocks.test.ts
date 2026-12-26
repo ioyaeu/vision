@@ -385,4 +385,128 @@ describe("POST /documents/:id/blocks/translations", () => {
     const refused = await post(`/documents/${plain.documentId}/blocks/translations`, {});
     assert.deepEqual([refused.status, refused.body.error.code], [409, "no_translation"]);
   });
+
+  test("« except » : les traductions désignées (saisie en cours à l'écran) sont laissées et nommées", async () => {
+    const { documentId } = await submit([1, 2], { profile: "bilingue" });
+    const except = [{ blockId: "j1-s1", transformId: "fr" }, { blockId: "j1-s1", transformId: "resume" }, { blockId: "j9-s9", transformId: "fr" }];
+    const one = await post(`/documents/${documentId}/blocks/translations`, { blockIds: ["j1-s1"], except });
+    assert.equal(one.status, 202, one.text);
+    assert.deepEqual([one.body.queued, one.body.held], [[{ blockId: "j1-s1", transformId: "en" }], [{ blockId: "j1-s1", transformId: "fr" }]]);
+    await runner.drain();
+    assert.equal((await states(documentId))["j1-s1"], "absent,done,absent");
+    // Sans exception, la réponse dit qu'aucune n'a été retenue.
+    assert.deepEqual((await post(`/documents/${documentId}/blocks/translations`, { blockIds: ["j1-s1"] })).body.held, []);
+    for (const body of [{ except: "x" }, { except: [{ blockId: "j1-s1" }] }, { except: [{ blockId: "x", transformId: "fr" }] }, { except: [{ blockId: "j1-s1", transformId: 5 }] }, { except: [{ blockId: "j1-s1", transformId: "fr", autre: 1 }] }, { except: Array(201).fill({ blockId: "j1-s1", transformId: "fr" }) }]) {
+      assert.equal((await post(`/documents/${documentId}/blocks/translations`, body)).status, 400, JSON.stringify(body).slice(0, 80));
+    }
+  });
+});
+
+describe("PUT et DELETE /documents/:id/blocks/:blockId/transforms/:transformId/correction", () => {
+  const put = (path: string, body: unknown, headers: Record<string, string> = {}) => call(`${url}${path}`, { method: "PUT", body, headers });
+  async function translated() {
+    const { documentId, jobIds } = await submit([1, 2], { profile: "bilingue" });
+    assert.equal((await post(`/documents/${documentId}/blocks/translations`, {})).status, 202);
+    await runner.drain();
+    return { documentId, jobIds, path: `/documents/${documentId}/blocks/j1-s1/transforms/fr` };
+  }
+
+  test("enregistre la correction, la rend à la place du résultat du modèle, sans rien transmettre ; la retire", async () => {
+    const { documentId, path } = await translated();
+    const calls = texts.length;
+    const saved = await put(`${path}/correction`, { outputs: { text: "  Premier ordre, corrigé.  " } });
+    assert.equal(saved.status, 200, saved.text);
+    assert.deepEqual([saved.body.blockId, saved.body.transform.state, saved.body.transform.result.text], ["j1-s1", "done", "Premier ordre, corrigé."]);
+    assert.match(saved.body.transform.result.manual.at, /^\d{4}-/);
+    await runner.drain();
+    assert.equal(texts.length, calls, "une correction ne part à aucun fournisseur");
+
+    // Lue partout : blocs, titres et exports.
+    const view = (await call(`${url}/documents/${documentId}/blocks`)).body;
+    assert.equal(view.blocks[0].transforms[0].result.text, "Premier ordre, corrigé.");
+    const text = (await call(`${url}/documents/${documentId}/blocks.txt`)).text;
+    assert.match(text, /\[Corrigé à la main le \d{4}-\d\d-\d\d\]\nPremier ordre, corrigé\./);
+    const json = (await call(`${url}/documents/${documentId}/blocks.json`)).body;
+    assert.equal(json.blocks[0].transforms[0].text, "Premier ordre, corrigé.");
+    assert.ok(json.blocks[0].transforms[0].manual.at);
+
+    const removed = await call(`${url}${path}/correction`, { method: "DELETE" });
+    assert.equal(removed.status, 200, removed.text);
+    assert.deepEqual([removed.body.transform.result.text, removed.body.transform.result.manual], ["RÉÉCRIT : Premier ordre.", undefined]);
+    const again = await call(`${url}${path}/correction`, { method: "DELETE" });
+    assert.deepEqual([again.status, again.body.error.code], [404, "not_found"]);
+  });
+
+  test("demandes refusées : forme, champ désigné, résultat absent, calcul en cours, taille, origine", async () => {
+    const { documentId, path } = await translated();
+    for (const body of [[], { outputs: "x" }, { outputs: { text: "x" }, autre: 1 }, {}]) {
+      const reply = await put(`${path}/correction`, body);
+      assert.deepEqual([reply.status, reply.body.error.code], [400, "invalid_request"], JSON.stringify(body));
+    }
+    const empty = await put(`${path}/correction`, { outputs: { text: " " } });
+    assert.deepEqual([empty.status, empty.body.error.code, empty.body.error.details], [400, "invalid_correction", { reason: "empty", field: "text" }]);
+    assert.match(empty.body.error.message, /text/);
+    const extra = await put(`${path}/correction`, { outputs: { text: "x", title: "y" } });
+    assert.deepEqual([extra.status, extra.body.error.details], [400, { reason: "unexpected", field: "title" }]);
+
+    // Aucun résultat du modèle à corriger ; bloc, transformation ou document inconnus.
+    const none = await put(`/documents/${documentId}/blocks/j1-s1/transforms/resume/correction`, { outputs: { text: "x" } });
+    assert.deepEqual([none.status, none.body.error.code], [409, "no_result"]);
+    for (const wrong of [`/documents/${documentId}/blocks/j9-s9/transforms/fr`, `/documents/${documentId}/blocks/j1-s1/transforms/inconnue`, "/documents/999/blocks/j1-s1/transforms/fr"]) {
+      assert.equal((await put(`${wrong}/correction`, { outputs: { text: "x" } })).status, 404, wrong);
+      assert.equal((await call(`${url}${wrong}/correction`, { method: "DELETE" })).status, 404, wrong);
+    }
+
+    // Corps trop gros, origine étrangère, requête d'un autre site : comme toute écriture.
+    const big = await put(`${path}/correction`, { outputs: { text: "a".repeat(1024 * 1024 + 1) } });
+    assert.equal(big.status, 413, big.text);
+    assert.equal((await put(`${path}/correction`, { outputs: { text: "x" } }, { origin: "http://ailleurs.example" })).status, 403);
+    assert.equal((await put(`${path}/correction`, { outputs: { text: "x" } }, { "sec-fetch-site": "cross-site" })).status, 403);
+    assert.equal((await call(`${url}${path}/correction`, { method: "DELETE", headers: { "sec-fetch-site": "cross-site" } })).status, 403);
+    assert.equal((await put(`${path}/correction`, { outputs: { text: "x" } }, { host: "ailleurs.example" })).status, 403);
+    assert.equal((await call(`${url}/documents/${documentId}/blocks`)).body.blocks[0].transforms[0].result.manual, undefined, "rien n'a été écrit");
+
+    // Pendant un calcul : ni enregistrement ni retrait.
+    assert.equal((await put(`${path}/correction`, { outputs: { text: "Corrigé." } })).status, 200);
+    store.setPaused(true);
+    assert.equal((await post(path, { replaceManual: true })).status, 202);
+    const busy = await put(`${path}/correction`, { outputs: { text: "Encore." } });
+    assert.deepEqual([busy.status, busy.body.error.code], [409, "conflict"]);
+    assert.equal((await call(`${url}${path}/correction`, { method: "DELETE" })).status, 409);
+    store.setPaused(false);
+  });
+
+  test("relance d'une traduction corrigée : 409 sans « replaceManual » ; avec, le nouveau résultat remplace la correction", async () => {
+    const { documentId, path } = await translated();
+    await put(`${path}/correction`, { outputs: { text: "Corrigé." } });
+    const calls = texts.length;
+    const refused = await post(path, {});
+    assert.deepEqual([refused.status, refused.body.error.code], [409, "manual_correction"]);
+    assert.equal((await post(path, { replaceManual: "oui" })).status, 400);
+    await runner.drain();
+    assert.equal(texts.length, calls);
+    const accepted = await post(path, { replaceManual: true });
+    assert.equal(accepted.status, 202, accepted.text);
+    assert.equal(accepted.body.transform.result.text, "Corrigé.", "en attente : la correction reste lue");
+    await runner.drain();
+    const done = (await call(`${url}/documents/${documentId}/blocks`)).body.blocks[0].transforms[0];
+    assert.deepEqual([done.state, done.result.text, done.result.manual], ["done", "RÉÉCRIT : Premier ordre.", undefined]);
+  });
+
+  test("relance de lot : une correction périmée est sautée et nommée dans la réponse", async () => {
+    const { documentId, jobIds, path } = await translated();
+    await put(`${path}/correction`, { outputs: { text: "Corrigé." } });
+    await post(`/jobs/${jobIds[0]}/reviews`, { data: [{ numero: "1", texte: "Premier ordre relu.", suite: false }, { numero: "2", texte: "Le second commence et", suite: false }] });
+    const before = (await call(`${url}/documents/${documentId}/blocks`)).body.blocks[0].transforms;
+    assert.deepEqual(before.slice(0, 2).map((item: { state: string }) => item.state), ["stale", "stale"]);
+    const reply = await post(`/documents/${documentId}/blocks/translations`, { blockIds: ["j1-s1"] });
+    assert.equal(reply.status, 202, reply.text);
+    assert.deepEqual(reply.body, { queued: [{ blockId: "j1-s1", transformId: "en" }], skipped: [], manual: [{ blockId: "j1-s1", transformId: "fr" }], held: [] });
+    await runner.drain();
+    const after = (await call(`${url}/documents/${documentId}/blocks`)).body.blocks[0].transforms[0];
+    assert.deepEqual([after.state, after.result.text, typeof after.result.manual.at], ["stale", "Corrigé.", "string"]);
+    // Réenregistrée telle quelle : déclarée à jour.
+    const kept = await put(`${path}/correction`, { outputs: { text: "Corrigé." } });
+    assert.deepEqual([kept.body.transform.state, kept.body.transform.result.stale], ["done", false]);
+  });
 });

@@ -379,8 +379,12 @@ d'abord ce qui partira et ce qui est bloqué. Garde-fous :
   s'arrête avec une erreur qui invite à rattacher ;
 - **reprise** : l'état est enregistré à chaque étape, et l'intention de liaison est écrite
   **avant** l'appel au module. Après un échec, une réponse perdue ou un arrêt du service, la
-  reprise cherche d'abord sur le site cible le brouillon provisoire de l'essai (créé depuis) et
-  poursuit sur lui ; il n'est jamais recréé, et aucun brouillon « From … » ne reste orphelin.
+  reprise cherche d'abord sur le site cible le brouillon provisoire de l'essai et poursuit sur
+  lui ; il n'est jamais recréé, et aucun brouillon « From … » ne reste orphelin. « Créé depuis »
+  ne se juge pas à l'horloge du site : avant la demande, le plus grand identifiant d'article du
+  site cible est noté avec l'intention (à défaut, ses brouillons déjà présents), et seul un
+  brouillon apparu ensuite est repris. Le brouillon provisoire d'un autre ordre de même titre
+  n'est donc jamais adopté.
 
 Les publications passent par la file, après les essais de pages et les transformations, une à la
 fois ; la pause les retient, elles s'annulent, un arrêt les remet en attente. Lire l'état d'un
@@ -437,6 +441,12 @@ elle a changé depuis, un bandeau le dit.
 | `PUT /settings/providers/:id/key` | enregistre la clé chiffrée : `{"key": "..."}` ; depuis le poste seulement |
 | `DELETE /settings/providers/:id/key` | supprime la clé enregistrée ; depuis le poste seulement |
 | `POST /settings/providers/:id/test` | test de connexion sans image : `{"ok": true}` ou `{"ok": false, "code": "unreachable"\|"auth"\|"quota"\|"provider", "message": ...}` |
+| `GET /profiles/:id/glossary` | glossaire effectif du profil : `{profileId, languages, entries: [{source, variants?, targets, note?, origin, overridden, profile?}], conflicts}` ; `origin` : `profile`, `modified`, `local` ou `disabled` |
+| `GET /profiles/:id/glossary.json` | le même, au format du fichier du profil, à télécharger |
+| `PUT /profiles/:id/glossary/entries` | écrit une entrée locale : `{"action": "save", "entry": {...}, "replaces"?, "disabled"?}`, ou `{"action": "disable" \| "enable", "source"}` ; `replaces` désigne l'entrée modifiée (sans lui, c'est un ajout, refusé si le terme existe déjà) ; l'entrée enregistrée est active, sauf `"disabled": true` ; `422 invalid_glossary_entry` avec `details: [{field, message}]` ; rend le glossaire |
+| `DELETE /profiles/:id/glossary/entries?source=…` | supprime l'entrée locale (l'entrée du profil retrouve sa valeur) |
+| `POST /profiles/:id/glossary/impact` | même corps (ou `{"action": "remove", "source"}`) : `{stale, corrected, documents}`, traductions à jour qui périmeraient ; rien n'est écrit |
+| `POST /profiles/:id/glossary/match` | `{"text"}` : `{matches: [{source, found, text, origin, targets}]}`, entrées reconnues dans la phrase ; calcul local |
 | `GET /presets`, `POST /presets` | montages : `{"name", "provider", "model"?, "reader"?, "withImage"?}` ; nom unique, 100 caractères au plus |
 | `PUT /presets/:id`, `DELETE /presets/:id` | modifie (ou renomme) et supprime un montage |
 | `POST /documents` | soumet un document ; `name` et `reference` facultatifs ; chaque page peut porter `preparation` ; `attemptToken` facultatif (16 à 64 lettres, chiffres, `-`, `_`) : jeton de la tentative, qui ne crée qu'un document (`409 submission_exists` ensuite) ; `413 image_too_many_pixels` pour une image de plus de 100 millions de pixels |
@@ -448,13 +458,15 @@ elle a changé depuis, un bandeau le dit.
 | `POST /documents/:id/pages` | ajoute des pages à la suite : `{"pages": [...]}` ; une image déjà dans le document rend son travail existant (et garde sa préparation) |
 | `GET /documents/:id/blocks` | blocs assemblés du document, recalculés à chaque appel : `blocks` (identifiant, titre, texte, `sha256`, `parts` avec la page de provenance, `uncertain` avec le motif et la page en cause, `transforms` avec leur état ; `extraTexts` quand le profil assemble d'autres champs de texte), `transforms` (celles que déclare le profil, puis celles qu'il ne déclare plus mais dont un résultat est gardé, marquées `retired`), `extraTextFields` et `transformTargets` (par transformation, la cible résolue : `provider`, `model`, `local` ; `null` si aucun fournisseur ne convient) ; `404 no_assembly` si le profil ne déclare pas d'assemblage |
 | `GET /documents/:id/blocks.txt`, `GET /documents/:id/blocks.json` | export des blocs : texte lu et transformations qui ont un résultat, chacune marquée comme reconstruction, et comme périmée ou tirée d'un bloc incertain quand c'est le cas |
-| `POST /documents/:id/blocks/:blockId/transforms/:transformId` | met en file la transformation du bloc ; corps facultatif `{"provider"?, "model"?}` ; `202`, `409 conflict` si elle attend ou tourne déjà, `409 empty_block` si le bloc n'a pas de texte, `400 unsupported_provider` si le fournisseur ne transforme pas de texte |
+| `POST /documents/:id/blocks/:blockId/transforms/:transformId` | met en file la transformation du bloc ; corps facultatif `{"provider"?, "model"?, "replaceManual"?}` ; `202`, `409 conflict` si elle attend ou tourne déjà, `409 manual_correction` si le résultat a été corrigé à la main et que `replaceManual` n'est pas `true`, `409 empty_block` si le bloc n'a pas de texte, `400 unsupported_provider` si le fournisseur ne transforme pas de texte |
 | `POST /documents/:id/blocks/:blockId/transforms/:transformId/cancel` | annule une transformation en attente ou en cours |
+| `PUT /documents/:id/blocks/:blockId/transforms/:transformId/correction` | enregistre une correction manuelle du résultat gardé, à côté de lui : `{"outputs": {"title"?, "text", "signature"?}}`, un texte par sortie que le bloc demande (`{"text"}` pour une transformation à texte seul), 1 Mio au plus ; rien n'est transmis à un fournisseur ; `200`, `400 invalid_correction` (détails `{reason, field}`), `409 no_result` sans résultat à corriger, `409 conflict` si un calcul attend ou tourne |
+| `DELETE /documents/:id/blocks/:blockId/transforms/:transformId/correction` | retire la correction : le résultat du modèle est de nouveau lu ; `404` sans correction |
 | `DELETE /documents/:id/blocks/:blockId/transforms/:transformId` | efface le résultat gardé d'une transformation, déclarée ou retirée du profil ; `409 conflict` si elle attend ou tourne, `404` sans résultat |
 | `GET /destinations`, `POST /destinations` | destinations de publication ; corps `{"name", "baseUrl", "account", "sites": {"<langue>": {"path", "blogId", "categories"?}}}` ; `baseUrl` en HTTPS ; le jeton n'est jamais rendu (`token: {present, updatedAt?, unreadable?}`) |
 | `PUT /destinations/:id[?publications=forget]`, `DELETE /destinations/:id[?publications=forget]` | modifie ou supprime ; si l'origine de l'adresse ou le compte changent, le jeton est effacé et la réponse porte `tokenCleared: true` ; `409 destination_in_use` si des articles y sont rattachés et que la destination est supprimée ou que son adresse change, sauf `publications=forget` (les liens sont oubliés, rien n'est supprimé sur le site) ; un refus `400` nomme le champ (`details: {field, language?}`) |
 | `POST /destinations/discover`, `POST /destinations/:id/discover` | sites du réseau proposés : `{sites: [{language \| null, path, blogId, name, categories}]}` ; le premier prend `{"baseUrl", "account", "token"}` et n'enregistre rien ; `502 site_no_listing`, `502 site_auth` ; rien n'est écrit sur le site |
-| `POST /documents/:id/blocks/translations` | met en file les traductions manquantes, périmées ou en erreur : `{"blockIds"?, "includeUncertain"?}` ; sans `blockIds`, les blocs incertains ou incomplets sont laissés de côté (`skipped`) ; `202 {queued, skipped}`, `409 no_translation` |
+| `POST /documents/:id/blocks/translations` | met en file les traductions manquantes, périmées ou en erreur : `{"blockIds"?, "includeUncertain"?, "except"?}` ; sans `blockIds`, les blocs incertains ou incomplets sont laissés de côté (`skipped`) ; une traduction corrigée à la main n'est jamais relancée par lot, elle est nommée (`manual`) ; `except` (`[{blockId, transformId}]`, 200 au plus) désigne les traductions à laisser parce qu'une saisie y est en cours à l'écran, nommées dans `held` ; `202 {queued, skipped, manual, held}`, `409 no_translation` |
 | `PUT /destinations/:id/token`, `DELETE /destinations/:id/token` | enregistre (`{"token": "…"}`) ou supprime le mot de passe d'application ; comme toute écriture d'une destination, depuis le poste du service seulement |
 | `POST /destinations/:id/test` | compte reconnu et rôles sur chaque site (`{ok, account, blogIds, sites: [{language, path, ok, blog, roles \| code, message}]}`) ; `blog` et `blogIds` : correspondance chemin ↔ identifiant de site `verified`, `unverified` ou `conflict` (`ok` est alors faux) ; rien n'est écrit sur le site |
 | `GET /documents/:id/publication[?destination=<id>]` | par bloc et par langue : `state`, titre qui serait envoyé, `blockers`, état de la traduction, article connu, dernière issue non aboutie ; `orphans`, `counts` ; n'appelle jamais le site ; `404 no_publish` si le profil ne publie pas |
@@ -757,6 +769,9 @@ Un profil peut aussi déclarer des `transforms` (réécriture du texte d'un bloc
 | `assembly.headingFields` | champs qui **ouvrent** un bloc (par défaut le premier de `keyFields`) : un segment « suite » sans en-tête prolonge le bloc, quels que soient ses autres champs |
 | `assembly.closingFields` | facultatif, champs dont la présence dit que le texte s'achève dans ce segment (date et lieu imprimés à la fin d'un ordre) |
 | `assembly.extraTextFields` | facultatif, autres champs de texte assemblés en parallèle, avec la même jointure (réécriture produite à la lecture) ; présentés comme « texte reconstruit », et « incomplet » quand une partie du bloc ne l'a pas |
+| `assembly.openUntilClosed` | facultatif (`true`), demande `closingFields` : seul un en-tête ouvre un bloc tant que le bloc courant n'est pas **clos**, c'est-à-dire tant qu'aucun de ses segments ne porte un champ de fin sans annoncer lui-même une suite (une date imprimée sous l'en-tête d'un ordre qui continue ne le clôt pas). Un segment sans en-tête s'y rattache, à n'importe quel rang de la page et même s'il ne se dit pas « suite » (une lecture qui découpe un long texte à ses intertitres). Après un bloc clos, un segment sans en-tête ouvre un bloc. Un en-tête qui arrive avant toute fin ouvre quand même son bloc, et le précédent est marqué incertain. Un segment rattaché alors que rien n'annonçait de suite (ni le segment précédent, ni lui) marque aussi le bloc incertain, avec sa page : un texte étranger, une table des matières après le dernier ordre, n'y entre pas sans alerte |
+| `assembly.markup` | facultatif (`"markdown"`) : les textes des segments (`textField`, `extraTextFields`) et ceux des transformations portent un sous-ensemble fermé de Markdown (titres `#`, `##`, `###`, `*italique*`, `**gras**`, citation `>`, échappement `\`). La jointure garde un titre ou une citation en tête de ligne, l'interface les montre mis en forme, la publication les convertit en HTML. Les exports gardent le texte tel quel |
+| `assembly.endFields` | facultatif : pour un texte du bloc (`textField`, `extraTextFields`), le champ gardé avec le bloc que l'interface montre à la fin de ce texte (`{ "text": "signature", "text_old": "signature_old" }`) |
 | `assembly.joiner` | ce qui sépare deux pages dans le texte assemblé, une espace par défaut (8 caractères au plus) |
 | `transforms[]` | `id`, `label` par langue (`fr` requis), `prompt` (fichier `.md` du dossier du profil), `provider` et `model` facultatifs |
 
@@ -821,7 +836,23 @@ signale s'ils sont incomplets. Une carte montre le titre qu'aura l'article dans 
 bloc, les langues manquantes, périmées ou en erreur ; « Traduire tous les ordres complets (n) », en
 tête de l'onglet, fait de même pour tous les blocs, en laissant de côté et en nommant les blocs
 incertains ou incomplets, qu'une case permet d'inclure (`POST /documents/:id/blocks/translations`,
-corps `{"blockIds"?, "includeUncertain"?}`, réponse `{queued, skipped}`).
+corps `{"blockIds"?, "includeUncertain"?}`, réponse `{queued, skipped, manual}`).
+
+**Corriger une traduction à la main.** Chaque carte qui a un résultat porte une bascule « Aperçu /
+Modifier ». « Modifier » montre une zone de saisie par sortie (titre, texte, signature quand le bloc
+les demande), en Markdown brut ; « Enregistrer » garde la correction à côté du résultat du modèle,
+qui n'est jamais écrasé. C'est la correction qui est ensuite affichée (« corrigée à la main le … »),
+exportée et publiée ; enregistrée après une publication, elle rend l'article à republier. « Revenir
+à la traduction du modèle » la retire. Les règles sont celles d'une réponse du modèle (aucune sortie
+vide ni inattendue), et un titre ou une signature tient sur une ligne de 300 caractères au plus. Si
+le texte, le titre ou le glossaire change ensuite, la correction est périmée comme l'aurait été le
+résultat du modèle : elle bloque la publication, reste visible et modifiable, et se réenregistre
+pour être déclarée à jour. « Refaire » sur une traduction corrigée demande confirmation — le nouveau
+résultat remplacera la correction — et une relance de lot ne touche jamais une correction : elle la
+saute et le dit. Une saisie non enregistrée survit à la bascule et aux rafraîchissements ; quitter
+l'onglet avec une saisie en cours demande confirmation. Version 12 de la base : quatre colonnes
+ajoutées à `block_transforms` (`manual`, `manual_outputs`, `manual_sha256`, `manual_at`), aucun
+résultat réécrit.
 
 **Sorties nommées.** Une transformation peut déclarer plusieurs sorties, rendues par UN SEUL appel
 au modèle : `"outputs": {"title": {"source": "title"}, "text": {}}`. Chaque sortie transforme le
@@ -879,8 +910,30 @@ L'empreinte d'une traduction tient compte des termes qui lui ont été joints : 
 entrée appliquée à un bloc périme sa traduction dans la langue concernée**, et elle seule ; une
 entrée absente du texte ne périme rien. L'écran des blocs montre, sous chaque traduction à jour,
 un volet « Glossaire appliqué (n termes) » : les équivalents joints, et les termes présents
-« sans équivalent fixé ». Pas d'éditeur dans l'interface pour l'instant : le fichier se modifie à
-la main, et le service le relit à son démarrage.
+« sans équivalent fixé », avec un lien vers le glossaire du profil.
+
+**Variantes.** Une entrée peut porter plusieurs graphies de son terme (`"variants": ["…"]`,
+mêmes règles que `source`) : elle est reconnue si l'une d'elles figure dans le texte, et la ligne
+jointe à la consigne cite la graphie rencontrée. Une graphie n'appartient qu'à une entrée.
+
+```json
+{ "source": "скаутмастер", "variants": ["скаутмастор"], "targets": { "fr": "scoutmestre", "en": "scoutmaster" } }
+```
+
+**Glossaire local et écran « Glossaire ».** Le fichier du profil est livré avec le dépôt et le
+service ne l'écrit jamais. L'utilisateur tient par-dessus un glossaire local, gardé dans sa base
+(table `glossary_entries`, version 13 du schéma) : une entrée locale de même terme remplace celle
+du fichier, ou la désactive ; les autres s'ajoutent à la suite. « Ajouter » ne remplace jamais une
+entrée qui porte déjà ce terme (refus, avec de quoi ouvrir l'entrée existante) : la remplacer,
+c'est la modifier. Un glossaire porte au plus 600 graphies (termes et variantes), de 8 mots au plus. Les traductions n'emploient que
+cette fusion, le glossaire effectif. L'écran (Réglages → Glossaires, ou le bouton « Glossaire du
+profil » de l'onglet des blocs d'un document) liste les entrées avec leur origine (profil,
+modifiée, locale, désactivée), les cherche, les ajoute, les modifie, les désactive, les supprime
+ou revient à la valeur du profil. Avant d'enregistrer, il dit combien de traductions à jour
+deviendront périmées ; rien n'est relancé automatiquement. Un essai de reconnaissance dit quelles
+entrées sont reconnues dans une phrase collée, et sous quelle graphie, sans appeler de modèle.
+« Exporter (JSON) » télécharge le glossaire effectif au format du fichier du profil, pour le
+reporter dans le dépôt.
 
 #### Gabarit de publication
 
@@ -902,6 +955,16 @@ propre à un profil n'est dans le code.
   }
 }
 ```
+
+Une partie du corps peut être **repliée** : `{ "type": "details", "summary": "…", "body": [ … ] }`
+rend `<details><summary>…</summary>…</details>`, son corps fait des mêmes parties (texte, intertitre,
+séparateur ; pas de repli dans un repli). Le résumé est un texte fixe du profil, sur une ligne, échappé
+comme tout texte.
+
+Une **ligne** (`{ "type": "line", "templates": ["{signature}"], "align": "right" }`) rend un
+paragraphe tiré du premier modèle applicable, comme un titre : omise quand rien ne la remplit,
+attendue quand elle cite une traduction qui manque. `align` ne vaut que `"right"` et pose la classe
+`has-text-align-right`, écrite par le service ; la ligne est échappée et n'est jamais du Markdown.
 
 Un titre ou un intertitre est une liste de modèles essayés dans l'ordre : le premier dont tous
 les champs ont une valeur est retenu. Un modèle cite un champ gardé avec le bloc (`{number}`), son
@@ -956,6 +1019,50 @@ transformations du bloc assemblé : un ordre entier, texte russe moderne en entr
 résumé ni ajout, noms propres translittérés à l'usage de la langue, « Prikaz » gardé pour
 « Приказ », avec le glossaire du profil. Les pages lues en 1.1.0, sans `title_old`, restent
 lisibles, relisibles et assemblables.
+
+Depuis la version 1.4.0, un ordre long reste UN ordre et garde sa mise en forme :
+
+- **Un segment par ordre, jamais par section.** Seul l'en-tête d'un ordre (« Приказ № … ») en ouvre
+  un. Sa date, son lieu ou sa signature le closent (`closingFields`, l'un des trois suffit) ; avec
+  `openUntilClosed`, tout segment sans en-tête lu avant cette fin lui est rattaché, même si la lecture
+  l'a découpé à ses intertitres. Un nouvel en-tête qui arrive avant toute fin ouvre son ordre, et le
+  précédent est signalé (« sa fin n'a peut-être pas été lue »).
+- **Mise en forme en Markdown**, sous-ensemble fermé, identique dans `text`, `text_old` et les
+  traductions : intertitres `#`, `##`, `###` selon la hiérarchie imprimée, `*italique*`, `**gras**`
+  (espacement et petites capitales d'emphase compris), remarques mises en avant (« Замечание »,
+  « Примечание ») en citation `>`. Les listes restent du texte, chaque élément sur sa ligne avec sa
+  marque imprimée (« I. », « 1. », « а) ») : la syntaxe de liste de Markdown renuméroterait et ne
+  connaît ni les chiffres romains ni les lettres cyrilliques. Un `*`, `#` ou `>` imprimé s'écrit
+  `\*`, `\#`, `\>`. Aucun HTML.
+- **À l'écran**, ces textes se lisent mis en forme (onglet des ordres, aperçu de publication, cartes
+  de traduction). À la relecture d'une page, chaque champ en Markdown a une bascule « Aperçu /
+  Modifier » : l'aperçu par défaut, la saisie en Markdown brut ; la valeur enregistrée est toujours
+  celle de la saisie.
+- **À la publication**, le service convertit ce Markdown en HTML (`<h3>` à `<h5>`, `<em>`,
+  `<strong>`, `<blockquote>`), après échappement de tout le texte : aucune balise, aucun code entre
+  crochets, aucune adresse ne vient du texte lui-même. Un Markdown mal formé reste du texte.
+- **Forme des articles.** Sites français et anglais : la langue du site seule (titre et traduction),
+  rien en russe. Site russe : titre « Приказ № 86 » (le titre de l'ordre pour un texte sans numéro),
+  texte en russe moderne, puis l'orthographe d'origine repliée sous « Текст в дореформенной
+  орфографии » (intertitre « Приказъ № 86. », texte ancien ; sans numéro ni titre ancien, l'intertitre
+  est omis). Un article déjà en ligne sous l'ancien
+  titre « Приказъ № 86. » est toujours rapproché de son ordre par son numéro ; son contenu n'est
+  remplacé qu'à la publication suivante.
+
+Depuis la version 1.5.0, la signature d'un ordre revient dans ses articles. Chaque segment signé
+porte `signature` et `signature_old` (la même, mot pour mot, en orthographe d'origine ; vide sans
+signature) ; les deux sont gardées avec le bloc (`extraKeyFields`), et `signature` reste un champ de
+fin. Les traductions ont une sortie de plus, `signature`, demandée seulement pour un ordre signé :
+fonction traduite, nom translittéré, glossaire appliqué ; la traduction déjà faite d'un ordre signé
+devient périmée. Dans l'article, la signature est le dernier paragraphe de chaque texte, à droite :
+en russe, la moderne après le texte moderne et l'ancienne à la fin du texte replié ; en français et
+en anglais, la traduite après la traduction. Sans signature, rien ; signée mais pas encore traduite,
+la langue attend, comme pour un titre. Les pages lues avant la version 1.5.0, sans `signature_old`,
+restent lisibles, relisibles et assemblables : leur article russe porte la signature moderne seule.
+
+Les pages lues avant la version 1.4.0 restent assemblables : leurs segments de section rejoignent
+leur ordre, mais leurs intertitres (rangés alors dans `title`) ne sont pas dans le texte ; les relire
+ou les relancer les y remet.
 
 ### Exemple : texte suivi sur plusieurs pages
 

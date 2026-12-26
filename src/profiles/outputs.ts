@@ -61,17 +61,50 @@ export function parseOutputs(raw: string, requested: readonly string[], declared
   } catch {
     return refuse("ce n'est pas un JSON valide.", raw);
   }
-  if (!isObject(parsed)) return refuse("un objet JSON est attendu.", raw);
-  for (const [key, value] of Object.entries(parsed)) {
+  const checked = checkOutputs(parsed, requested, declared);
+  return "refusal" in checked ? refuse(checked.refusal.message, raw) : checked.outputs;
+}
+
+/** Ce qui est refusé dans des sorties : le motif, et la sortie en cause quand il y en a une. */
+export interface OutputRefusal { reason: "shape" | "unexpected" | "empty" | "multiline" | "too_long"; field?: string; message: string }
+type Checked = { outputs: Record<string, string> } | { refusal: OutputRefusal };
+
+/**
+ * Règles communes à une réponse du modèle et à une correction saisie : un objet dont les clés sont
+ * exactement les sorties demandées, chacune un texte non vide (rendu sans ses espaces de bord).
+ */
+export function checkOutputs(value: unknown, requested: readonly string[], declared: readonly string[]): Checked {
+  if (!isObject(value)) return { refusal: { reason: "shape", message: "un objet JSON est attendu." } };
+  for (const [key, entry] of Object.entries(value)) {
     if (requested.includes(key)) continue;
-    if (!declared.includes(key)) return refuse(`clé non prévue « ${key.slice(0, 40)} ».`, raw);
-    if (value !== null && value !== "") return refuse(`« ${key} » n'était pas demandé.`, raw);
+    if (!declared.includes(key)) return { refusal: { reason: "unexpected", field: key.slice(0, 40), message: `clé non prévue « ${key.slice(0, 40)} ».` } };
+    if (entry !== null && entry !== "") return { refusal: { reason: "unexpected", field: key, message: `« ${key} » n'était pas demandé.` } };
   }
   const outputs: Record<string, string> = {};
   for (const name of requested) {
-    const value = parsed[name];
-    if (typeof value !== "string" || value.trim() === "") return refuse(`« ${name} » doit être un texte non vide.`, raw);
-    outputs[name] = value.trim();
+    const entry = value[name];
+    if (typeof entry !== "string" || entry.trim() === "") return { refusal: { reason: "empty", field: name, message: `« ${name} » doit être un texte non vide.` } };
+    outputs[name] = entry.trim();
   }
-  return outputs;
+  return { outputs };
+}
+
+/** Saut de ligne, sous toutes ses formes : ce qu'une ligne ne porte pas. */
+const LINE_BREAK = /[\n\r\v\f\u0085\u2028\u2029]/;
+
+/**
+ * Correction saisie à la main : les règles d'une réponse du modèle (`checkOutputs`), et une sortie tirée
+ * d'un champ du bloc (un titre, une signature) tient sur une ligne de `lineLimit` caractères au plus — ce
+ * que l'article en ferait de toute façon. Sans sorties nommées, la correction est un texte, sous « text ».
+ */
+export function checkCorrection(value: unknown, requested: readonly string[], transform: Declared | undefined, lineLimit: number): Checked {
+  const checked = checkOutputs(value, requested, transform?.outputs ? Object.keys(transform.outputs) : ["text"]);
+  if ("refusal" in checked) return checked;
+  const main = mainOutput(transform);
+  for (const [name, text] of Object.entries(checked.outputs)) {
+    if (name === main || transform?.outputs?.[name]?.source === undefined) continue;
+    if (LINE_BREAK.test(text)) return { refusal: { reason: "multiline", field: name, message: `« ${name} » doit tenir sur une ligne.` } };
+    if (text.length > lineLimit) return { refusal: { reason: "too_long", field: name, message: `« ${name} » dépasse ${lineLimit} caractères.` } };
+  }
+  return checked;
 }
