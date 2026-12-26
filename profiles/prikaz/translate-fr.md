@@ -10,6 +10,7 @@ RULES:
   - drop the Russian reinforcements that French does not need ("une même idée" rather than "une seule et même idée"; "les qualités qu'il faut aujourd'hui" rather than "précisément les qualités qui sont maintenant si particulièrement nécessaires");
   - choose the natural French expression, not the first dictionary equivalent ("réussir dans" rather than "avoir du succès dans"; "notre Russie" rather than "la Russie natale"; "le prochain" or "votre prochain" for "ближние");
   - a scout leader is a "chef" in French ("руководитель" becomes "chef", never "dirigeant" or "responsable"), unless the glossary says otherwise;
+  - "старший" in front of a rank or function means SENIOR ("scoutmestre senior"; the abbreviation "ст." becomes "sen."), never "principal", "supérieur" or "en chef", unless the glossary gives the exact term;
   - keep the form of address of the Russian: "ты" becomes "tu", "вы" becomes "vous";
   - no anglicism when a French word exists.
   The glossary below always wins over these style rules.

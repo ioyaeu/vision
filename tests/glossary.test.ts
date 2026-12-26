@@ -190,7 +190,7 @@ describe("glossaire de départ du profil prikaz", () => {
 
   test("court ; les termes tranchés par l'utilisateur tels quels, les autres à valider ; aucune cible vide", () => {
     const { glossary, transforms } = prikaz();
-    assert.ok(glossary && glossary.length >= 10 && glossary.length <= 25, String(glossary?.length));
+    assert.ok(glossary && glossary.length >= 10 && glossary.length <= 40, String(glossary?.length));
     const entry = (source: string) => glossary.find((candidate) => candidate.source === source)!;
     assert.deepEqual(entry("скаутмастер"), { source: "скаутмастер", targets: { fr: "scoutmestre", en: "scoutmaster" } });
     assert.deepEqual(entry("Старший Русский Скаут"), { source: "Старший Русский Скаут", targets: { fr: "Grand Chef Scout russe", en: "Chief Russian Scout" }, note: "anglais à valider" });
@@ -207,7 +207,13 @@ describe("glossaire de départ du profil prikaz", () => {
     assert.deepEqual(applicableGlossary(glossary, "fr", "Герль-гайды и герл-гайдов.").map((line) => line.target), ["guides", "guides"]);
     // Le recueil écrit aussi « скаутмастор » : la variante porte les mêmes équivalents, sinon le terme n'est pas joint.
     assert.deepEqual(applicableGlossary(glossary, "fr", "Старые скауты и скаутмасторы.").map((line) => line.target), ["scout", "scoutmestre"]);
-    const decided = ["скаутмастер", "скаутмастор", "герль-гайд", "герл-гайд", "звено", "отряд", "патруль"];
+    // « старший » devant un grade est « senior » (abrégé « sen. »), jamais « principal » ni « supérieur ».
+    const targets = (text: string) => applicableGlossary(glossary, "fr", text).map((line) => line.target);
+    assert.ok(targets("Приказ старшего скаутмастера.").includes("scoutmestre senior"));
+    assert.ok(targets("Ст. скаутмастор Н. Иванов").includes("scoutmestre sen."));
+    assert.deepEqual(targets("во главе с старшим скаутом."), ["scout", "Chef Scout"]);
+    assert.ok(!targets("старшие скаутмастеры").includes("Chef Scout"));
+    const decided = ["скаутмастер", "скаутмастор", "старший скаутмастер", "старший скаутмастор", "ст. скаутмастер", "ст. скаутмастор", "старший скаут", "герль-гайд", "герл-гайд", "звено", "отряд", "патруль"];
     for (const item of glossary) {
       if (!decided.includes(item.source)) assert.match(item.note ?? "", /à valider|à décider/, item.source);
       for (const target of Object.values(item.targets)) assert.ok(target.trim() !== "", item.source);
