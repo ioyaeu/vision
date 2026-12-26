@@ -1,7 +1,7 @@
 // Glossaire local d'un profil : les entrées que l'utilisateur tient dans sa base, par-dessus le fichier
 // du profil (profiles/<id>/glossary.json), que le service n'écrit jamais. Toute lecture du glossaire passe
 // par `effective` : c'est le seul point où fichier et entrées locales sont fusionnés.
-import { MAX_GLOSSARY_ENTRIES, entryIssues, matchGlossary, mergeGlossary, termKey } from "../profiles/glossary.ts";
+import { MAX_GLOSSARY_ENTRIES, MAX_GLOSSARY_SPELLINGS, TOO_MANY_SPELLINGS, entryIssues, matchGlossary, mergeGlossary, spellingCount, termKey } from "../profiles/glossary.ts";
 import { isObject } from "../shared/guards.ts";
 import type { GlossaryChange, GlossaryEntry, GlossaryIssue, GlossaryRefusal, GlossaryStore, GlossaryView, LocalGlossaryEntry, Profile } from "../types.ts";
 
@@ -40,6 +40,7 @@ export type LocalGlossary = Omit<GlossaryStore, "impact" | "apply"> & {
 
 const invalid = (...issues: GlossaryIssue[]): GlossaryRefusal => ({ ok: false, reason: "invalid", issues });
 const MISSING: GlossaryRefusal = { ok: false, reason: "missing" };
+const EXISTS: GlossaryIssue = { field: "source", message: "ce terme existe déjà : modifiez l'entrée existante" };
 
 /** Entrée telle qu'elle est gardée : variantes vides et note vide retirées, rien d'autre que les champs prévus. */
 function normalized(entry: GlossaryEntry): GlossaryEntry {
@@ -111,7 +112,14 @@ export function createGlossaryStore(ctx: GlossaryContext): LocalGlossary {
       if (issues.length > 0) return invalid(...issues);
       const entry = normalized(change.entry);
       const key = changed = termKey(entry.source);
+      // Entrées montrées avant la modification, désactivées comprises : ce qu'un terme peut heurter.
+      const shown = new Set(merged(profileId, before).rows.map((row) => termKey(row.source)));
+      // Sans entrée désignée, c'est un ajout : il ne remplace jamais une entrée qui porte déjà ce terme.
+      if (change.replaces === undefined && shown.has(key)) return invalid(EXISTS);
       const replaced = change.replaces === undefined ? key : termKey(change.replaces);
+      // L'entrée que l'on dit modifier doit exister ; son nouveau terme ne doit pas être celui d'une autre.
+      if (change.replaces !== undefined && !shown.has(replaced)) return MISSING;
+      if (replaced !== key && shown.has(key)) return invalid(EXISTS);
       if (replaced !== key) {
         // Renommer n'a de sens que pour une entrée d'ici : celle du fichier resterait à côté de la nouvelle.
         if (at(replaced) === -1 || inFile(replaced)) return invalid({ field: "source", message: "le terme d'une entrée du profil ne se renomme pas : ajoutez la graphie en variante, ou désactivez l'entrée et ajoutez-en une autre" });
@@ -119,7 +127,9 @@ export function createGlossaryStore(ctx: GlossaryContext): LocalGlossary {
         remove(replaced);
       }
       const index = after.findIndex((item) => termKey(item.source) === key);
-      const item = { source: entry.source, entry, disabled: index === -1 ? false : after[index]!.disabled };
+      // Une entrée enregistrée est active, sauf demande contraire : elle n'hérite pas d'une ligne de
+      // désactivation restée là (terme que le fichier du profil ne porte plus).
+      const item = { source: entry.source, entry, disabled: change.disabled === true };
       if (index === -1) after.push(item);
       else after[index] = item;
       put(item);
@@ -151,6 +161,9 @@ export function createGlossaryStore(ctx: GlossaryContext): LocalGlossary {
 
     const result = merged(profileId, after);
     if (result.rows.length > MAX_GLOSSARY_ENTRIES) return invalid({ field: "", message: `${MAX_GLOSSARY_ENTRIES} entrées au plus` });
+    // Le nombre de graphies est borné (coût de la reconnaissance) ; une modification qui n'en ajoute pas reste permise.
+    const spellings = spellingCount(result.rows);
+    if (spellings > MAX_GLOSSARY_SPELLINGS && spellings > spellingCount(merged(profileId, before).rows)) return invalid({ field: "", message: TOO_MANY_SPELLINGS });
     // Une graphie n'appartient qu'à une entrée : un heurt que cette modification ferait naître est refusé.
     const known = new Set(merged(profileId, before).conflicts.map((conflict) => JSON.stringify(conflict)));
     const clash = result.conflicts.find((conflict) => !known.has(JSON.stringify(conflict)));

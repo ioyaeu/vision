@@ -42,6 +42,8 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
   const toggles = createToggles();
   const drafts = createDrafts();
   const fieldErrors = new Map();
+  // Titre du bloc de chaque carte ouverte à la correction : pour nommer une saisie abandonnée quand le bloc disparaît.
+  const draftTitles = new Map();
 
   const summary = h("p", { class: "blocks__summary", "aria-live": "polite" });
   const exports = h("div", { class: "blocks__exports", hidden: true },
@@ -124,7 +126,9 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
 
     // Un brouillon dont la carte n'a plus de résultat (bloc disparu, résultat effacé) n'a plus d'objet.
     const kept = new Set(blocks.flatMap((block) => (block.transforms ?? []).filter((transform) => transform.result).map((transform) => `${block.id}\n${transform.id}`)));
-    drafts.prune((key) => kept.has(key));
+    // Une saisie non enregistrée qui disparaît ainsi (l'ordre a changé d'identité) n'est pas perdue en silence.
+    for (const key of drafts.prune((key) => kept.has(key))) ctx.toast(t("blocks.correction.dropped", { block: draftTitles.get(key) ?? t("blocks.untitled") }), "error");
+    for (const key of [...draftTitles.keys()]) if (!kept.has(key)) draftTitles.delete(key);
     renderTools();
     clear(list);
     if (blocks.length === 0) list.append(h("div", { class: "card empty" }, h("p", { text: t("blocks.empty") })));
@@ -393,12 +397,15 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
     const actions = h("div", { class: "block__actions" });
     // Revenir au résultat du modèle, resté intact à côté de la correction.
     if (shown.manual !== null && shown.editable) {
-      actions.append(h("button", {
+      const revertButton = h("button", {
         type: "button", class: "btn btn--small", text: t("blocks.correction.revert"),
         "aria-label": t("blocks.correction.revert.label", { transform: label, block: title }),
         dataset: { key: `correction-revert-${block.id}-${declared.id}` },
         onclick: (event) => revert(event.currentTarget, block.id, declared.id, { transform: label, block: title }),
-      }));
+      });
+      actions.append(revertButton);
+      // Comme « Refaire » : une saisie en cours est d'abord enregistrée ou abandonnée, elle n'est pas perdue au passage.
+      correction?.lockWhileDirty(revertButton);
     }
     if (shown.action !== null) {
       const kind = shown.translation && shown.action === "run" ? "translate" : shown.action;
@@ -428,7 +435,8 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
   /**
    * Résultat gardé d'une carte : l'aperçu mis en forme et, s'il peut être corrigé, la bascule « Aperçu /
    * Modifier », une zone de saisie par sortie et la barre d'enregistrement. `nodes` : à placer dans la carte ;
-   * `lockWhileDirty(button)` : désactive ce bouton tant qu'une saisie n'est pas enregistrée.
+   * `lockWhileDirty(button)` : désactive ce bouton tant qu'une saisie n'est pas enregistrée (les relances du bloc
+   * et du lot, elles, laissent cette traduction de côté : voir `translate`).
    */
   function renderResult(block, title, declared, label, shown) {
     const key = `${block.id}\n${declared.id}`;
@@ -437,7 +445,10 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
     const fields = shown.editable ? correctionFields(block, declared, shown.result) : [];
     const editable = fields.length > 0;
     const names = { transform: label, block: title };
-    if (editable) drafts.open(key, fields);
+    if (editable) {
+      drafts.open(key, fields);
+      draftTitles.set(key, title);
+    }
     const isDirty = () => editable && drafts.dirty(key);
 
     const preview = h("div", { class: "block__preview", dataset: { key: `correction-view-${id}` } });
@@ -584,6 +595,7 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
 
   /** Retire la correction manuelle, après confirmation : le résultat du modèle est de nouveau montré. */
   async function revert(button, blockId, transformId, names) {
+    if (drafts.dirty(`${blockId}\n${transformId}`)) return void ctx.toast(t("blocks.correction.first"), "info");
     if (!window.confirm(t("blocks.correction.revertConfirm", names))) return;
     button.disabled = true;
     try {
@@ -601,6 +613,8 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
 
   /** `replaces` : noms à citer quand la relance remplacerait une correction manuelle (confirmation, puis paramètre explicite). */
   async function act(button, action, blockId, transformId, replaces = null) {
+    // Tant qu'une saisie est en cours sur cette traduction, le modèle n'est pas relancé par-dessus.
+    if (action !== "cancel" && drafts.dirty(`${blockId}\n${transformId}`)) return void ctx.toast(t("blocks.correction.first"), "info");
     if (replaces && !window.confirm(t("blocks.correction.replaceConfirm", replaces))) return;
     button.disabled = true;
     try {
@@ -617,13 +631,20 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
   async function translate(button, body) {
     button.disabled = true;
     skippedNotice.hidden = true;
+    // Une traduction dont une saisie est en cours n'est pas relancée sous cette saisie : le service la laisse.
+    const except = drafts.dirtyKeys().map((key) => {
+      const [blockId, transformId] = key.split("\n");
+      return { blockId, transformId };
+    });
     try {
-      const result = await api.translateBlocks(documentId, body);
+      const result = await api.translateBlocks(documentId, except.length > 0 ? { ...body, except } : body);
       ctx.toast(t("blocks.translate.queued", { count: result.queued?.length ?? 0 }), "success");
-      // Un lot ne remplace jamais une correction manuelle : celles qu'il a sautées sont dites.
+      // Un lot ne remplace jamais une correction manuelle ni une saisie en cours : celles qu'il a sautées sont dites.
       const kept = result.manual?.length ?? 0;
-      if (kept > 0) {
-        skippedNotice.textContent = t("blocks.correction.skipped", { count: kept });
+      const held = result.held?.length ?? 0;
+      const lines = [kept > 0 ? t("blocks.correction.skipped", { count: kept }) : null, held > 0 ? t("blocks.correction.held", { count: held }) : null].filter(Boolean);
+      if (lines.length > 0) {
+        skippedNotice.textContent = lines.join(" ");
         skippedNotice.hidden = false;
         ctx.toast(skippedNotice.textContent, "info");
       }

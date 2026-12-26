@@ -385,6 +385,21 @@ describe("POST /documents/:id/blocks/translations", () => {
     const refused = await post(`/documents/${plain.documentId}/blocks/translations`, {});
     assert.deepEqual([refused.status, refused.body.error.code], [409, "no_translation"]);
   });
+
+  test("« except » : les traductions désignées (saisie en cours à l'écran) sont laissées et nommées", async () => {
+    const { documentId } = await submit([1, 2], { profile: "bilingue" });
+    const except = [{ blockId: "j1-s1", transformId: "fr" }, { blockId: "j1-s1", transformId: "resume" }, { blockId: "j9-s9", transformId: "fr" }];
+    const one = await post(`/documents/${documentId}/blocks/translations`, { blockIds: ["j1-s1"], except });
+    assert.equal(one.status, 202, one.text);
+    assert.deepEqual([one.body.queued, one.body.held], [[{ blockId: "j1-s1", transformId: "en" }], [{ blockId: "j1-s1", transformId: "fr" }]]);
+    await runner.drain();
+    assert.equal((await states(documentId))["j1-s1"], "absent,done,absent");
+    // Sans exception, la réponse dit qu'aucune n'a été retenue.
+    assert.deepEqual((await post(`/documents/${documentId}/blocks/translations`, { blockIds: ["j1-s1"] })).body.held, []);
+    for (const body of [{ except: "x" }, { except: [{ blockId: "j1-s1" }] }, { except: [{ blockId: "x", transformId: "fr" }] }, { except: [{ blockId: "j1-s1", transformId: 5 }] }, { except: [{ blockId: "j1-s1", transformId: "fr", autre: 1 }] }, { except: Array(201).fill({ blockId: "j1-s1", transformId: "fr" }) }]) {
+      assert.equal((await post(`/documents/${documentId}/blocks/translations`, body)).status, 400, JSON.stringify(body).slice(0, 80));
+    }
+  });
 });
 
 describe("PUT et DELETE /documents/:id/blocks/:blockId/transforms/:transformId/correction", () => {
@@ -486,7 +501,7 @@ describe("PUT et DELETE /documents/:id/blocks/:blockId/transforms/:transformId/c
     assert.deepEqual(before.slice(0, 2).map((item: { state: string }) => item.state), ["stale", "stale"]);
     const reply = await post(`/documents/${documentId}/blocks/translations`, { blockIds: ["j1-s1"] });
     assert.equal(reply.status, 202, reply.text);
-    assert.deepEqual(reply.body, { queued: [{ blockId: "j1-s1", transformId: "en" }], skipped: [], manual: [{ blockId: "j1-s1", transformId: "fr" }] });
+    assert.deepEqual(reply.body, { queued: [{ blockId: "j1-s1", transformId: "en" }], skipped: [], manual: [{ blockId: "j1-s1", transformId: "fr" }], held: [] });
     await runner.drain();
     const after = (await call(`${url}/documents/${documentId}/blocks`)).body.blocks[0].transforms[0];
     assert.deepEqual([after.state, after.result.text, typeof after.result.manual.at], ["stale", "Corrigé.", "string"]);

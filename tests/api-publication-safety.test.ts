@@ -298,6 +298,67 @@ describe("7. liaison interrompue", () => {
     assert.deepEqual(s.wp.site("fr").posts.map((post) => post.title), ["From ru: Приказъ № 1.", "Prikaz n° 1"]);
   });
 
+  test("deux ordres de même titre : le brouillon orphelin du premier n'est pas adopté par le second, rien n'y est écrit", async () => {
+    const s = await start();
+    // Premier ordre : la réponse de la liaison se perd, son brouillon provisoire reste sur le site, et l'essai est abandonné.
+    const first = await s.submit([1, 2]);
+    await s.translate(first.documentId, "j1-s1", ["fr"]);
+    s.wp.loseNext((made) => made.path.endsWith("/create-translation"));
+    assert.deepEqual(results(await s.publish(first.documentId, "j1-s1", { languages: ["ru", "fr"], confirm: confirmAll })), [["ru", "created"], ["fr", "failed", "server"]]);
+    const orphan = { ...s.wp.site("fr").posts[0]! };
+    assert.equal(orphan.title, "From ru: Приказъ № 1.");
+
+    // Second ordre, même numéro donc même titre, dans la même séance : sa liaison échoue avant d'avoir rien créé.
+    const second = await s.submit([1, 2]);
+    const blockId = (await s.overview(second.documentId)).blocks[0].id;
+    await s.translate(second.documentId, blockId, ["fr"]);
+    const confirm = { ...confirmAll, createAnyway: true };
+    s.wp.failNext((made) => made.path.endsWith("/create-translation"), 500);
+    assert.deepEqual(results(await s.publish(second.documentId, blockId, { languages: ["ru", "fr"], confirm })), [["ru", "created"], ["fr", "failed", "server"]]);
+    assert.equal(s.wp.site("fr").posts.length, 1, "seul le brouillon du premier ordre est là");
+
+    // La reprise ne prend pas ce brouillon pour le sien : il existait avant sa demande de liaison.
+    assert.deepEqual(results(await s.publish(second.documentId, blockId, { languages: ["fr"], confirm })), [["fr", "created"]]);
+    assert.deepEqual(s.wp.post("fr", orphan.id), orphan, "rien n'est écrit dans le brouillon de l'autre ordre");
+    assert.deepEqual(s.wp.site("fr").posts.map((post) => post.title), ["From ru: Приказъ № 1.", "Prikaz n° 1"]);
+    const mine = s.wp.site("fr").posts[1]!;
+    assert.deepEqual(s.wp.site("ru").posts[1]!.translations, { 1: mine.id });
+    assert.equal(postWrites(s, new RegExp(`^/wp-json/wp/v2/posts/${orphan.id}$`)).length, 0);
+    // La reprise du premier ordre, elle, retrouve toujours son propre brouillon.
+    assert.deepEqual(results(await s.publish(first.documentId, "j1-s1", { languages: ["fr"], confirm })), [["fr", "created"]]);
+    assert.deepEqual(s.wp.site("ru").posts[0]!.translations, { 1: orphan.id });
+    assert.equal(s.wp.site("fr").posts.length, 2);
+  });
+
+  test("le plus grand identifiant ne se lit pas : le relevé retient les brouillons déjà présents, la garde est la même", async () => {
+    const s = await start();
+    const { documentId } = await s.submit([1, 2]);
+    await s.translate(documentId, "j1-s1", ["fr"]);
+    await s.publish(documentId, "j1-s1", { languages: ["ru"], confirm: confirmAll });
+    const other = s.wp.seed("fr", { title: "From ru: Приказъ № 1.", content: "<p>Autre ordre.</p>", status: "draft" });
+    s.wp.failNext((made) => made.query.get("orderby") === "id", 400);
+    s.wp.failNext((made) => made.path.endsWith("/create-translation"), 500);
+    assert.deepEqual(results(await s.publish(documentId, "j1-s1", { languages: ["fr"], confirm: confirmAll })), [["fr", "failed", "server"]]);
+    assert.deepEqual(results(await s.publish(documentId, "j1-s1", { languages: ["fr"], confirm: confirmAll })), [["fr", "created"]]);
+    assert.equal(s.wp.post("fr", other)!.content, "<p>Autre ordre.</p>");
+    assert.equal(s.wp.site("fr").posts.length, 2);
+    assert.equal(s.wp.calls.filter((made) => made.query.get("orderby") === "id").length, 1, "le relevé est pris une fois, avant la première demande");
+  });
+
+  test("refus « existe déjà » : un brouillon provisoire de même titre présent avant la demande n'est pas adopté", async () => {
+    const s = await start();
+    const { documentId } = await s.submit([1, 2]);
+    await s.translate(documentId, "j1-s1", ["fr"]);
+    await s.publish(documentId, "j1-s1", { languages: ["ru"], confirm: confirmAll });
+    // Le brouillon d'un autre ordre de même titre, et une traduction reliée à la main que l'application ne connaît pas.
+    const other = s.wp.seed("fr", { title: "From ru: Приказъ № 1.", content: "<p>Autre ordre.</p>", status: "draft" });
+    const manual = s.wp.seed("fr", { title: "Traduction faite à la main", status: "publish", date: "1930-01-01T12:00:00" });
+    s.wp.site("ru").posts[0]!.translations = { 1: manual };
+    assert.deepEqual(results(await s.publish(documentId, "j1-s1", { languages: ["fr"], confirm: confirmAll })), [["fr", "failed", "translation_exists"]]);
+    assert.equal(s.wp.post("fr", other)!.content, "<p>Autre ordre.</p>");
+    assert.equal(postWrites(s, /^\/wp-json\/wp\/v2\/posts/).length, 0);
+  });
+
   test("la route répond que la traduction existe déjà : jamais de création non reliée", async () => {
     const s = await start();
     const { documentId } = await s.submit([1, 2]);

@@ -98,3 +98,18 @@ L'interface SHALL marquer une traduction corrigée à la main, proposer « Reven
 #### Scenario: Relance de lot
 - **WHEN** un lot a sauté des traductions corrigées
 - **THEN** leur nombre est annoncé, et le compte du bouton de lot ne les inclut pas
+
+### Requirement: Saisie en cours protégée
+Tant qu'une saisie n'est ni enregistrée ni abandonnée sur une traduction, ni une relance (de la carte, du bloc ou du lot) ni le retour au modèle MUST NOT toucher cette traduction, et une saisie abandonnée parce que son bloc a changé d'identité MUST être dite.
+
+#### Scenario: Relance pendant une saisie
+- **WHEN** l'utilisateur relance les traductions d'un bloc ou de tous les blocs alors qu'une saisie est en cours sur l'une d'elles
+- **THEN** cette traduction n'est pas relancée, la saisie reste, et l'écran dit combien de traductions en cours de saisie ont été laissées
+
+#### Scenario: Revenir au modèle pendant une saisie
+- **WHEN** une saisie est en cours sur une traduction corrigée
+- **THEN** « Revenir à la traduction du modèle » est désactivé, comme « Refaire », jusqu'à l'enregistrement ou l'abandon de la saisie
+
+#### Scenario: Saisie abandonnée par un changement du bloc
+- **WHEN** le bloc d'une saisie non enregistrée change d'identité (ses pages ont été relues ou relancées)
+- **THEN** un message dit qu'une saisie non enregistrée a été abandonnée, avec le titre de l'ordre

@@ -31,3 +31,10 @@
 ## 6. Vérification
 
 - [x] 6.1 `npm test`, `npm run typecheck`, `openspec validate add-glossary-editor`
+
+## 7. Corrections après revue
+
+- [x] 7.1 Tests en échec puis code : ajout refusé sur un terme existant, modification désignée (`replaces`), renommage vers un terme pris, entrée enregistrée active (`disabled` explicite)
+- [x] 7.2 Tests en échec puis code : doublon signalé à l'écran avant l'envoi, confirmation refermée par une saisie, garde de sortie de l'écran
+- [x] 7.3 Tests en échec puis code : bornes de coût (600 graphies, 8 mots, cache de 2000 motifs), séparateurs de ligne Unicode refusés
+- [ ] 7.4 Vérifier l'écran dans un navigateur (non fait : fonctions pures et faux document seulement)

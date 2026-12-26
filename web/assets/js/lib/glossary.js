@@ -30,6 +30,25 @@ export function rowActions(row) {
   return actions;
 }
 
+/**
+ * Entrée déjà là qui porte une graphie de celle que l'on s'apprête à enregistrer, casse ignorée : son terme
+ * (même désactivée) ou, tant qu'elle est active, l'une de ses variantes. `edited` : terme de l'entrée que
+ * l'on modifie (null : entrée nouvelle), qui ne se heurte pas à elle-même. Rend le champ fautif (« source »
+ * ou « variants »), la graphie saisie et l'entrée existante ; null sans doublon. Le service refuse de même.
+ */
+export function duplicateOf(entries, entry, edited) {
+  const key = (text) => fold(text).trim();
+  const others = (Array.isArray(entries) ? entries : []).filter((row) => edited === null || edited === undefined || key(row.source) !== key(edited));
+  const owner = (term) => others.find((row) => key(row.source) === key(term) || (row.origin !== "disabled" && (row.variants ?? []).some((variant) => key(variant) === key(term))));
+  for (const [field, terms] of [["source", [entry.source]], ["variants", entry.variants ?? []]]) {
+    for (const term of terms) {
+      const row = owner(term);
+      if (row) return { field, term, row };
+    }
+  }
+  return null;
+}
+
 /** Valeurs du formulaire pour une entrée (null : entrée nouvelle) ; une variante par ligne, un champ par langue. */
 export function formFromEntry(entry, languages) {
   return {

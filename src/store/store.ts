@@ -289,6 +289,9 @@ const CORRECTION_COLUMNS: [string, string, string][] = ["manual", "manual_output
 // Version 13 : glossaire local d'un profil (voir glossary.ts). Aucune ligne existante n'est touchée : sans
 // entrée locale, le glossaire effectif est celui du fichier et les empreintes des traductions gardées ne changent pas.
 const GLOSSARY_VERSION = 13;
+// Version 14 : relevé du site visé gardé avec une intention de liaison (« publish_intents.baseline », voir
+// publications.ts). Colonne ajoutée si elle manque : les intentions gardées restent, sans relevé.
+const BASELINE_VERSION = 14;
 /** Longueur gardée d'une réponse refusée : de quoi comprendre, sans garder un texte en boucle. */
 const MAX_ERROR_RAW = 20_000;
 /** Identité d'une ligne dont le bloc n'a pas pu être établi : elle ne correspond à aucun bloc. */
@@ -688,6 +691,13 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       if (version() >= GLOSSARY_VERSION) return;
       db.exec(GLOSSARY_TABLES); // « si absente » : sans effet sur une base qui porte déjà la table
       db.exec(`PRAGMA user_version = ${GLOSSARY_VERSION}`);
+    });
+  }
+  if (version() < BASELINE_VERSION) {
+    transaction(() => {
+      if (version() >= BASELINE_VERSION) return;
+      addColumns([["publish_intents", "baseline", "TEXT"]]);
+      db.exec(`PRAGMA user_version = ${BASELINE_VERSION}`);
     });
   }
   // Une déclaration de suppression ne survit jamais à sa transaction ; une ligne posée à la main est retirée.
@@ -1544,7 +1554,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       if (queued) notify();
       return queued ? "queued" : "busy";
     },
-    requestMany(documentId, { blockIds, transformIds, target }) {
+    requestMany(documentId, { blockIds, transformIds, target, except }) {
       const queued = transaction(() => {
         const view = documentBlocks(documentId);
         if (!view) return null;
@@ -1552,6 +1562,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         const keys = blockKeys(view.blocks);
         const done: { blockId: string; transformId: string }[] = [];
         const manual: { blockId: string; transformId: string }[] = [];
+        const held: { blockId: string; transformId: string }[] = [];
         view.blocks.forEach((block, index) => {
           if (blockIds && !blockIds.includes(block.id)) return;
           for (const transform of view.transforms) {
@@ -1567,6 +1578,11 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
             }
             const where = target(transform.id);
             if (!where) continue;
+            // Exceptée par la demande (une saisie y est en cours) : laissée telle quelle, et nommée.
+            if (except?.some((item) => item.blockId === block.id && item.transformId === transform.id)) {
+              held.push({ blockId: block.id, transformId: transform.id });
+              continue;
+            }
             run(`INSERT INTO block_transforms (document_id, block_id, block_key, transform_id, state, provider, model, requested_at)
                  VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)
                  ON CONFLICT (document_id, block_key, transform_id) DO UPDATE SET
@@ -1576,7 +1592,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
             done.push({ blockId: block.id, transformId: transform.id });
           }
         });
-        return { queued: done, manual };
+        return { queued: done, manual, ...(except && { held }) };
       });
       if (queued && queued.queued.length > 0) notify();
       return queued;

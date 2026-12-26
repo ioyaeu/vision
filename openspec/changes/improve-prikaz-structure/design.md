@@ -17,9 +17,10 @@ Alternative écartée : s'en remettre à la seule consigne. Une consigne corrige
 
 ### D2. Ce qui reste signalé
 - Un en-tête arrive alors que le bloc courant n'a reçu aucune fin : nouveau motif `heading_before_end`, porté par le bloc PRÉCÉDENT (c'est sa fin qui n'a peut-être pas été lue), avec la page du nouvel en-tête. Le dernier bloc du document n'est pas signalé pour cela.
+- Un segment sans en-tête rattaché alors que rien n'annonçait de suite (le segment précédent ne dit pas « continue à la page suivante », lui-même ne se dit pas « suite ») : motif `attached_without_continuation`, avec sa page, une fois par page. Décision de la revue de sécurité : un texte étranger (table des matières après le dernier ordre, autre texte sans en-tête) entrait sinon dans un article déjà lié, sans alerte. Elle couvre aussi l'ordre jamais clos en fin de document. Conséquence assumée : une lecture qui découpe un ordre long à ses intertitres SANS annoncer de suite marque désormais le bloc incertain, y compris pour deux segments d'une même page (« continue à la page suivante » ne dit rien d'eux) ; une lecture qui annonce ou déclare la suite ne l'est pas.
 - Une page manquante juste avant un segment rattaché par la règle : le segment est rattaché ET le bloc porte `missing_page`. Devant un en-tête, seule la page manquante est signalée : c'est elle qui explique l'absence de fin.
 - Deux valeurs différentes pour un même champ gardé (un intertitre rangé dans `title` par une ancienne lecture, face au titre de l'ordre) : `conflicting_key`, la première valeur est gardée.
-Ce que la règle tranche sans drapeau : deux pages en désaccord sur la suite quand le second segment n'a pas d'en-tête. La décision 1 dit qu'il appartient à l'ordre ouvert ; un drapeau sur chacune des trente pages d'un ordre long noierait les vrais doutes.
+Ce que la règle tranche sans drapeau : deux pages en désaccord sur la suite quand le second segment n'a pas d'en-tête et que la première annonçait une suite. La décision 1 dit qu'il appartient à l'ordre ouvert ; un drapeau sur chacune des trente pages d'un ordre long noierait les vrais doutes.
 Alternative écartée : réutiliser `no_continuation_after_break` pour l'en-tête prématuré. Son texte parle d'une phrase coupée ; ici la phrase peut être finie et la fin de l'ordre manquer.
 
 ### D3. Jointure d'un segment rattaché, et Markdown

@@ -206,7 +206,10 @@ describe("profil prikaz 1.5.0 : un ordre long reste un ordre, sa mise en forme e
       [segment({ text: "## Раздел\n1. Пункт.", text_old: "## Раздѣлъ\n1. Пунктъ." })],
       [segment({ text: "> **Замечание.** Важно.\n3 мая 1930 г.\nПариж.", text_old: "> **Замѣчаніе.** Важно.\n3 мая 1930 г.\nПарижъ.", date: "03/05/1930", place: "Paris" }), segment({ number: "№ 51", text: "Благодарю.", text_old: "Благодарю." })],
     ));
-    assert.deepEqual(blocks.map((block) => [block.key.number, block.uncertain.length]), [["№ 50", 0], ["№ 51", 0]]);
+    // Aucune suite annoncée d'un segment à l'autre : le rattachement est signalé, page par page.
+    assert.deepEqual(blocks.map((block) => [block.key.number, block.uncertain.map((item) => `${item.reason}@${item.pageIndex}`)]), [
+      ["№ 50", ["attached_without_continuation@0", "attached_without_continuation@1", "attached_without_continuation@2"]], ["№ 51", []],
+    ]);
     assert.equal(blocks[0]!.text, "Вводная часть.\n# Глава первая\nТекст.\n## Раздел\n1. Пункт.\n> **Замечание.** Важно.\n3 мая 1930 г.\nПариж.");
     const { ru } = titles(blocks[0]!, []);
     assert.match(ru.html, /^<p>Вводная часть\.<\/p>\n<h3>Глава первая<\/h3>\n<p>Текст\.<\/p>\n<h4>Раздел<\/h4>\n<p>1\. Пункт\.<\/p>\n<blockquote><p><strong>Замечание\.<\/strong> Важно\.<\/p><\/blockquote>/);
@@ -220,7 +223,7 @@ describe("profil prikaz 1.5.0 : un ordre long reste un ordre, sa mise en forme e
     ));
     assert.deepEqual(blocks.map((block) => [block.key.number, block.key.title, block.text]), [["№ 1", null, "Текст приказа."], [null, "Обращение", "Братья!\nПродолжение обращения."]]);
     assert.deepEqual([blocks[0]!.key.signature, blocks[0]!.title], ["Начальник отряда Н. Петров", "№ 1"]);
-    assert.deepEqual(blocks.map((block) => block.uncertain), [[], []]);
+    assert.deepEqual(blocks.map((block) => block.uncertain.map((item) => `${item.reason}@${item.pageIndex}`)), [[], ["attached_without_continuation@1"]]);
   });
 
   test("consigne : un segment par ordre, intertitres et remarques en Markdown, listes telles qu'imprimées, échappement", () => {

@@ -10,8 +10,15 @@ const MAX_TERM = 200;
 const MAX_VARIANTS = 20;
 const MAX_LANGUAGES = 20;
 export const MAX_GLOSSARY_ENTRIES = 2000;
-// Accolades : une valeur ne doit pas pouvoir imiter une balise de la consigne. Caractères de contrôle : une ligne par terme.
-const UNSAFE = /[{}\p{Cc}]/u;
+// Coût de la reconnaissance : un motif est compilé par graphie et joué sur chaque texte. Le nombre de
+// graphies d'un glossaire (termes et variantes) et le nombre de mots d'une graphie sont donc bornés, à la
+// validation du fichier comme des entrées locales, et encore au calcul du glossaire effectif.
+export const MAX_GLOSSARY_SPELLINGS = 600;
+const MAX_WORDS = 8;
+const MAX_PATTERNS = 2000;
+// Accolades : une valeur ne doit pas pouvoir imiter une balise de la consigne. Caractères de contrôle et
+// séparateurs de ligne ou de paragraphe Unicode (U+2028, U+2029) : une ligne par terme.
+const UNSAFE = /[{}\p{Cc}\p{Zl}\p{Zp}]/u;
 
 const fold = (text: string) => text.normalize("NFC").toLowerCase();
 /** Ce qui fait qu'un terme est « le même » : casse, forme Unicode et espaces de bord ignorés. */
@@ -20,6 +27,12 @@ export const termKey = (text: string) => fold(text).trim();
 const spellings = (entry: GlossaryEntry) => [entry.source, ...(entry.variants ?? [])];
 
 const isTerm = (text: unknown): text is string => typeof text === "string" && text.trim() !== "" && text.length <= MAX_TERM && !UNSAFE.test(text);
+/** Mots d'une graphie, tels que la reconnaissance les sépare (espaces et traits d'union). */
+const wordsOf = (spelling: string) => fold(spelling).split(/[\s\-\u2010]+/u).filter(Boolean);
+const TOO_MANY_WORDS = `${MAX_WORDS} mots au plus par graphie`;
+/** Nombre de graphies d'un glossaire : termes et variantes. */
+export const spellingCount = (entries: readonly GlossaryEntry[]) => entries.reduce((sum, entry) => sum + 1 + (entry.variants?.length ?? 0), 0);
+export const TOO_MANY_SPELLINGS = `${MAX_GLOSSARY_SPELLINGS} graphies au plus par glossaire (termes et variantes)`;
 const TERM_EXPECTED = `un terme non vide de ${MAX_TERM} caractères au plus, sans accolade ni saut de ligne, est attendu`;
 
 /**
@@ -32,6 +45,7 @@ export function entryIssues(entry: unknown): GlossaryIssue[] {
   const unknown = Object.keys(entry).find((key) => !["source", "variants", "targets", "note"].includes(key));
   if (unknown !== undefined) return [{ field: "", message: `champ inconnu « ${unknown.slice(0, 40)} »` }];
   if (!isTerm(entry.source)) return [{ field: "source", message: TERM_EXPECTED }];
+  if (wordsOf(entry.source).length > MAX_WORDS) return [{ field: "source", message: TOO_MANY_WORDS }];
   const issues: GlossaryIssue[] = [];
   if (entry.variants !== undefined) {
     if (!Array.isArray(entry.variants)) issues.push({ field: "variants", message: "une liste de graphies est attendue" });
@@ -40,6 +54,7 @@ export function entryIssues(entry: unknown): GlossaryIssue[] {
       const seen = new Set([termKey(entry.source)]);
       entry.variants.forEach((variant: unknown, index) => {
         if (!isTerm(variant)) issues.push({ field: `variants/${index}`, message: TERM_EXPECTED });
+        else if (wordsOf(variant).length > MAX_WORDS) issues.push({ field: `variants/${index}`, message: TOO_MANY_WORDS });
         else if (seen.has(termKey(variant))) issues.push({ field: `variants/${index}`, message: "graphie en double dans cette entrée" });
         else seen.add(termKey(variant));
       });
@@ -63,6 +78,8 @@ export function entryIssues(entry: unknown): GlossaryIssue[] {
 export function glossaryErrors(value: unknown): string[] {
   if (!Array.isArray(value)) return ["une liste d'entrées est attendue"];
   if (value.length > MAX_GLOSSARY_ENTRIES) return [`${MAX_GLOSSARY_ENTRIES} entrées au plus`];
+  const total = value.reduce((sum: number, entry) => sum + 1 + (isObject(entry) && Array.isArray(entry.variants) ? entry.variants.length : 0), 0);
+  if (total > MAX_GLOSSARY_SPELLINGS) return [`${TOO_MANY_SPELLINGS} : ${total} trouvées`];
   const owners = new Map<string, string>();
   return value.flatMap((entry, index) => {
     const issues = entryIssues(entry);
@@ -87,6 +104,8 @@ export function glossaryErrors(value: unknown): string[] {
  * suite. `rows` : tout ce que l'écran montre, entrées désactivées comprises ; `effective` : ce que les
  * traductions emploient. Si le fichier a changé et porte une graphie qu'une entrée locale porte aussi, la
  * locale l'emporte et le heurt est rendu (`conflicts`) : une graphie n'appartient jamais à deux entrées.
+ * Le glossaire effectif s'arrête à `MAX_GLOSSARY_SPELLINGS` graphies : la validation refuse d'aller au-delà,
+ * et ce qui y serait quand même (base modifiée à la main) n'atteint ni une consigne ni la reconnaissance.
  */
 export function mergeGlossary(base: readonly GlossaryEntry[] | undefined, local: readonly LocalGlossaryEntry[]): { rows: GlossaryRow[]; effective: GlossaryEntry[]; conflicts: GlossaryConflict[] } {
   const byKey = new Map(local.map((item) => [termKey(item.source), item]));
@@ -124,7 +143,9 @@ export function mergeGlossary(base: readonly GlossaryEntry[] | undefined, local:
     const { variants: _variants, ...rest } = entry;
     kept.set(row, { source: rest.source, ...(variants.length > 0 && { variants }), targets: rest.targets, ...(rest.note !== undefined && { note: rest.note }) });
   }
-  return { rows, effective: rows.flatMap((row) => kept.get(row) ?? []), conflicts };
+  let budget = MAX_GLOSSARY_SPELLINGS;
+  const effective = rows.flatMap((row) => kept.get(row) ?? []).filter((entry) => (budget -= 1 + (entry.variants?.length ?? 0)) >= 0);
+  return { rows, effective, conflicts };
 }
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -146,13 +167,17 @@ const patterns = new Map<string, RegExp | null>();
 function patternOf(spelling: string): RegExp | null {
   let pattern = patterns.get(spelling);
   if (pattern === undefined) {
-    const words = fold(spelling).split(/[\s\-\u2010]+/u).filter(Boolean);
+    const words = wordsOf(spelling);
     pattern = words.length === 0 ? null : new RegExp(`(?<!\\p{L})${words.map(wordPattern).join("[\\s\\-\\u2010]+")}(?!\\p{L})`, "u");
-    if (patterns.size >= 10_000) patterns.clear();
-    patterns.set(spelling, pattern);
-  }
+    // Cache plafonné : le motif le moins récemment employé cède sa place.
+    if (patterns.size >= MAX_PATTERNS) patterns.delete(patterns.keys().next().value!);
+  } else patterns.delete(spelling);
+  patterns.set(spelling, pattern);
   return pattern;
 }
+
+/** Nombre de motifs gardés (pour les essais). */
+export const patternCacheSize = () => patterns.size;
 
 /** Passage du texte (déjà plié) où la graphie figure, casse ignorée ; null si elle n'y figure pas. */
 const found = (spelling: string, folded: string): string | null => patternOf(spelling)?.exec(folded)?.[0] ?? null;

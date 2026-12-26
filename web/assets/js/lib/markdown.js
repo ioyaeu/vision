@@ -6,6 +6,9 @@
 //   - en début de ligne : « # », « ## », « ### » suivis d'une espace (titres) ; « > » (citation, pour une
 //     remarque mise en avant) ;
 //   - dans une ligne : « *italique* », « **gras** », « ***les deux*** » ;
+//     la marque ouvrante suit le début de la ligne, une espace ou une ponctuation ouvrante, la fermante
+//     précède la fin de la ligne, une espace ou une ponctuation : pas d'emphase au milieu d'un mot ou d'un
+//     nombre, et un appel de note (« *) ») reste du texte ;
 //   - « \ » devant « * », « # », « > » ou « \ » : le caractère lui-même, tel qu'il est imprimé.
 // Tout le reste est du texte : une ligne non vide est un paragraphe, une liste garde ses marques imprimées
 // (« I. », « 1. », « а) »), il n'y a ni lien, ni image, ni tableau, ni code, ni HTML.
@@ -15,10 +18,17 @@
 // une erreur. Le parcours se fait caractère par caractère, sans expression rationnelle à retour arrière :
 // le temps est linéaire dans la longueur du texte.
 
+// Repère d'une partie dans le texte d'un bloc : un caractère à usage privé, que l'affichage remplace par le
+// lien vers la page. Un texte qui en contiendrait déjà un le perd (il ne s'imprime pas).
+export const PART_MARK = "\uE000";
 const MAX_HEADING = 3;
 const ESCAPABLE = "\\*#>";
 const KINDS = { 1: "em", 2: "strong" };
 const isSpace = (character) => character === undefined || /\s/.test(character);
+// Ponctuation devant laquelle une emphase peut s'ouvrir (parenthèse, crochet, guillemet ouvrant, tiret) et
+// ponctuation, quelle qu'elle soit, devant laquelle elle peut se fermer. Un caractère à la fois.
+const OPENING = /^[\p{Ps}\p{Pi}"'\u2014\u2013]$/u;
+const PUNCTUATION = /^\p{P}$/u;
 
 /** Lignes non vides d'un texte, sans leurs espaces de bord : une ligne, un bloc. */
 export const linesOf = (text) => String(text ?? "").split(/[\r\n]+/).map((line) => line.trim()).filter((line) => line !== "");
@@ -76,9 +86,19 @@ export function parseInline(line) {
       let end = index;
       while (line[end] === "*") end += 1;
       const run = end - index;
-      // Ouvrante : suivie d'un caractère visible ; fermante : précédée d'un caractère visible (« 2 * 3 » reste tel quel).
-      const canOpen = !isSpace(line[end]);
-      const canClose = index > 0 && !isSpace(line[index - 1]);
+      // Ouvrante : en début de ligne, après une espace ou une ponctuation ouvrante, et devant un caractère
+      // visible autre que « ) » ; fermante : après un caractère visible, et devant la fin de ligne, une espace
+      // ou une ponctuation. Jamais au milieu d'un mot ou d'un nombre (« 2*3*4 », « 2 * 3 »), et un appel de
+      // note (« *) », « **) ») n'ouvre rien : ces astérisques restent du texte.
+      // Un repère de partie (voir markParts) n'est pas un caractère du texte : le voisin est cherché au-delà.
+      let left = index - 1;
+      while (line[left] === PART_MARK) left -= 1;
+      let right = end;
+      while (line[right] === PART_MARK) right += 1;
+      const before = line[left];
+      const after = line[right];
+      const canOpen = (left < 0 || isSpace(before) || OPENING.test(before)) && !isSpace(after) && after !== ")";
+      const canClose = left >= 0 && !isSpace(before) && (isSpace(after) || PUNCTUATION.test(after));
       if (run === 1 || run === 2) mark(run, canOpen, canClose);
       else if (run === 3) {
         // Gras et italique ensemble : la marque intérieure se ferme la première.
@@ -142,9 +162,6 @@ export function markdownFields(profile) {
   return [rules.textField, ...(Array.isArray(rules.extraTextFields) ? rules.extraTextFields : [])].filter((field) => typeof field === "string");
 }
 
-// Repère d'une partie dans le texte d'un bloc : un caractère à usage privé, que l'affichage remplace par le
-// lien vers la page. Un texte qui en contiendrait déjà un le perd (il ne s'imprime pas).
-export const PART_MARK = "\uE000";
 const BLOCK_PREFIX = /^(?:#{1,3}[ \t]+|>[ \t]*)/;
 
 /**

@@ -12,6 +12,7 @@ import type { PageRef } from "../assembly/index.ts";
 import { VaultError, decrypt, encrypt } from "../secrets/vault.ts";
 import { isObject } from "../shared/guards.ts";
 import type { PublishTask } from "../store/publications.ts";
+import type { IntentBaseline } from "../types.ts";
 import type {
   BlockStore, DestinationSite, DocumentBlock, DocumentBlocks, NewDestination, Profile, Publication, PublicationStore, PublishCategory, PublishConfirm,
   PublishJob, PublishOutcome, PublishTemplate, StoredDestination,
@@ -168,7 +169,22 @@ const MAX_TOKEN = 512;
 const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
 const CONFIRM_KEYS = ["uncertain", "unreviewed", "overwrite", "createCategories", "attach", "online", "createAnyway"] as const;
 const REFRESH_AT_ONCE = 4;
-/** Marge entre l'horloge de ce poste et celle du site, pour juger qu'un brouillon vient d'être créé. */
+/**
+ * Relevé d'un site avant une demande de liaison : son plus grand identifiant d'article ; s'il ne se lit pas,
+ * les identifiants de ses brouillons. Une panne du réseau ou un refus d'accès ne sont pas contournés : la
+ * demande échoue, comme elle aurait échoué à l'appel suivant.
+ */
+async function readBaseline(client: WordPressClient, sitePath: string, signal: AbortSignal): Promise<IntentBaseline> {
+  try {
+    return { maxPostId: await client.latestPostId(sitePath, signal) };
+  } catch (error) {
+    if (!(error instanceof WordPressError) || !["invalid_response", "refused", "not_found"].includes(error.code)) throw error;
+    return { draftIds: (await client.findDrafts(sitePath, signal)).map((post) => post.id) };
+  }
+}
+/** L'article est apparu sur le site après le relevé. */
+const isAfter = (baseline: IntentBaseline, postId: number) => ("maxPostId" in baseline ? postId > baseline.maxPostId : !baseline.draftIds.includes(postId));
+/** Marge entre l'horloge de ce poste et celle du site, pour juger qu'un brouillon vient d'être créé (intention sans relevé). */
 const RECENT_MS = 60 * 60 * 1000;
 // Un site d'un autre fuseau que le reste du réseau peut rendre, pour un brouillon de liaison tout juste créé,
 // une date de modification GMT décalée de quelques heures (constaté : deux heures de retard). La fenêtre
@@ -771,12 +787,20 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       const where = { documentId: context.view.documentId, blockKey: key, language };
       const earlier = publications.intent(where.documentId, key, language);
       const resumed = earlier !== null && earlier.destinationId === destination.id && earlier.sourcePostId === source.postId;
+      // Relevé du site visé, pris AVANT toute demande de liaison et gardé avec l'intention : le brouillon que
+      // la liaison crée lui est forcément postérieur. C'est lui, et non l'horloge du site (que son fuseau
+      // fausse), qui écarte le brouillon provisoire d'un autre ordre de même titre resté là.
+      const baseline = resumed ? earlier.baseline : await readBaseline(client, site.path, signal);
       // L'intention est écrite AVANT l'appel : si la réponse se perd ou si le service s'arrête, la reprise
       // sait qu'un brouillon a peut-être été créé sur le site, et le cherche au lieu d'en demander un second.
-      const intent = publications.saveIntent({ ...where, destinationId: destination.id, sourcePostId: source.postId });
-      /** Le brouillon que le module crée à partir de l'article source : brouillon, titre provisoire, modifié depuis `since`. */
+      const intent = publications.saveIntent({ ...where, destinationId: destination.id, sourcePostId: source.postId, ...(baseline && { baseline }) });
+      /**
+       * Le brouillon que le module crée à partir de l'article source : brouillon, titre provisoire, apparu
+       * depuis le relevé. Sans relevé (intention d'avant qu'il existe) : modifié depuis `since`, à défaut.
+       */
       const isDraftOf = (post: RemotePost, since: number | null) =>
-        post.status === "draft" && provisionalTitle(post.title, sourcePost.title, sourceLanguage) && (since === null || gmt(post.modified) >= since - ZONE_SKEW_MS);
+        post.status === "draft" && provisionalTitle(post.title, sourcePost.title, sourceLanguage)
+        && (baseline ? isAfter(baseline, post.id) : since === null || gmt(post.modified) >= since - ZONE_SKEW_MS);
       const search = async (since: number | null) => (await client.findDrafts(site.path, signal)).filter((post) => isDraftOf(post, since) && !taken(post));
       // L'identifiant de site de la source est celui des réglages actuels si son chemin n'a pas changé : une
       // faute corrigée dans les réglages vaut aussitôt, sans attendre que le lien soit refait.

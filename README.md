@@ -379,8 +379,12 @@ d'abord ce qui partira et ce qui est bloqué. Garde-fous :
   s'arrête avec une erreur qui invite à rattacher ;
 - **reprise** : l'état est enregistré à chaque étape, et l'intention de liaison est écrite
   **avant** l'appel au module. Après un échec, une réponse perdue ou un arrêt du service, la
-  reprise cherche d'abord sur le site cible le brouillon provisoire de l'essai (créé depuis) et
-  poursuit sur lui ; il n'est jamais recréé, et aucun brouillon « From … » ne reste orphelin.
+  reprise cherche d'abord sur le site cible le brouillon provisoire de l'essai et poursuit sur
+  lui ; il n'est jamais recréé, et aucun brouillon « From … » ne reste orphelin. « Créé depuis »
+  ne se juge pas à l'horloge du site : avant la demande, le plus grand identifiant d'article du
+  site cible est noté avec l'intention (à défaut, ses brouillons déjà présents), et seul un
+  brouillon apparu ensuite est repris. Le brouillon provisoire d'un autre ordre de même titre
+  n'est donc jamais adopté.
 
 Les publications passent par la file, après les essais de pages et les transformations, une à la
 fois ; la pause les retient, elles s'annulent, un arrêt les remet en attente. Lire l'état d'un
@@ -439,7 +443,7 @@ elle a changé depuis, un bandeau le dit.
 | `POST /settings/providers/:id/test` | test de connexion sans image : `{"ok": true}` ou `{"ok": false, "code": "unreachable"\|"auth"\|"quota"\|"provider", "message": ...}` |
 | `GET /profiles/:id/glossary` | glossaire effectif du profil : `{profileId, languages, entries: [{source, variants?, targets, note?, origin, overridden, profile?}], conflicts}` ; `origin` : `profile`, `modified`, `local` ou `disabled` |
 | `GET /profiles/:id/glossary.json` | le même, au format du fichier du profil, à télécharger |
-| `PUT /profiles/:id/glossary/entries` | écrit une entrée locale : `{"action": "save", "entry": {...}, "replaces"?}`, ou `{"action": "disable" \| "enable", "source"}` ; `422 invalid_glossary_entry` avec `details: [{field, message}]` ; rend le glossaire |
+| `PUT /profiles/:id/glossary/entries` | écrit une entrée locale : `{"action": "save", "entry": {...}, "replaces"?, "disabled"?}`, ou `{"action": "disable" \| "enable", "source"}` ; `replaces` désigne l'entrée modifiée (sans lui, c'est un ajout, refusé si le terme existe déjà) ; l'entrée enregistrée est active, sauf `"disabled": true` ; `422 invalid_glossary_entry` avec `details: [{field, message}]` ; rend le glossaire |
 | `DELETE /profiles/:id/glossary/entries?source=…` | supprime l'entrée locale (l'entrée du profil retrouve sa valeur) |
 | `POST /profiles/:id/glossary/impact` | même corps (ou `{"action": "remove", "source"}`) : `{stale, corrected, documents}`, traductions à jour qui périmeraient ; rien n'est écrit |
 | `POST /profiles/:id/glossary/match` | `{"text"}` : `{matches: [{source, found, text, origin, targets}]}`, entrées reconnues dans la phrase ; calcul local |
@@ -462,7 +466,7 @@ elle a changé depuis, un bandeau le dit.
 | `GET /destinations`, `POST /destinations` | destinations de publication ; corps `{"name", "baseUrl", "account", "sites": {"<langue>": {"path", "blogId", "categories"?}}}` ; `baseUrl` en HTTPS ; le jeton n'est jamais rendu (`token: {present, updatedAt?, unreadable?}`) |
 | `PUT /destinations/:id[?publications=forget]`, `DELETE /destinations/:id[?publications=forget]` | modifie ou supprime ; si l'origine de l'adresse ou le compte changent, le jeton est effacé et la réponse porte `tokenCleared: true` ; `409 destination_in_use` si des articles y sont rattachés et que la destination est supprimée ou que son adresse change, sauf `publications=forget` (les liens sont oubliés, rien n'est supprimé sur le site) ; un refus `400` nomme le champ (`details: {field, language?}`) |
 | `POST /destinations/discover`, `POST /destinations/:id/discover` | sites du réseau proposés : `{sites: [{language \| null, path, blogId, name, categories}]}` ; le premier prend `{"baseUrl", "account", "token"}` et n'enregistre rien ; `502 site_no_listing`, `502 site_auth` ; rien n'est écrit sur le site |
-| `POST /documents/:id/blocks/translations` | met en file les traductions manquantes, périmées ou en erreur : `{"blockIds"?, "includeUncertain"?}` ; sans `blockIds`, les blocs incertains ou incomplets sont laissés de côté (`skipped`) ; une traduction corrigée à la main n'est jamais relancée par lot, elle est nommée (`manual`) ; `202 {queued, skipped, manual}`, `409 no_translation` |
+| `POST /documents/:id/blocks/translations` | met en file les traductions manquantes, périmées ou en erreur : `{"blockIds"?, "includeUncertain"?, "except"?}` ; sans `blockIds`, les blocs incertains ou incomplets sont laissés de côté (`skipped`) ; une traduction corrigée à la main n'est jamais relancée par lot, elle est nommée (`manual`) ; `except` (`[{blockId, transformId}]`, 200 au plus) désigne les traductions à laisser parce qu'une saisie y est en cours à l'écran, nommées dans `held` ; `202 {queued, skipped, manual, held}`, `409 no_translation` |
 | `PUT /destinations/:id/token`, `DELETE /destinations/:id/token` | enregistre (`{"token": "…"}`) ou supprime le mot de passe d'application ; comme toute écriture d'une destination, depuis le poste du service seulement |
 | `POST /destinations/:id/test` | compte reconnu et rôles sur chaque site (`{ok, account, blogIds, sites: [{language, path, ok, blog, roles \| code, message}]}`) ; `blog` et `blogIds` : correspondance chemin ↔ identifiant de site `verified`, `unverified` ou `conflict` (`ok` est alors faux) ; rien n'est écrit sur le site |
 | `GET /documents/:id/publication[?destination=<id>]` | par bloc et par langue : `state`, titre qui serait envoyé, `blockers`, état de la traduction, article connu, dernière issue non aboutie ; `orphans`, `counts` ; n'appelle jamais le site ; `404 no_publish` si le profil ne publie pas |
@@ -765,7 +769,7 @@ Un profil peut aussi déclarer des `transforms` (réécriture du texte d'un bloc
 | `assembly.headingFields` | champs qui **ouvrent** un bloc (par défaut le premier de `keyFields`) : un segment « suite » sans en-tête prolonge le bloc, quels que soient ses autres champs |
 | `assembly.closingFields` | facultatif, champs dont la présence dit que le texte s'achève dans ce segment (date et lieu imprimés à la fin d'un ordre) |
 | `assembly.extraTextFields` | facultatif, autres champs de texte assemblés en parallèle, avec la même jointure (réécriture produite à la lecture) ; présentés comme « texte reconstruit », et « incomplet » quand une partie du bloc ne l'a pas |
-| `assembly.openUntilClosed` | facultatif (`true`), demande `closingFields` : seul un en-tête ouvre un bloc tant que le bloc courant n'est pas **clos**, c'est-à-dire tant qu'aucun de ses segments ne porte un champ de fin sans annoncer lui-même une suite (une date imprimée sous l'en-tête d'un ordre qui continue ne le clôt pas). Un segment sans en-tête s'y rattache, à n'importe quel rang de la page et même s'il ne se dit pas « suite » (une lecture qui découpe un long texte à ses intertitres). Après un bloc clos, un segment sans en-tête ouvre un bloc. Un en-tête qui arrive avant toute fin ouvre quand même son bloc, et le précédent est marqué incertain |
+| `assembly.openUntilClosed` | facultatif (`true`), demande `closingFields` : seul un en-tête ouvre un bloc tant que le bloc courant n'est pas **clos**, c'est-à-dire tant qu'aucun de ses segments ne porte un champ de fin sans annoncer lui-même une suite (une date imprimée sous l'en-tête d'un ordre qui continue ne le clôt pas). Un segment sans en-tête s'y rattache, à n'importe quel rang de la page et même s'il ne se dit pas « suite » (une lecture qui découpe un long texte à ses intertitres). Après un bloc clos, un segment sans en-tête ouvre un bloc. Un en-tête qui arrive avant toute fin ouvre quand même son bloc, et le précédent est marqué incertain. Un segment rattaché alors que rien n'annonçait de suite (ni le segment précédent, ni lui) marque aussi le bloc incertain, avec sa page : un texte étranger, une table des matières après le dernier ordre, n'y entre pas sans alerte |
 | `assembly.markup` | facultatif (`"markdown"`) : les textes des segments (`textField`, `extraTextFields`) et ceux des transformations portent un sous-ensemble fermé de Markdown (titres `#`, `##`, `###`, `*italique*`, `**gras**`, citation `>`, échappement `\`). La jointure garde un titre ou une citation en tête de ligne, l'interface les montre mis en forme, la publication les convertit en HTML. Les exports gardent le texte tel quel |
 | `assembly.endFields` | facultatif : pour un texte du bloc (`textField`, `extraTextFields`), le champ gardé avec le bloc que l'interface montre à la fin de ce texte (`{ "text": "signature", "text_old": "signature_old" }`) |
 | `assembly.joiner` | ce qui sépare deux pages dans le texte assemblé, une espace par défaut (8 caractères au plus) |
@@ -919,7 +923,9 @@ jointe à la consigne cite la graphie rencontrée. Une graphie n'appartient qu'�
 **Glossaire local et écran « Glossaire ».** Le fichier du profil est livré avec le dépôt et le
 service ne l'écrit jamais. L'utilisateur tient par-dessus un glossaire local, gardé dans sa base
 (table `glossary_entries`, version 13 du schéma) : une entrée locale de même terme remplace celle
-du fichier, ou la désactive ; les autres s'ajoutent à la suite. Les traductions n'emploient que
+du fichier, ou la désactive ; les autres s'ajoutent à la suite. « Ajouter » ne remplace jamais une
+entrée qui porte déjà ce terme (refus, avec de quoi ouvrir l'entrée existante) : la remplacer,
+c'est la modifier. Un glossaire porte au plus 600 graphies (termes et variantes), de 8 mots au plus. Les traductions n'emploient que
 cette fusion, le glossaire effectif. L'écran (Réglages → Glossaires, ou le bouton « Glossaire du
 profil » de l'onglet des blocs d'un document) liste les entrées avec leur origine (profil,
 modifiée, locale, désactivée), les cherche, les ajoute, les modifie, les désactive, les supprime

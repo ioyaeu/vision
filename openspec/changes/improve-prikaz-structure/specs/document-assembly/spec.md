@@ -39,6 +39,21 @@ Quand le profil le déclare, le système SHALL rattacher au bloc courant tout se
 - **WHEN** le profil ne déclare pas la règle
 - **THEN** les blocs et leurs motifs d'incertitude sont ceux d'avant
 
+### Requirement: Rattachement sans annonce de suite signalé
+Sous la règle du bloc ouvert, un segment sans en-tête rattaché alors que rien n'annonçait de suite (ni le segment précédent, ni lui-même) MUST marquer le bloc incertain, avec sa page : un texte étranger n'entre pas dans un bloc sans alerte.
+
+#### Scenario: Rattachement sans annonce de suite
+- **WHEN** un segment sans en-tête est rattaché à un bloc ouvert alors que le segment précédent n'annonçait pas de suite et que lui-même ne se déclare pas « suite »
+- **THEN** le bloc est marqué incertain avec un motif qui le dit et la page du segment, une seule fois par page
+
+#### Scenario: Page bien lue d'un ordre long
+- **WHEN** un segment sans en-tête est rattaché à un bloc ouvert dont le segment précédent annonçait une suite, ou se déclare lui-même « suite »
+- **THEN** ce rattachement ne marque pas le bloc
+
+#### Scenario: Ordre jamais clos en fin de document
+- **WHEN** le dernier ordre du document n'a reçu aucun champ de fin et qu'un texte sans en-tête le suit en dernière page, sans annonce de suite (une table des matières)
+- **THEN** ce texte lui est rattaché et le bloc est marqué incertain avec la page de ce texte
+
 ### Requirement: Jointure qui respecte le balisage
 Pour un profil qui déclare ses textes en Markdown, le système SHALL joindre par un retour à la ligne un texte qui commence par un titre ou une citation, et tout texte qui suit un titre, et MUST appliquer la même jointure aux textes supplémentaires.
 
@@ -49,6 +64,22 @@ Pour un profil qui déclare ses textes en Markdown, le système SHALL joindre pa
 #### Scenario: Mot coupé
 - **WHEN** une page finit par un mot coupé et que la suivante reprend sa fin
 - **THEN** le mot est recollé, comme sans balisage
+
+#### Scenario: Mot coupé dans une citation poursuivie
+- **WHEN** la dernière ligne d'une page est une ligne de citation qui finit par un mot coupé, et que la page suivante reprend par une ligne de citation qui commence par une minuscule
+- **THEN** le mot est recollé dans la même ligne de citation, la marque de citation de la reprise étant retirée
+
+#### Scenario: Citation poursuivie sans mot coupé
+- **WHEN** une page finit par une ligne de citation et que la suivante commence par une ligne de citation
+- **THEN** les deux lignes se suivent et forment une seule citation
+
+#### Scenario: Mot coupé sous une emphase
+- **WHEN** une page finit par un mot coupé sous une emphase fermée et que la suivante commence par la même marque suivie d'une minuscule
+- **THEN** le mot est recollé sous une seule emphase ; si les marques diffèrent, rien n'est recollé
+
+#### Scenario: Identité après recollage
+- **WHEN** le texte d'ouverture d'un bloc sans en-tête finit par un mot coupé sous une emphase, recollé quand la page suivante est lue
+- **THEN** l'identité du bloc est la même avant et après
 
 ### Requirement: Signature gardée avec le bloc
 Le système SHALL garder avec un bloc sa signature et sa forme en orthographe d'origine, sans qu'elles entrent dans son titre, et MUST marquer incertain un bloc dont deux parties donnent des signatures différentes, en gardant la première.
@@ -140,6 +171,10 @@ Le système SHALL refuser de relancer une transformation dont le résultat porte
 #### Scenario: Relance de lot
 - **WHEN** les traductions manquantes ou périmées d'un document sont mises en file et qu'une traduction périmée est corrigée à la main
 - **THEN** elle n'est pas mise en file, sa correction est gardée, et la réponse la nomme
+
+#### Scenario: Relance de lot pendant une saisie
+- **WHEN** la demande de lot désigne des traductions à laisser (`except` : une saisie y est en cours à l'écran)
+- **THEN** celles qui seraient parties ne sont pas mises en file, et la réponse les nomme (`held`)
 
 ### Requirement: Routes de correction
 Le service SHALL offrir `PUT /documents/:id/blocks/:blockId/transforms/:transformId/correction` (corps `{"outputs": {…}}`, 1 Mio au plus) et `DELETE` à la même adresse, sous les mêmes contrôles que toute écriture : en-tête Host local, origine autorisée, `Sec-Fetch-Site`, corps borné.

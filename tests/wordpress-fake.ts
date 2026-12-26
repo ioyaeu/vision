@@ -253,6 +253,7 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       const found = site.posts.filter((post) =>
         (wanted.length === 0 || post.categories.some((id) => wanted.includes(id))) && statuses.includes(post.status) &&
         (after === null || post.date > after) && (before === null || post.date < before));
+      if (call.query.get("orderby") === "id") found.sort((a, b) => (b.id - a.id) * (call.query.get("order") === "asc" ? -1 : 1));
       if (call.query.get("orderby") === "modified") found.sort((a, b) => (a.modified < b.modified ? 1 : -1) * (call.query.get("order") === "asc" ? -1 : 1));
       return send(res, 200, found.slice(0, Number(call.query.get("per_page") ?? 10)).map((post) => view(site, post)));
     }

@@ -23,6 +23,14 @@ Pour un profil qui déclare ses textes en Markdown, le système SHALL convertir 
 - **WHEN** une marque n'est pas fermée, ou deux marques se croisent
 - **THEN** la marque sans paire est rendue en texte, sans erreur, et les balises restent appariées
 
+#### Scenario: Appel de note
+- **WHEN** un paragraphe porte deux appels de note « *) », ou « **) »
+- **THEN** ils sont rendus en texte : un astérisque suivi d'une parenthèse fermante n'ouvre pas d'emphase
+
+#### Scenario: Astérisque dans un mot ou un nombre
+- **WHEN** des astérisques séparent des chiffres ou des lettres sans espace (« 2*3*4 »)
+- **THEN** ils sont rendus en texte : une emphase ne s'ouvre qu'en début de ligne, après une espace ou une ponctuation ouvrante, et ne se ferme que devant la fin de la ligne, une espace ou une ponctuation
+
 #### Scenario: Texte sans marque
 - **WHEN** un texte ne porte aucune marque
 - **THEN** l'article est identique à celui d'avant, empreinte comprise

@@ -125,6 +125,12 @@ export interface WordPressClient {
   updatePost(sitePath: string, id: number, fields: PostFields, seen: PostGuard, signal?: AbortSignal): Promise<RemotePost>;
   /** Brouillons du site, du plus récemment modifié au plus ancien (cent au plus) ; rien n'est écrit. */
   findDrafts(sitePath: string, signal?: AbortSignal): Promise<RemotePost[]>;
+  /**
+   * Plus grand identifiant d'article du site, tous statuts confondus ; 0 sur un site sans article. Un article
+   * créé ensuite porte un identifiant plus grand : c'est ce qui distingue le brouillon d'une liaison de ceux
+   * qui étaient déjà là, sans dépendre de l'horloge du site.
+   */
+  latestPostId(sitePath: string, signal?: AbortSignal): Promise<number>;
   /** Articles de ces rubriques publiés (ou prévus, ou en brouillon) à ce jour (« AAAA-MM-JJ »). */
   findPosts(sitePath: string, query: { categories: number[]; day: string }, signal?: AbortSignal): Promise<RemotePost[]>;
   /** Brouillon provisoire créé sur le site cible et relié à l'article source par le module de langues. */
@@ -406,6 +412,15 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
       }), undefined, signal);
       if (!Array.isArray(value)) throw invalid("articles");
       return value.map(toPost);
+    },
+
+    async latestPostId(sitePath, signal) {
+      const value = await call("GET", address(sitePath, "wp/v2/posts", { context: "edit", _fields: "id", per_page: 1, status: ANY_STATUS, orderby: "id", order: "desc" }), undefined, signal);
+      if (!Array.isArray(value)) throw invalid("articles");
+      if (value.length === 0) return 0;
+      const id = isObject(value[0]) ? value[0].id : undefined;
+      if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) throw invalid("articles");
+      return id;
     },
 
     async findPosts(sitePath, { categories, day }, signal) {

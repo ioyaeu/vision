@@ -83,7 +83,7 @@ describe("migration", () => {
     const { documentId } = document([segments(["1", "Texte."])]);
     store.close();
     const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 13);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 14);
     // Base revenue à la version 8, sans les tables : la réouverture les recrée sans toucher au reste.
     db.exec("DROP TABLE publications; DROP TABLE publish_jobs; DROP TABLE destinations; DROP TABLE publish_intents; PRAGMA user_version = 8");
     db.close();
@@ -240,6 +240,54 @@ describe("articles connus", () => {
     publications.saveIntent({ documentId, blockKey: one, language: "fr", destinationId: 1, sourcePostId: 41 });
     assert.equal(store.deleteDocument(documentId).ok, true);
     assert.equal(publications.intent(documentId, one, "fr"), null);
+  });
+
+  test("intention de liaison : le relevé du site pris avant l'appel est gardé avec elle, et ne change pas à la reprise", () => {
+    const { documentId, jobIds } = document([segments(["1", "Un."])]);
+    const { publications } = store;
+    const key = keyOf(documentId, `j${jobIds[0]}-s1`);
+    const saved = publications.saveIntent({ documentId, blockKey: key, language: "fr", destinationId: 1, sourcePostId: 41, baseline: { maxPostId: 57 } });
+    assert.deepEqual(saved.baseline, { maxPostId: 57 });
+    assert.deepEqual(publications.saveIntent({ documentId, blockKey: key, language: "fr", destinationId: 1, sourcePostId: 41, baseline: { maxPostId: 99 } }), saved, "la reprise garde le premier relevé");
+    assert.deepEqual(publications.intent(documentId, key, "fr"), saved);
+    // Autre article source : autre liaison, autre relevé ; la liste des brouillons déjà présents se garde de même.
+    assert.deepEqual(publications.saveIntent({ documentId, blockKey: key, language: "fr", destinationId: 1, sourcePostId: 42, baseline: { draftIds: [3, 8] } }).baseline, { draftIds: [3, 8] });
+    assert.equal(publications.saveIntent({ documentId, blockKey: key, language: "fr", destinationId: 1, sourcePostId: 43 }).baseline, undefined);
+    // Une valeur illisible dans la base ne vaut pas relevé.
+    store.close();
+    const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
+    db.exec("UPDATE publish_intents SET baseline = '{\"maxPostId\":\"x\"}'");
+    db.close();
+    store = openStore(dataDir, { profiles });
+    assert.equal(store.publications.intent(documentId, key, "fr")!.baseline, undefined);
+  });
+
+  test("migration vers la version 14 : la colonne du relevé est ajoutée, les intentions gardées restent ; rouvrir ne change rien", () => {
+    const { documentId, jobIds } = document([segments(["1", "Un."])]);
+    const key = keyOf(documentId, `j${jobIds[0]}-s1`);
+    store.publications.saveIntent({ documentId, blockKey: key, language: "fr", destinationId: 1, sourcePostId: 41 });
+    store.close();
+    const version = (db: DatabaseSync) => (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+    let db = new DatabaseSync(join(dataDir, "vision.sqlite"));
+    db.exec("ALTER TABLE publish_intents DROP COLUMN baseline; PRAGMA user_version = 13");
+    db.close();
+    store = openStore(dataDir, { profiles });
+    const kept = store.publications.intent(documentId, key, "fr")!;
+    assert.deepEqual([kept.sourcePostId, kept.baseline], [41, undefined], "intention d'avant : sans relevé");
+    assert.deepEqual(store.publications.saveIntent({ documentId, blockKey: key, language: "en", destinationId: 1, sourcePostId: 41, baseline: { maxPostId: 5 } }).baseline, { maxPostId: 5 });
+    store.close();
+    // Idempotente : une base à jour dont la version a été perdue se rouvre sans erreur, sans rien perdre.
+    db = new DatabaseSync(join(dataDir, "vision.sqlite"));
+    assert.equal(version(db), 14);
+    db.exec("PRAGMA user_version = 13");
+    db.close();
+    store = openStore(dataDir, { profiles });
+    assert.deepEqual(store.publications.intent(documentId, key, "en")!.baseline, { maxPostId: 5 });
+    store.close();
+    db = new DatabaseSync(join(dataDir, "vision.sqlite"));
+    assert.equal(version(db), 14);
+    db.close();
+    store = openStore(dataDir, { profiles });
   });
 
   test("supprimer le document efface ses liens ; supprimer une page efface ceux des blocs qu'elle ouvrait", () => {

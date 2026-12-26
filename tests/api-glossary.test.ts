@@ -100,7 +100,7 @@ describe("écriture d'une entrée locale", () => {
     assert.equal(added.status, 200, added.text);
     assert.deepEqual(added.body.entries.at(-1), { source: "поход", variants: ["походъ"], targets: { fr: "sortie" }, note: "marche", origin: "local", overridden: true });
 
-    const modified = await save({ source: "палатка", targets: { fr: "abri", en: "tent" } });
+    const modified = await save({ source: "палатка", targets: { fr: "abri", en: "tent" } }, { replaces: "палатка" });
     assert.deepEqual(modified.body.entries[1], { source: "палатка", targets: { fr: "abri", en: "tent" }, origin: "modified", overridden: true, profile: GLOSSARY[1] });
 
     const disabled = await send("PUT", `${BASE}/entries`, { action: "disable", source: "инструктор" });
@@ -145,6 +145,20 @@ describe("écriture d'une entrée locale", () => {
     assert.deepEqual(store.glossary.effective("ordres"), GLOSSARY);
   });
 
+  test("« Ajouter » un terme qui existe déjà : 422, champ « source » ; la modification explicite passe ; « disabled » est un booléen", async () => {
+    const twice = await save({ source: "ПАЛАТКА", targets: { fr: "abri" } });
+    assert.deepEqual([twice.status, twice.body.error.code, twice.body.error.details], [422, "invalid_glossary_entry", [{ field: "source", message: "ce terme existe déjà : modifiez l'entrée existante" }]]);
+    const announced = await send("POST", `${BASE}/impact`, { action: "save", entry: { source: "палатка", targets: { fr: "abri" } } });
+    assert.deepEqual([announced.status, announced.body.error.details[0].field], [422, "source"]);
+    assert.deepEqual(store.glossary.effective("ordres"), GLOSSARY);
+    const explicit = await save({ source: "палатка", targets: { fr: "abri" } }, { replaces: "палатка", disabled: true });
+    assert.deepEqual([explicit.status, explicit.body.entries[1].origin], [200, "disabled"]);
+    assert.equal((await save({ source: "палатка", targets: { fr: "abri" } }, { replaces: "палатка", disabled: "oui" })).status, 400);
+    assert.equal((await send("PUT", `${BASE}/entries`, { action: "disable", source: "слёт", disabled: true })).status, 400);
+    assert.equal((await send("DELETE", `${BASE}/entries?source=${encodeURIComponent("палатка")}`)).status, 200);
+    assert.deepEqual(store.glossary.effective("ordres"), GLOSSARY);
+  });
+
   test("mêmes contrôles que les autres écritures : autre site, origine, type et taille du corps", async () => {
     const body = { action: "save", entry: { source: "поход", targets: { fr: "sortie" } } };
     const cross = await send("PUT", `${BASE}/entries`, body, { "sec-fetch-site": "cross-site" });
@@ -172,7 +186,7 @@ describe("POST /profiles/:id/glossary/impact", () => {
   test("dit combien de traductions à jour périmeraient, sans rien écrire ni relancer", async () => {
     const documentId = translated("Инструктарам поставить палатки.");
     translated("Сбор в полдень.");
-    const change = { action: "save", entry: { source: "палатка", targets: { fr: "abri", en: "tent" }, note: "au camp" } };
+    const change = { action: "save", entry: { source: "палатка", targets: { fr: "abri", en: "tent" }, note: "au camp" } , replaces: "палатка" };
     const reply = await send("POST", `${BASE}/impact`, change);
     assert.deepEqual([reply.status, reply.body], [200, { stale: 1, corrected: 0, documents: 1 }]);
     assert.deepEqual((await send("POST", `${BASE}/impact`, { action: "disable", source: "инструктор" })).body, { stale: 2, corrected: 0, documents: 1 });
@@ -218,7 +232,7 @@ describe("GET /profiles/:id/glossary.json", () => {
     assert.equal(untouched.text.split("\n").length, GLOSSARY.length + 3, "une entrée par ligne");
 
     await save({ source: "поход", variants: ["походъ"], targets: { fr: "sortie" }, note: "marche" });
-    await save({ source: "палатка", targets: { fr: "abri", en: "tent" } });
+    await save({ source: "палатка", targets: { fr: "abri", en: "tent" } }, { replaces: "палатка" });
     await send("PUT", `${BASE}/entries`, { action: "disable", source: "инструктор" });
     const exported = JSON.parse((await call(`${url}${BASE}.json`)).text);
     assert.deepEqual(exported, [{ source: "палатка", targets: { fr: "abri", en: "tent" } }, { source: "поход", variants: ["походъ"], targets: { fr: "sortie" }, note: "marche" }]);

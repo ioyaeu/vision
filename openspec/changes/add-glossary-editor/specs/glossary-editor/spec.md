@@ -42,8 +42,31 @@ Une entrée du glossaire SHALL pouvoir porter plusieurs graphies de son terme so
 - **WHEN** une entrée est enregistrée avec un terme ou une variante qu'une autre entrée porte déjà
 - **THEN** elle est refusée, le refus désigne le champ et nomme l'autre entrée
 
+### Requirement: Ajout et modification distincts
+Une écriture SHALL dire si elle ajoute une entrée ou en modifie une, en désignant l'entrée modifiée. Un ajout MUST NOT remplacer une entrée qui porte déjà ce terme, casse ignorée, et un renommage MUST NOT écraser une autre entrée. Une entrée enregistrée SHALL être active, sauf demande contraire dans la même écriture.
+
+#### Scenario: Ajout d'un terme existant
+- **WHEN** une entrée est ajoutée avec le terme d'une entrée du profil, locale ou désactivée
+- **THEN** elle est refusée (`422 invalid_glossary_entry`, champ « source », « ce terme existe déjà : modifiez l'entrée existante ») et rien n'est remplacé
+
+#### Scenario: Modification explicite
+- **WHEN** l'écriture désigne l'entrée qu'elle modifie, du profil ou locale
+- **THEN** l'entrée locale remplace celle du fichier ou la précédente ; si l'entrée désignée n'existe pas, la réponse est « introuvable »
+
+#### Scenario: Renommage vers un terme pris
+- **WHEN** une entrée locale est renommée vers le terme d'une autre entrée
+- **THEN** l'écriture est refusée de la même façon et aucune des deux entrées n'est supprimée
+
+#### Scenario: Désactivation orpheline
+- **WHEN** une entrée du profil a été désactivée, que le fichier ne porte plus ce terme, et qu'une entrée locale est ajoutée à ce terme
+- **THEN** l'entrée ajoutée est active
+
+#### Scenario: Entrée désactivée modifiée
+- **WHEN** l'utilisateur modifie une entrée désactivée
+- **THEN** elle reste désactivée, parce que l'écran le demande dans la même écriture
+
 ### Requirement: Valeurs sûres
-Les valeurs d'une entrée locale MUST respecter les règles du fichier du profil : longueur bornée, ni accolade ni caractère de contrôle, nombre d'entrées, de variantes et de langues borné. Une valeur qui ne les respecte pas MUST NOT être jointe à une consigne.
+Les valeurs d'une entrée locale MUST respecter les règles du fichier du profil : longueur bornée, ni accolade, ni caractère de contrôle, ni séparateur de ligne ou de paragraphe Unicode, nombre d'entrées, de variantes et de langues borné. Une valeur qui ne les respecte pas MUST NOT être jointe à une consigne.
 
 #### Scenario: Valeur refusée
 - **WHEN** une entrée est envoyée avec une accolade, un saut de ligne ou un texte trop long
@@ -52,6 +75,21 @@ Les valeurs d'une entrée locale MUST respecter les règles du fichier du profil
 #### Scenario: Ligne de la base altérée
 - **WHEN** une ligne du glossaire local ne respecte plus ces règles
 - **THEN** elle n'est pas lue et n'atteint aucune consigne
+
+#### Scenario: Séparateur de ligne Unicode
+- **WHEN** un terme, une variante, un équivalent ou une note porte U+2028 ou U+2029
+- **THEN** l'entrée est refusée, comme pour un saut de ligne
+
+### Requirement: Coût de la reconnaissance borné
+Le système MUST borner le coût de la reconnaissance des termes : au plus 600 graphies par glossaire (termes et variantes) et au plus 8 mots par graphie, au fichier du profil comme aux entrées locales et au calcul du glossaire effectif, avec un cache de motifs plafonné.
+
+#### Scenario: Trop de graphies
+- **WHEN** un fichier de glossaire, ou une écriture locale, porterait le glossaire au-delà de 600 graphies, ou une graphie au-delà de 8 mots
+- **THEN** le fichier est refusé au chargement, l'écriture est refusée avec un message qui dit la borne ; une modification qui n'ajoute aucune graphie reste permise
+
+#### Scenario: Glossaire hors bornes dans la base
+- **WHEN** le glossaire fusionné dépasse quand même 600 graphies
+- **THEN** le glossaire effectif s'arrête à cette borne, et le service répond toujours
 
 ### Requirement: Écran du glossaire
 L'interface SHALL offrir, pour chaque profil dont une transformation emploie le glossaire, un écran qui liste les entrées (terme, variantes, une colonne par langue cible, note, origine : profil, modifiée, locale ou désactivée), permet de les chercher, d'en ajouter, de les modifier, de les désactiver ou réactiver, de supprimer une entrée locale et de revenir à la valeur du profil. L'écran SHALL être atteignable depuis les réglages et depuis l'onglet des blocs d'un document.
@@ -63,6 +101,14 @@ L'interface SHALL offrir, pour chaque profil dont une transformation emploie le 
 #### Scenario: Refus désigné
 - **WHEN** le service refuse une entrée
 - **THEN** le message est posé sous le champ fautif et la saisie est gardée
+
+#### Scenario: Doublon signalé avant l'envoi
+- **WHEN** l'utilisateur enregistre une entrée dont le terme ou une variante est déjà porté par une autre entrée, casse ignorée
+- **THEN** l'écran le dit sans rien envoyer, sous le champ en cause, et propose d'ouvrir l'entrée existante
+
+#### Scenario: Quitter avec une saisie
+- **WHEN** l'utilisateur change d'écran avec une saisie non enregistrée dans le formulaire et refuse la confirmation
+- **THEN** l'écran et la saisie restent
 
 #### Scenario: Depuis les blocs
 - **WHEN** l'utilisateur lit les blocs d'un document dont le profil emploie un glossaire
@@ -78,6 +124,10 @@ Avant d'enregistrer une modification du glossaire, l'écran SHALL dire combien d
 #### Scenario: Aucune traduction touchée
 - **WHEN** la modification ne change aucune consigne d'une traduction à jour
 - **THEN** elle est enregistrée et l'écran dit qu'aucune traduction n'est périmée
+
+#### Scenario: Saisie corrigée pendant la confirmation
+- **WHEN** l'utilisateur modifie un champ alors que la confirmation est demandée, ou pendant que le service calcule la conséquence
+- **THEN** la demande de confirmation est refermée et rien n'est enregistré : ce qui est enregistré est toujours ce qui est affiché, après une nouvelle demande
 
 #### Scenario: Après l'enregistrement
 - **WHEN** une modification confirmée est enregistrée

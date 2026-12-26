@@ -9,5 +9,6 @@ export function createDrafts(): {
   dirty(key: string): boolean;
   anyDirty(): boolean;
   discard(key: string): void;
-  prune(isLive: (key: string) => boolean): void;
+  dirtyKeys(): string[];
+  prune(isLive: (key: string) => boolean): string[];
 };

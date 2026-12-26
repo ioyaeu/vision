@@ -76,6 +76,18 @@ describe("nœuds de la page", () => {
     assert.equal(dom(view), "<p><a>p1</a>Вводная часть.</p><h4>Глава</h4><p>Текст, который про<a>p2</a>должается здесь.</p><h5><a>p3</a>Раздел</h5><blockquote><p>Замечание.</p><p><a>p5</a>Вторая строка.</p></blockquote>");
   });
 
+  test("repères de page et emphase : le repère ne compte pas comme un caractère du mot, devant une marque ni au milieu d'un mot recollé", () => {
+    const parts = [
+      { pageIndex: 0, separator: "", text: "*Курсив* в начале и **снаря" },
+      { pageIndex: 1, separator: "", text: "жение**" },
+      { pageIndex: 2, separator: " ", text: "**жирный** текст, затем *конец*" },
+      { pageIndex: 3, separator: "", text: ", и 2*3*4." },
+    ];
+    const { text, marked } = markParts(parts);
+    const view = markdownView(text, { mark: (index: number) => Object.assign(new El("a"), { textContent: `p${marked[index]!.pageIndex + 1}` }) });
+    assert.equal(dom(view), "<p><a>p1</a><em>Курсив</em> в начале и <strong>снаря<a>p2</a>жение</strong> <a>p3</a><strong>жирный</strong> текст, затем <em>конец</em><a>p4</a>, и 2*3*4.</p>");
+  });
+
   test("repères : un texte qui porte déjà le caractère de repère le perd ; sans fonction de repère, il n'est pas affiché", () => {
     const { text, marked } = markParts([{ separator: "", text: `a${PART_MARK}b` }]);
     assert.deepEqual([text, marked.length], [`${PART_MARK}ab`, 1]);

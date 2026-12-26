@@ -2,12 +2,12 @@
 // variantes de graphie, essai de reconnaissance, conséquence d'une modification sur les traductions
 // gardées, migration de la base. Données fictives.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, describe, test } from "node:test";
-import { applicableGlossary, entryIssues, glossaryErrors, matchGlossary, mergeGlossary, renderGlossary, unsetGlossary } from "../src/profiles/glossary.ts";
+import { applicableGlossary, entryIssues, glossaryErrors, matchGlossary, mergeGlossary, patternCacheSize, renderGlossary, unsetGlossary } from "../src/profiles/glossary.ts";
 import { openStore } from "../src/store/index.ts";
 import type { GlossaryEntry, LocalGlossaryEntry, Profile } from "../src/types.ts";
 
@@ -60,6 +60,65 @@ describe("variantes de graphie", () => {
     ];
     for (const glossary of refused) assert.notDeepEqual(glossaryErrors(glossary), [], JSON.stringify(glossary).slice(0, 80));
     assert.match(glossaryErrors([{ source: "слёт", variants: ["слет"], targets: {} }, { source: "сбор", variants: ["Слет"], targets: {} }]).join(), /\/1\/variants\/0.*« слёт »/);
+  });
+
+  test("séparateurs de ligne Unicode : refusés dans un terme, une variante, une cible ou une note", () => {
+    for (const separator of ["\u2028", "\u2029"]) {
+      assert.deepEqual(entryIssues({ source: `а${separator}б`, targets: {} }).map((issue) => issue.field), ["source"]);
+      assert.deepEqual(entryIssues({ source: "а", variants: [`б${separator}в`], targets: { fr: `x${separator}- y → z` }, note: `n${separator}m` }).map((issue) => issue.field), ["variants/0", "targets/fr", "note"]);
+    }
+    assert.notDeepEqual(glossaryErrors([{ source: "а", targets: { fr: "x\u2028y" } }]), []);
+  });
+
+  test("bornes de coût : 8 mots au plus par graphie, 600 graphies au plus par glossaire", () => {
+    const words = (count: number) => Array.from({ length: count }, (_, index) => `слово${index}`).join(" ");
+    assert.deepEqual(entryIssues({ source: words(8), variants: [words(8).replaceAll(" ", "-")], targets: { fr: "un équivalent de plus de huit mots reste permis, lui, sans limite de mots" } }), []);
+    assert.deepEqual(entryIssues({ source: words(9), targets: {} }), [{ field: "source", message: "8 mots au plus par graphie" }]);
+    assert.deepEqual(entryIssues({ source: "а", variants: ["б", words(5) + "-" + words(4)], targets: {} }), [{ field: "variants/1", message: "8 mots au plus par graphie" }]);
+    const many = (count: number): GlossaryEntry[] => Array.from({ length: count / 2 }, (_, index) => ({ source: `терминъ${index}`, variants: [`терминь${index}`], targets: {} }));
+    assert.deepEqual(glossaryErrors(many(600)), []);
+    assert.deepEqual(glossaryErrors(many(602)), ["600 graphies au plus par glossaire (termes et variantes) : 602 trouvées"]);
+  });
+
+  test("glossaire aux bornes (600 graphies de 8 mots, texte de 20 000 caractères) : temps et mémoire raisonnables", () => {
+    const letters = "абвгдежзиклмнопрстуфхцчшщэюя";
+    // Mot de 24 lettres propre à son rang (le rang écrit en base 28, puis un remplissage qui en dépend).
+    const word = (seed: number) => Array.from({ length: 24 }, (_, index) => letters[index < 4 ? Math.floor(seed / 28 ** index) % 28 : (seed + index * (seed % 5 + 1)) % 28]).join("");
+    const spelling = (seed: number) => Array.from({ length: 8 }, (_, index) => word(seed * 8 + index)).join(" ");
+    const glossary: GlossaryEntry[] = Array.from({ length: 30 }, (_, entry) => ({
+      source: spelling(entry * 20), variants: Array.from({ length: 19 }, (_, variant) => spelling(entry * 20 + variant + 1)), targets: { fr: `terme ${entry}` },
+    }));
+    assert.deepEqual(glossaryErrors(glossary), []);
+    assert.equal(glossary.reduce((sum, entry) => sum + 1 + entry.variants!.length, 0), 600);
+    assert.ok(glossary.every((entry) => [entry.source, ...entry.variants!].every((term) => term.length <= 200)));
+    // Texte qui ressemble aux termes sans en contenir, puis deux termes réels à la fin.
+    let text = "";
+    for (let seed = 5000; text.length < 19_500; seed += 1) text += `${word(seed)} `;
+    text = `${text.slice(0, 19_500)} ${glossary[29]!.variants![18]} и ${glossary[0]!.source}.`;
+    assert.ok(text.length > 19_500 && text.length <= 20_000, String(text.length));
+    globalThis.gc?.();
+    const heap = process.memoryUsage().heapUsed;
+    const start = performance.now();
+    const lines = applicableGlossary(glossary, "fr", text);
+    const matches = matchGlossary(glossary, text);
+    const elapsed = performance.now() - start;
+    const grown = (process.memoryUsage().heapUsed - heap) / 1024 / 1024;
+    assert.deepEqual(lines.map((line) => line.target), ["terme 0", "terme 29"]);
+    assert.equal(matches.length, 2);
+    console.log(`glossaire aux bornes : ${elapsed.toFixed(0)} ms, tas ${grown.toFixed(1)} Mo de plus`);
+    assert.ok(elapsed < 5000, `${elapsed} ms`);
+    assert.ok(grown < 400, `${grown} Mo`);
+  });
+
+  test("cache des motifs plafonné : au-delà de 2000 graphies vues, les plus anciennes sont oubliées, la reconnaissance reste juste", () => {
+    for (let index = 0; index < 2050; index += 1) matchGlossary([{ source: `кэшъ${index}`, targets: {} }], "текст");
+    assert.ok(patternCacheSize() <= 2000, String(patternCacheSize()));
+    assert.deepEqual(matchGlossary([{ source: "кэшъ0", targets: {} }], "Вот кэшъ0.").map((match) => match.text), ["кэшъ0"]);
+  });
+
+  test("le glossaire du profil prikaz tient dans les bornes", () => {
+    const prikaz = JSON.parse(readFileSync(new URL("../profiles/prikaz/glossary.json", import.meta.url), "utf8"));
+    assert.deepEqual(glossaryErrors(prikaz), []);
   });
 
   test("une entrée seule : chaque refus désigne son champ", () => {
@@ -192,7 +251,7 @@ describe("glossaire local dans la base", () => {
     const dir = fresh();
     let store = open(dir);
     assert.deepEqual(store.glossary.apply("ordres", { action: "save", entry: { source: "поход", variants: ["походъ"], targets: { fr: "sortie" }, note: "marche" } }), { ok: true });
-    assert.deepEqual(store.glossary.apply("ordres", { action: "save", entry: { source: "Палатка", targets: { fr: "tente", en: "tent" } } }), { ok: true });
+    assert.deepEqual(store.glossary.apply("ordres", { action: "save", entry: { source: "Палатка", targets: { fr: "tente", en: "tent" } }, replaces: "палатка" }), { ok: true });
     assert.deepEqual(store.glossary.apply("ordres", { action: "disable", source: "слёт" }), { ok: true });
     store.close();
     store = open(dir);
@@ -247,7 +306,7 @@ describe("glossaire local dans la base", () => {
     assert.match(result.ok === false && result.reason === "invalid" ? result.issues[0]!.message : "", /« палатка »/);
     assert.deepEqual(store.glossary.effective("ordres"), BASE);
     // Revenir à la valeur du profil heurterait une entrée locale ajoutée depuis : refusé de même.
-    assert.equal(fields({ source: "инструктор", variants: [], targets: { fr: "chef" } }), "accepté");
+    assert.equal(fields({ source: "инструктор", variants: [], targets: { fr: "chef" } }, "инструктор"), "accepté");
     assert.equal(store.glossary.effective("ordres")[0]!.variants, undefined, "liste vide : pas de variante");
     assert.equal(fields({ source: "инструктар", targets: { fr: "guide" } }), "accepté");
     const back = store.glossary.apply("ordres", { action: "remove", source: "инструктор" });
@@ -256,11 +315,88 @@ describe("glossaire local dans la base", () => {
     store.close();
   });
 
-  test("le nombre d'entrées reste borné", () => {
-    const store = open(fresh(), Array.from({ length: 2000 }, (_, index) => ({ source: `терминъ${index}`, targets: {} })));
-    const result = store.glossary.apply("ordres", { action: "save", entry: { source: "лишний", targets: {} } });
-    assert.match(result.ok === false && result.reason === "invalid" ? result.issues[0]!.message : "", /2000 entrées/);
-    assert.deepEqual(store.glossary.apply("ordres", { action: "save", entry: { source: "терминъ7", targets: { fr: "terme" } } }), { ok: true }, "modifier une entrée n'en ajoute pas");
+  test("le nombre de graphies reste borné : 600 au plus par profil, termes et variantes", () => {
+    const store = open(fresh(), Array.from({ length: 599 }, (_, index) => ({ source: `терминъ${index}`, targets: {} })));
+    const message = (result: ReturnType<typeof store.glossary.apply>) => (result.ok === false && result.reason === "invalid" ? result.issues[0]!.message : result.ok ? "accepté" : result.reason);
+    assert.match(message(store.glossary.apply("ordres", { action: "save", entry: { source: "лишний", variants: ["лишняя"], targets: {} } })), /600 graphies au plus/);
+    assert.equal(message(store.glossary.apply("ordres", { action: "save", entry: { source: "последний", targets: {} } })), "accepté");
+    assert.match(message(store.glossary.apply("ordres", { action: "save", entry: { source: "лишний", targets: {} } })), /600 graphies au plus/);
+    assert.match(message(store.glossary.apply("ordres", { action: "save", entry: { source: "терминъ7", variants: ["терминь7"], targets: {} }, replaces: "терминъ7" })), /600 graphies au plus/, "une variante de plus est une graphie de plus");
+    assert.equal(message(store.glossary.apply("ordres", { action: "save", entry: { source: "терминъ7", targets: { fr: "terme" } }, replaces: "терминъ7" })), "accepté", "modifier une entrée n'en ajoute pas");
+    assert.equal(store.glossary.effective("ordres").length, 600);
+    store.close();
+  });
+
+  test("un glossaire hors bornes (profil chargé sans contrôle) : le glossaire effectif s'arrête à 600 graphies", () => {
+    const store = open(fresh(), Array.from({ length: 700 }, (_, index) => ({ source: `терминъ${index}`, variants: [`терминь${index}`], targets: {} })));
+    const effective = store.glossary.effective("ordres");
+    assert.equal(effective.reduce((sum, entry) => sum + 1 + (entry.variants?.length ?? 0), 0), 600);
+    assert.equal(effective.at(-1)!.source, "терминъ299");
+    store.close();
+  });
+
+  test("« Ajouter » un terme déjà porté par une entrée, casse ignorée : refusé, rien n'est remplacé", () => {
+    const store = open(fresh());
+    const refusal = (change: Parameters<typeof store.glossary.apply>[1]) => {
+      const result = store.glossary.apply("ordres", change);
+      return result.ok ? "accepté" : result.reason === "invalid" ? result.issues.map((issue) => `${issue.field} : ${issue.message}`).join() : result.reason;
+    };
+    const EXISTS = "source : ce terme existe déjà : modifiez l'entrée existante";
+    // Entrée du profil, puis entrée locale, puis entrée désactivée.
+    assert.equal(refusal({ action: "save", entry: { source: "ПАЛАТКА", targets: { fr: "abri" } } }), EXISTS);
+    assert.equal(refusal({ action: "save", entry: { source: "поход", targets: { fr: "sortie" } } }), "accepté");
+    assert.equal(refusal({ action: "save", entry: { source: "Поход", targets: { fr: "randonnée" } } }), EXISTS);
+    assert.equal(refusal({ action: "disable", source: "слёт" }), "accepté");
+    assert.equal(refusal({ action: "save", entry: { source: "слёт", targets: { fr: "réunion" } } }), EXISTS);
+    // Le terme est une variante d'une autre entrée : refus existant, avec le nom de l'entrée.
+    assert.match(refusal({ action: "save", entry: { source: "инструктар", targets: { fr: "guide" } } }), /^source : « инструктар » est déjà une graphie de l'entrée « инструктор »/);
+    assert.deepEqual(store.glossary.effective("ordres"), [BASE[0], BASE[1], { source: "поход", targets: { fr: "sortie" } }]);
+    // La conséquence annoncée refuse de la même façon : rien n'est proposé à la confirmation.
+    const impact = store.glossary.impact("ordres", { action: "save", entry: { source: "палатка", targets: { fr: "abri" } } });
+    assert.equal(impact.ok === false && impact.reason === "invalid" && impact.issues[0]!.field, "source");
+
+    // Modification explicite de cette entrée-là : acceptée ; d'une entrée qui n'existe pas : introuvable.
+    assert.equal(refusal({ action: "save", entry: { source: "палатка", targets: { fr: "abri" } }, replaces: "Палатка" }), "accepté");
+    assert.equal(refusal({ action: "save", entry: { source: "поход", targets: { fr: "randonnée" } }, replaces: "поход" }), "accepté");
+    assert.equal(refusal({ action: "save", entry: { source: "вожак", targets: { fr: "meneur" } }, replaces: "вожак" }), "missing");
+    assert.deepEqual(store.glossary.view("ordres")!.entries.map((row) => [row.source, row.origin, row.targets.fr]), [
+      ["инструктор", "profile", "chef de troupe"], ["палатка", "modified", "abri"], ["слёт", "disabled", "rassemblement"], ["поход", "local", "randonnée"],
+    ]);
+    store.close();
+  });
+
+  test("renommer une entrée locale vers le terme d'une autre : refusé, rien n'est supprimé", () => {
+    const store = open(fresh());
+    store.glossary.apply("ordres", { action: "save", entry: { source: "поход", targets: { fr: "sortie" } } });
+    store.glossary.apply("ordres", { action: "save", entry: { source: "вылазка", targets: { fr: "raid" } } });
+    for (const taken of ["ВЫЛАЗКА", "палатка"]) {
+      const result = store.glossary.apply("ordres", { action: "save", entry: { source: taken, targets: { fr: "autre" } }, replaces: "поход" });
+      assert.deepEqual(result, { ok: false, reason: "invalid", issues: [{ field: "source", message: "ce terme existe déjà : modifiez l'entrée existante" }] }, taken);
+    }
+    assert.deepEqual(store.glossary.effective("ordres"), [...BASE, { source: "поход", targets: { fr: "sortie" } }, { source: "вылазка", targets: { fr: "raid" } }]);
+    // Changer seulement la casse du terme reste un renommage permis.
+    assert.deepEqual(store.glossary.apply("ordres", { action: "save", entry: { source: "Поход", targets: { fr: "sortie" } }, replaces: "поход" }), { ok: true });
+    store.close();
+  });
+
+  test("une entrée enregistrée est active : une désactivation orpheline ne la touche pas ; modifier une entrée désactivée la garde telle sur demande", () => {
+    const dir = fresh();
+    // Le profil portait « костёр », désactivé ici ; son fichier a depuis retiré ce terme.
+    let store = open(dir, [...BASE, { source: "костёр", targets: { fr: "feu" } }]);
+    assert.deepEqual(store.glossary.apply("ordres", { action: "disable", source: "костёр" }), { ok: true });
+    store.close();
+    store = open(dir);
+    assert.deepEqual(store.glossary.view("ordres")!.entries.map((row) => row.source), ["инструктор", "палатка", "слёт"], "la ligne orpheline ne montre rien");
+    assert.deepEqual(store.glossary.apply("ordres", { action: "save", entry: { source: "Костёр", targets: { fr: "feu de camp" } } }), { ok: true });
+    assert.deepEqual(store.glossary.view("ordres")!.entries.at(-1), { source: "Костёр", targets: { fr: "feu de camp" }, origin: "local", overridden: true });
+    assert.deepEqual(store.glossary.effective("ordres").at(-1), { source: "Костёр", targets: { fr: "feu de camp" } });
+
+    // Modifier une entrée désactivée : active par défaut, désactivée si la demande le dit.
+    assert.deepEqual(store.glossary.apply("ordres", { action: "disable", source: "костёр" }), { ok: true });
+    assert.deepEqual(store.glossary.apply("ordres", { action: "save", entry: { source: "костёр", targets: { fr: "bûcher" } }, replaces: "костёр", disabled: true }), { ok: true });
+    assert.deepEqual(store.glossary.view("ordres")!.entries.at(-1), { source: "костёр", targets: { fr: "bûcher" }, origin: "disabled", overridden: true });
+    assert.deepEqual(store.glossary.apply("ordres", { action: "save", entry: { source: "костёр", targets: { fr: "feu" } }, replaces: "костёр" }), { ok: true });
+    assert.equal(store.glossary.view("ordres")!.entries.at(-1)!.origin, "local");
     store.close();
   });
 
@@ -289,7 +425,7 @@ describe("glossaire local dans la base", () => {
     store.glossary.apply("ordres", { action: "save", entry: { source: "знамя", targets: { fr: "drapeau", en: "flag" } } });
     assert.deepEqual(states(store, documentId), ["done,done,done", "done,done,done"]);
     // Remplacer l'équivalent français d'un terme appliqué : seule la traduction française de ce bloc périme.
-    store.glossary.apply("ordres", { action: "save", entry: { source: "палатка", targets: { fr: "tente", en: "tent" }, note: "veillée" } });
+    store.glossary.apply("ordres", { action: "save", entry: { source: "палатка", targets: { fr: "tente", en: "tent" }, note: "veillée" }, replaces: "палатка" });
     assert.deepEqual(states(store, documentId), ["stale,done,done", "done,done,done"]);
     // Y revenir : l'empreinte est de nouveau celle du résultat gardé.
     store.glossary.apply("ordres", { action: "remove", source: "палатка" });
@@ -315,14 +451,14 @@ describe("glossaire local dans la base", () => {
     const block = store.blocks.list(first)!.blocks[1]!;
     assert.equal(store.blocks.saveCorrection(first, block.id, "fr", { text: "Chanter au grande tente." }).outcome, "saved");
 
-    const french = { action: "save", entry: { source: "палатка", targets: { fr: "tente", en: "tent" }, note: "veillée" } } as const;
+    const french = { action: "save", entry: { source: "палатка", targets: { fr: "tente", en: "tent" }, note: "veillée" }, replaces: "палатка" } as const;
     assert.deepEqual(store.glossary.impact("ordres", french), { ok: true, impact: { stale: 3, corrected: 1, documents: 2 } });
     assert.deepEqual(store.glossary.impact("ordres", { action: "disable", source: "палатка" }), { ok: true, impact: { stale: 6, corrected: 1, documents: 2 } });
     assert.deepEqual(store.glossary.impact("ordres", { action: "save", entry: { source: "знамя", targets: { fr: "drapeau" } } }), { ok: true, impact: { stale: 0, corrected: 0, documents: 0 } });
     // La note est jointe à la consigne : la changer périme aussi.
-    assert.deepEqual(store.glossary.impact("ordres", { action: "save", entry: { source: "слёт", targets: { fr: "rassemblement" }, note: "grand" } }), { ok: true, impact: { stale: 1, corrected: 0, documents: 1 } });
+    assert.deepEqual(store.glossary.impact("ordres", { action: "save", entry: { source: "слёт", targets: { fr: "rassemblement" }, note: "grand" }, replaces: "слёт" }), { ok: true, impact: { stale: 1, corrected: 0, documents: 1 } });
     // Une variante absente des textes ne change aucune consigne.
-    assert.deepEqual(store.glossary.impact("ordres", { action: "save", entry: { ...BASE[1]!, variants: ["шалаш"] } }), { ok: true, impact: { stale: 0, corrected: 0, documents: 0 } });
+    assert.deepEqual(store.glossary.impact("ordres", { action: "save", entry: { ...BASE[1]!, variants: ["шалаш"] }, replaces: "палатка" }), { ok: true, impact: { stale: 0, corrected: 0, documents: 0 } });
     assert.deepEqual(store.glossary.impact("ordres", { action: "save", entry: { source: "x{", targets: {} } }).ok, false);
     assert.deepEqual(store.glossary.impact("ordres", { action: "remove", source: "палатка" }), { ok: false, reason: "missing" });
 
@@ -378,7 +514,7 @@ describe("migration vers la version 13", () => {
     assert.deepEqual(store.glossary.apply("ordres", { action: "save", entry: { source: "поход", targets: { fr: "sortie" } } }), { ok: true });
     store.close();
     db = new DatabaseSync(join(dir, "vision.sqlite"));
-    assert.equal(version(db), 13);
+    assert.equal(version(db), 14);
     db.close();
 
     // Idempotente : rouvrir garde les entrées ; une base à jour dont la version a été perdue se rouvre sans erreur.
@@ -392,7 +528,7 @@ describe("migration vers la version 13", () => {
     assert.equal(store.glossary.effective("ordres").at(-1)!.source, "поход");
     store.close();
     db = new DatabaseSync(join(dir, "vision.sqlite"));
-    assert.equal(version(db), 13);
+    assert.equal(version(db), 14);
     db.close();
   });
 });

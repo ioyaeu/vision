@@ -812,15 +812,20 @@ const requestTransform: Handler = async (context) => {
 /**
  * Met en file les traductions (transformations qui déclarent une langue) qui manquent, sont périmées ou en
  * erreur, pour les blocs désignés ou pour tous. Sans `blockIds`, les blocs incertains ou incomplets sont
- * laissés de côté et nommés, sauf demande explicite (`includeUncertain`).
+ * laissés de côté et nommés, sauf demande explicite (`includeUncertain`). `except` : traductions à ne pas
+ * toucher (une saisie y est en cours à l'écran) ; celles qui seraient parties sont nommées (`held`).
  */
 const requestTranslations: Handler = async (context) => {
   const view = findBlocks(context);
   const body = await readOptionalJson(context.req, MAX_SETTINGS_BYTES);
   if (!isObject(body)) throw invalid("Un objet JSON est attendu.");
-  const unknown = Object.keys(body).find((key) => !["blockIds", "includeUncertain"].includes(key));
+  const unknown = Object.keys(body).find((key) => !["blockIds", "includeUncertain", "except"].includes(key));
   if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
-  const { blockIds, includeUncertain = false } = body;
+  const { blockIds, includeUncertain = false, except = [] } = body;
+  // Traductions à laisser telles quelles : une saisie y est en cours à l'écran, le lot ne passe pas dessous.
+  const isRef = (item: unknown): item is { blockId: string; transformId: string } =>
+    isObject(item) && Object.keys(item).length === 2 && typeof item.blockId === "string" && BLOCK_ID.test(item.blockId) && typeof item.transformId === "string" && item.transformId.length <= 100;
+  if (!Array.isArray(except) || except.length > 200 || !except.every(isRef)) throw invalid("« except » est une liste d'au plus 200 traductions à laisser : { blockId, transformId }.");
   if (typeof includeUncertain !== "boolean") throw invalid("« includeUncertain » est un booléen.");
   if (blockIds !== undefined && (!Array.isArray(blockIds) || blockIds.length === 0 || blockIds.length > 5000 || blockIds.some((id) => typeof id !== "string" || !BLOCK_ID.test(id)))) {
     throw invalid("« blockIds » est une liste non vide d'identifiants de blocs.");
@@ -835,11 +840,12 @@ const requestTranslations: Handler = async (context) => {
   const chosen = view.blocks.filter((block) => (wanted ? wanted.includes(block.id) : includeUncertain || !doubtful(block)));
   const skipped = wanted || includeUncertain ? [] : view.blocks.filter(doubtful).map((block) => block.id);
   const requested = chosen.length === 0 ? null : blocksOf(context.deps).requestMany(view.documentId, {
-    blockIds: chosen.map((block) => block.id), transformIds: translations,
+    blockIds: chosen.map((block) => block.id), transformIds: translations, except: except.map(({ blockId, transformId }) => ({ blockId, transformId })),
     target: (id) => transformTarget(context.deps, view, view.transforms.find((transform) => transform.id === id)!, {}),
   });
   // `manual` : traductions corrigées à la main, périmées ou en erreur, qu'un lot ne relance jamais.
-  return [202, { queued: requested?.queued ?? [], skipped, manual: requested?.manual ?? [] }];
+  // `held` : traductions qui seraient parties, laissées parce que la demande les excepte (saisie en cours).
+  return [202, { queued: requested?.queued ?? [], skipped, manual: requested?.manual ?? [], held: requested?.held ?? [] }];
 };
 
 /**
@@ -925,16 +931,17 @@ function glossaryOf({ deps, params }: Context): { glossary: GlossaryStore; profi
 // Forme de la demande seulement : le contenu d'une entrée est vérifié par le glossaire lui-même, champ par champ.
 function readGlossaryChange(body: unknown, allowed: readonly GlossaryChange["action"][]): GlossaryChange {
   if (!isObject(body)) throw invalid("Un objet est attendu.");
-  const { action, entry, source, replaces, ...rest } = body;
+  const { action, entry, source, replaces, disabled, ...rest } = body;
   const term = (value: unknown): value is string => typeof value === "string" && value.trim() !== "" && value.length <= MAX_TEXT;
   if (typeof action !== "string" || !(allowed as readonly string[]).includes(action)) throw invalid(`« action » doit valoir ${allowed.map((name) => `« ${name} »`).join(" ou ")}.`);
   if (Object.keys(rest).length > 0) throw invalid(`Champ inconnu : « ${Object.keys(rest)[0]!.slice(0, 40)} ».`);
   if (action === "save") {
     if (!isObject(entry) || source !== undefined) throw invalid("« entry » doit porter l'entrée à enregistrer.");
     if (replaces !== undefined && !term(replaces)) throw invalid(`« replaces » doit être un terme de ${MAX_TEXT} caractères au plus.`);
-    return { action, entry: entry as unknown as GlossaryEntry, ...(replaces !== undefined && { replaces }) };
+    if (disabled !== undefined && typeof disabled !== "boolean") throw invalid("« disabled » est un booléen.");
+    return { action, entry: entry as unknown as GlossaryEntry, ...(replaces !== undefined && { replaces }), ...(disabled !== undefined && { disabled }) };
   }
-  if (!term(source) || entry !== undefined || replaces !== undefined) throw invalid(`« source » doit être un terme de ${MAX_TEXT} caractères au plus.`);
+  if (!term(source) || entry !== undefined || replaces !== undefined || disabled !== undefined) throw invalid(`« source » doit être un terme de ${MAX_TEXT} caractères au plus.`);
   return { action: action as "disable" | "enable" | "remove", source };
 }
 

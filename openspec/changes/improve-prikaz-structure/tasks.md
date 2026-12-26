@@ -51,3 +51,11 @@
 - [x] 5.0 Corrections après relecture du lot, tests en échec d'abord : intertitre replié omis quand aucun modèle ne s'applique ; champ de fin sans effet sur un segment qui annonce une suite
 - [x] 5.1 `npm test`, `npm run typecheck`
 - [x] 5.2 `openspec validate improve-prikaz-structure`
+
+## 8. Corrections après revue
+
+- [x] 8.1 Tests en échec puis code : mot coupé recollé dans une citation poursuivie et sous une emphase fermée (`joinTexts`, textes supplémentaires, identité du bloc)
+- [x] 8.2 Tests en échec puis code : appel de note « *) » et astérisques dans un mot ou un nombre laissés en texte (jeu de cas partagé)
+- [x] 8.3 Tests en échec puis code : motif `attached_without_continuation` (rattachement sans annonce de suite, ordre jamais clos en fin de document), libellés et export ; « ni date, ni lieu, ni signature »
+- [x] 8.4 Tests en échec puis code : saisie en cours protégée des relances (`except` / `held`), « Revenir au modèle » désactivé pendant la saisie, saisie abandonnée dite
+- [ ] 8.5 Vérifier dans un navigateur les points 8.2 à 8.4 (non fait : fonctions pures et faux document seulement)

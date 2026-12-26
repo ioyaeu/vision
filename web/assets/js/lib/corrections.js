@@ -60,10 +60,21 @@ export function createDrafts() {
     },
     dirty,
     anyDirty: () => [...drafts.keys()].some(dirty),
+    /** Cartes qui portent une saisie non enregistrée. */
+    dirtyKeys: () => [...drafts.keys()].filter(dirty),
     discard: (key) => void drafts.delete(key),
-    /** Oublie les brouillons des cartes qui n'existent plus (bloc disparu, résultat effacé) : ils ne retiendraient l'écran pour rien. */
+    /**
+     * Oublie les brouillons des cartes qui n'existent plus (bloc disparu, résultat effacé) : ils ne retiendraient
+     * l'écran pour rien. Rend les cartes dont une saisie non enregistrée est ainsi abandonnée, pour le dire.
+     */
     prune(isLive) {
-      for (const key of [...drafts.keys()]) if (!isLive(key)) drafts.delete(key);
+      const lost = [];
+      for (const key of [...drafts.keys()]) {
+        if (isLive(key)) continue;
+        if (dirty(key)) lost.push(key);
+        drafts.delete(key);
+      }
+      return lost;
     },
   };
 }

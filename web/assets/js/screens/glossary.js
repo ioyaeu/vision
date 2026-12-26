@@ -3,7 +3,7 @@
 // les remplace, les désactive ou s'y ajoute. Avant toute écriture, le service dit combien de traductions
 // à jour deviendront périmées ; rien n'est relancé d'ici.
 import { append, badge, clear, h } from "../dom.js";
-import { entryFromForm, filterEntries, formFromEntry, issuesByField, rowActions } from "../lib/glossary.js";
+import { duplicateOf, entryFromForm, filterEntries, formFromEntry, issuesByField, rowActions } from "../lib/glossary.js";
 import { errorMessage } from "../lib/messages.js";
 
 const ORIGIN_BADGE = { profile: "neutral", modified: "accent", local: "success", disabled: "warning" };
@@ -16,7 +16,7 @@ export function mount(root, ctx, target) {
   let destroyed = false;
   let view = null;
   let busy = false;
-  let editing = null; // null : formulaire fermé ; { row } : entrée modifiée (row null : entrée nouvelle)
+  let editing = null; // null : formulaire fermé ; { row, initial } : entrée modifiée (row null : entrée nouvelle) et saisie d'ouverture
   let pending = null; // modification en attente de confirmation
   const uid = (name) => `glossary-${name}`;
 
@@ -46,7 +46,12 @@ export function mount(root, ctx, target) {
     input.id = uid(key);
     input.dataset.key = `field-${key}`;
     input.setAttribute("aria-describedby", [helpId, error.id].filter(Boolean).join(" "));
-    input.addEventListener("input", () => setError(name, null));
+    input.addEventListener("input", () => {
+      setError(name, null);
+      hideDuplicate();
+      // La saisie change : ce qui attendait une confirmation n'est plus ce qui est affiché.
+      if (pending?.options.fromForm) closeConfirm();
+    });
     fields.set(name, { input, error });
     return h("div", { class: "field" },
       h("div", { class: "field__head" }, h("label", { class: "field__label", for: input.id, text: label })),
@@ -63,16 +68,28 @@ export function mount(root, ctx, target) {
   const text = (extra = {}) => h("input", { class: "input", type: "text", autocomplete: "off", spellcheck: "false", dir: "auto", maxlength: String(TERM_MAX), ...extra });
   const formTitle = h("h2", { class: "prefs__heading", id: uid("form-title") });
   const formError = h("p", { class: "notice notice--error", role: "alert", hidden: true, dataset: { key: "error-form" } });
+  // Terme ou variante déjà portés par une autre entrée : dit avant tout envoi, avec de quoi ouvrir cette entrée.
+  let duplicate = null;
+  const duplicateText = h("p", {});
+  const duplicateBox = h("div", { class: "notice notice--warning", role: "alert", hidden: true, dataset: { key: "duplicate" } }, duplicateText,
+    h("div", { class: "notice__actions" }, h("button", { type: "button", class: "btn btn--small", text: t("glossary.duplicate.open"), dataset: { key: "duplicate-open" }, onclick: () => duplicate && openForm(duplicate.row) })));
+  function hideDuplicate() {
+    if (!duplicate) return;
+    setError(duplicate.field, null);
+    duplicate = null;
+    duplicateBox.hidden = true;
+  }
   const formFields = h("div", { class: "glossary__fields" });
   const saveButton = h("button", { type: "submit", class: "btn btn--primary", text: t("glossary.form.save") });
   const form = h("form", { class: "card glossary__form", novalidate: true, autocomplete: "off", hidden: true, "aria-labelledby": uid("form-title"), dataset: { key: "form" } },
-    formTitle, formError, formFields,
+    formTitle, formError, duplicateBox, formFields,
     h("div", { class: "prefs__actions" }, saveButton, h("button", { type: "button", class: "btn", text: t("glossary.form.cancel"), onclick: () => closeForm() })));
 
   function openForm(row) {
     if (busy || !view) return;
     closeConfirm();
-    editing = { row };
+    duplicate = null;
+    duplicateBox.hidden = true;
     fields.clear();
     const values = formFromEntry(row, view.languages);
     // Le terme d'une entrée du profil l'identifie : il ne se renomme pas, ses autres graphies sont des variantes.
@@ -86,13 +103,33 @@ export function mount(root, ctx, target) {
       field("note", "note", t("glossary.column.note"), text({ value: values.note }), t("glossary.form.note.help"))]);
     formError.hidden = true;
     form.hidden = false;
+    editing = { row, initial: JSON.stringify(formValues()) };
     (fixed ? fields.get("variants") : fields.get("source")).input.focus();
   }
   function closeForm() {
     editing = null;
     form.hidden = true;
+    duplicate = null;
+    duplicateBox.hidden = true;
     closeConfirm();
   }
+  /** Ce que les champs portent à l'instant. */
+  const formValues = () => ({
+    source: fields.get("source").input.value, variants: fields.get("variants").input.value, note: fields.get("note").input.value,
+    targets: Object.fromEntries(view.languages.map((language) => [language, fields.get(`targets/${language}`).input.value])),
+  });
+  /**
+   * Modification que le formulaire demande à l'instant. L'entrée modifiée est toujours désignée (`replaces`) :
+   * sans elle, le service prend la demande pour un ajout et refuse un terme qui existe déjà. Une entrée
+   * désactivée le reste.
+   */
+  function formChange() {
+    const entry = entryFromForm(formValues());
+    const row = editing.row;
+    return { action: "save", entry, ...(row && { replaces: row.source }), ...(row?.origin === "disabled" && { disabled: true }) };
+  }
+  /** Une saisie du formulaire n'est ni enregistrée ni abandonnée. */
+  const isDirty = () => editing !== null && JSON.stringify(formValues()) !== editing.initial;
   function showIssues(error, variants) {
     const byField = issuesByField(error?.details, variants);
     for (const name of fields.keys()) setError(name, byField[name] ?? null);
@@ -101,16 +138,20 @@ export function mount(root, ctx, target) {
   }
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!editing) return;
-    const entry = entryFromForm({
-      source: fields.get("source").input.value, variants: fields.get("variants").input.value, note: fields.get("note").input.value,
-      targets: Object.fromEntries(view.languages.map((language) => [language, fields.get(`targets/${language}`).input.value])),
-    });
-    const previous = editing.row?.source;
-    const renamed = previous !== undefined && !editing.row.profile && previous !== entry.source;
-    propose({ action: "save", entry, ...(renamed && { replaces: previous }) }, {
-      title: t("glossary.confirm.save", { source: entry.source }), fromForm: true, variants: entry.variants ?? [],
-    });
+    if (!editing || busy) return;
+    const change = formChange();
+    const { entry } = change;
+    hideDuplicate();
+    const taken = duplicateOf(view.entries, entry, editing.row?.source ?? null);
+    if (taken) {
+      closeConfirm();
+      duplicate = taken;
+      duplicateText.textContent = t("glossary.duplicate", { term: taken.term, source: taken.row.source });
+      setError(taken.field, duplicateText.textContent);
+      duplicateBox.hidden = false;
+      return;
+    }
+    propose(change, { title: t("glossary.confirm.save", { source: entry.source }), fromForm: true, variants: entry.variants ?? [] });
   });
 
   // --- Conséquence et confirmation ---
@@ -177,6 +218,8 @@ export function mount(root, ctx, target) {
 
   async function commit({ change, options, impact }) {
     if (busy) return;
+    // Ce qui est enregistré est ce qui est affiché : une saisie changée depuis la demande l'annule, il faut la refaire.
+    if (options.fromForm && (!editing || JSON.stringify(formChange()) !== JSON.stringify(change))) return closeConfirm();
     setBusy(true);
     try {
       const updated = change.action === "remove" ? await api.removeGlossaryEntry(profileId, change.source) : await api.saveGlossaryEntry(profileId, change);
@@ -300,6 +343,8 @@ export function mount(root, ctx, target) {
   });
 
   return {
+    /** Faux tant qu'une saisie du formulaire n'est ni enregistrée ni abandonnée : l'écran prévient avant de la perdre. */
+    canLeave: () => !isDirty(),
     destroy() {
       destroyed = true;
     },

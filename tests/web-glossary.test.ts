@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
-import { entryFromForm, filterEntries, formFromEntry, glossaryHash, glossaryProfiles, issuesByField, rowActions } from "../web/assets/js/lib/glossary.js";
+import { duplicateOf, entryFromForm, filterEntries, formFromEntry, glossaryHash, glossaryProfiles, issuesByField, rowActions } from "../web/assets/js/lib/glossary.js";
 // @ts-expect-error doublures sans types
 import { El, install, stub, t } from "./web-dom/fake-dom.mjs";
 
@@ -59,6 +59,22 @@ describe("logique de l'écran du glossaire", () => {
   });
 });
 
+describe("doublon signalé avant l'envoi", () => {
+  test("terme ou variante déjà portés par une autre entrée, casse ignorée ; l'entrée modifiée ne se heurte pas à elle-même", () => {
+    const entry = (source: string, variants: string[] = []) => ({ source, variants, targets: {} });
+    assert.deepEqual(duplicateOf(ENTRIES, entry("Палатка"), null), { field: "source", term: "Палатка", row: ENTRIES[1] });
+    assert.deepEqual(duplicateOf(ENTRIES, entry("ИНСТРУКТАР"), null), { field: "source", term: "ИНСТРУКТАР", row: ENTRIES[0] });
+    assert.deepEqual(duplicateOf(ENTRIES, entry("шатёр", ["навес", "поход"]), null), { field: "variants", term: "поход", row: ENTRIES[3] });
+    assert.equal(duplicateOf(ENTRIES, entry("шатёр", ["навес"]), null), null);
+    assert.equal(duplicateOf(ENTRIES, entry("палатка", ["шатёр"]), "Палатка"), null);
+    assert.deepEqual(duplicateOf(ENTRIES, entry("слёт"), "поход"), { field: "source", term: "слёт", row: ENTRIES[2] });
+    // Une entrée désactivée garde son terme, pas ses variantes (elles sont libres tant qu'elle l'est).
+    const disabled = [row("сбор", { variants: ["сборъ"], origin: "disabled" })];
+    assert.deepEqual([duplicateOf(disabled, entry("сбор"), null)?.field, duplicateOf(disabled, entry("сборъ"), null)], ["source", null]);
+    assert.equal(duplicateOf(undefined, entry("а"), null), null);
+  });
+});
+
 describe("catalogues", () => {
   test("les textes de l'écran existent en français et en anglais", () => {
     const catalog = (locale: string) => JSON.parse(readFileSync(new URL(`../web/assets/locales/${locale}.json`, import.meta.url), "utf8"));
@@ -66,7 +82,7 @@ describe("catalogues", () => {
     const keys = Object.keys(fr).filter((key) => key.startsWith("glossary.") || key.startsWith("settings.glossaries"));
     assert.ok(keys.length > 30, String(keys.length));
     for (const key of keys) assert.equal(typeof en[key], "string", key);
-    for (const key of ["blocks.glossary.edit", "glossary.origin.profile", "glossary.origin.modified", "glossary.origin.local", "glossary.origin.disabled", "glossary.impact.one", "glossary.impact.other"]) {
+    for (const key of ["blocks.glossary.edit", "glossary.duplicate", "glossary.duplicate.open", "glossary.origin.profile", "glossary.origin.modified", "glossary.origin.local", "glossary.origin.disabled", "glossary.impact.one", "glossary.impact.other"]) {
       assert.equal(typeof fr[key], "string", key);
     }
   });
@@ -188,7 +204,7 @@ describe("écran du glossaire", async () => {
     await dom.tick();
     s.key("confirm-ok").fire("click");
     await dom.tick();
-    assert.deepEqual(s.state.saved, [{ action: "save", entry: { source: "палатка", targets: { fr: "tente" } } }]);
+    assert.deepEqual(s.state.saved, [{ action: "save", entry: { source: "палатка", targets: { fr: "tente" } }, replaces: "палатка" }]);
     assert.deepEqual(s.state.toasts, ['glossary.saved {"count":3}']);
     s.screen.destroy();
   });
@@ -205,22 +221,151 @@ describe("écran du glossaire", async () => {
     s.screen.destroy();
   });
 
+  test("ajouter un terme qui existe déjà : signalé avant tout envoi, avec de quoi ouvrir l'entrée existante", async () => {
+    const s = setup();
+    await dom.tick();
+    s.key("add").fire("click");
+    s.key("field-source").value = " ПАЛАТКА ";
+    s.key("field-target-fr").value = "abri";
+    s.key("form").fire("submit");
+    await dom.tick();
+    assert.deepEqual([s.state.impacts, s.state.saved], [[], []], "rien n'est demandé au service");
+    assert.equal(s.key("duplicate").shown, true);
+    assert.match(s.key("duplicate").text, /glossary\.duplicate \{"term":"ПАЛАТКА","source":"палатка"\}/);
+    assert.equal(s.key("field-source").attrs["aria-invalid"], "true");
+    // Corriger le terme retire le signalement.
+    s.key("field-source").value = "шатёр";
+    s.key("field-source").fire("input");
+    assert.equal(s.key("duplicate").shown, false);
+    assert.equal(s.key("field-source").attrs["aria-invalid"], undefined);
+    // Une variante déjà prise par une autre entrée : signalée de même, sous les variantes.
+    s.key("field-variants").value = "навес\nинструктар";
+    s.key("form").fire("submit");
+    await dom.tick();
+    assert.deepEqual(s.state.impacts, []);
+    assert.match(s.key("duplicate").text, /glossary\.duplicate \{"term":"инструктар","source":"инструктор"\}/);
+    assert.equal(s.key("field-variants").attrs["aria-invalid"], "true");
+    // Ouvrir l'entrée existante : le formulaire passe à sa modification.
+    s.key("duplicate-open").fire("click");
+    assert.equal(s.key("duplicate").shown, false);
+    assert.equal(s.key("field-source").value, "инструктор");
+    assert.equal(s.key("field-source").readOnly, true);
+    s.key("field-target-fr").value = "chef";
+    s.key("form").fire("submit");
+    await dom.tick();
+    assert.deepEqual(s.state.saved, [{ action: "save", entry: { source: "инструктор", variants: ["инструктар"], targets: { fr: "chef", en: "instructor" } }, replaces: "инструктор" }]);
+    s.screen.destroy();
+  });
+
+  test("renommer une entrée locale vers le terme d'une autre : signalé avant l'envoi ; modifier une entrée désactivée la garde désactivée", async () => {
+    const s = setup();
+    await dom.tick();
+    s.key("edit-поход").fire("click");
+    s.key("field-source").value = "Слёт";
+    s.key("form").fire("submit");
+    await dom.tick();
+    assert.deepEqual(s.state.impacts, []);
+    assert.match(s.key("duplicate").text, /glossary\.duplicate \{"term":"Слёт","source":"слёт"\}/);
+    s.key("duplicate-open").fire("click");
+    s.key("field-note").value = "grand";
+    s.key("form").fire("submit");
+    await dom.tick();
+    assert.deepEqual(s.state.saved, [{ action: "save", entry: { source: "слёт", targets: { fr: "rassemblement" }, note: "grand" }, replaces: "слёт", disabled: true }]);
+    s.screen.destroy();
+  });
+
+  test("confirmation ouverte : corriger un champ la referme, ce qui est enregistré est ce qui est affiché", async () => {
+    const s = setup({ impact: { stale: 3, corrected: 0, documents: 1 } });
+    await dom.tick();
+    s.key("edit-палатка").fire("click");
+    s.key("field-target-fr").value = "tante";
+    s.key("form").fire("submit");
+    await dom.tick();
+    assert.equal(s.key("confirm").shown, true);
+    // L'utilisateur voit sa faute et la corrige sans annuler.
+    s.key("field-target-fr").value = "tente";
+    s.key("field-target-fr").fire("input");
+    assert.equal(s.key("confirm").shown, false, "la demande de confirmation est refermée");
+    s.key("confirm-ok").fire("click");
+    await dom.tick();
+    assert.deepEqual(s.state.saved, [], "l'ancienne valeur n'est jamais enregistrée");
+    s.key("form").fire("submit");
+    await dom.tick();
+    assert.equal(s.key("confirm").shown, true);
+    s.key("confirm-ok").fire("click");
+    await dom.tick();
+    assert.deepEqual(s.state.saved.map((change: any) => change.entry.targets.fr), ["tente"]);
+    s.screen.destroy();
+  });
+
+  test("champ changé sans événement de saisie, ou pendant la demande au service : rien de périmé n'est enregistré", async () => {
+    const s = setup({ impact: { stale: 3, corrected: 0, documents: 1 } });
+    await dom.tick();
+    s.key("edit-палатка").fire("click");
+    s.key("field-target-fr").value = "tante";
+    s.key("form").fire("submit");
+    await dom.tick();
+    s.key("field-target-fr").value = "tente";
+    s.key("confirm-ok").fire("click");
+    await dom.tick();
+    assert.deepEqual(s.state.saved, []);
+    assert.equal(s.key("confirm").shown, false);
+    assert.equal(s.key("form").shown, true, "la saisie reste ouverte");
+    // Sans traduction touchée, l'enregistrement suit la réponse du service : une saisie faite entre-temps l'arrête.
+    s.state.impact = { stale: 0, corrected: 0, documents: 0 };
+    s.key("form").fire("submit");
+    s.key("field-target-fr").value = "toile";
+    await dom.tick();
+    assert.deepEqual(s.state.saved, []);
+    s.key("form").fire("submit");
+    await dom.tick();
+    assert.deepEqual(s.state.saved.map((change: any) => change.entry.targets.fr), ["toile"]);
+    s.screen.destroy();
+  });
+
+  test("quitter l'écran : une saisie non enregistrée retient, pas un formulaire intact ni fermé", async () => {
+    const s = setup();
+    assert.equal(s.screen.canLeave(), true, "rien de chargé, rien à perdre");
+    await dom.tick();
+    assert.equal(s.screen.canLeave(), true);
+    s.key("add").fire("click");
+    assert.equal(s.screen.canLeave(), true, "formulaire ouvert, rien de saisi");
+    s.key("field-source").value = "знамя";
+    assert.equal(s.screen.canLeave(), false);
+    s.key("field-source").value = "";
+    assert.equal(s.screen.canLeave(), true);
+    s.key("edit-палатка").fire("click");
+    assert.equal(s.screen.canLeave(), true);
+    s.key("field-note").value = "veillée";
+    assert.equal(s.screen.canLeave(), false);
+    s.key("form").fire("submit");
+    await dom.tick();
+    assert.equal(s.state.saved.length, 1);
+    assert.equal(s.screen.canLeave(), true, "enregistrée : plus rien à perdre");
+    s.key("edit-поход").fire("click");
+    s.key("field-note").value = "marche";
+    s.all().find((element) => element.tagName === "BUTTON" && element.text === "glossary.form.cancel").fire("click");
+    assert.equal(s.screen.canLeave(), true, "abandonnée par « Annuler »");
+    s.screen.destroy();
+  });
+
   test("refus du service : le message est posé sous le champ désigné, la saisie reste, rien n'est écrit", async () => {
     const s = setup();
     await dom.tick();
     s.key("add").fire("click");
-    s.key("field-source").value = "инструктар";
+    // Le service reste le garde-fou : ici il connaît une entrée que l'écran n'a pas encore.
+    s.key("field-source").value = "вожатый";
     s.key("field-target-fr").value = "a{b";
-    s.state.failure = { status: 422, code: "invalid_glossary_entry", details: [{ field: "source", message: "« инструктар » est déjà une graphie de l'entrée « инструктор »" }, { field: "targets/fr", message: "sans accolade" }] };
+    s.state.failure = { status: 422, code: "invalid_glossary_entry", details: [{ field: "source", message: "« вожатый » est déjà une graphie de l'entrée « вожак »" }, { field: "targets/fr", message: "sans accolade" }] };
     s.key("form").fire("submit");
     await dom.tick();
     assert.deepEqual(s.state.saved, []);
-    assert.equal(s.key("error-source").text, "« инструктар » est déjà une graphie de l'entrée « инструктор »");
+    assert.equal(s.key("error-source").text, "« вожатый » est déjà une graphie de l'entrée « вожак »");
     assert.equal(s.key("error-source").shown, true);
     assert.equal(s.key("field-source").attrs["aria-invalid"], "true");
     assert.equal(s.key("error-target-fr").text, "sans accolade");
     assert.equal(s.key("error-note").shown, false);
-    assert.equal(s.key("field-source").value, "инструктар");
+    assert.equal(s.key("field-source").value, "вожатый");
     // Corriger le champ retire son message.
     s.key("field-source").value = "вожак";
     s.key("field-source").fire("input");

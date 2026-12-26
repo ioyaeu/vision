@@ -20,10 +20,18 @@
     { "name": "balise de script", "text": "<script>alert(\"x\")</script>", "html": "<p>&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;</p>", "view": "<p><script>alert(\"x\")</script></p>" },
     { "name": "balise dans une marque", "text": "*<b>* et **<img src=x onerror=y>**", "html": "<p><em>&lt;b&gt;</em> et <strong>&lt;img src=x onerror=y&gt;</strong></p>", "view": "<p><em><b></em> et <strong><img src=x onerror=y></strong></p>" },
     { "name": "code entre crochets", "text": "# [fusion_code]x[/fusion_code]\n> *[code]*", "html": "<h3>&#91;fusion_code&#93;x&#91;/fusion_code&#93;</h3>\n<blockquote><p><em>&#91;code&#93;</em></p></blockquote>", "view": "<h4>[fusion_code]x[/fusion_code]</h4><blockquote><p><em>[code]</em></p></blockquote>" },
-    { "name": "adresse", "text": "**https://exemple.test/a** et :*/*/exemple.test", "html": "<p><strong>https:&#47;&#47;exemple.test/a</strong> et :<em>/</em>/exemple.test</p>", "view": "<p><strong>https://exemple.test/a</strong> et :<em>/</em>/exemple.test</p>" },
+    { "name": "adresse", "text": "**https://exemple.test/a** et :*/*/exemple.test", "html": "<p><strong>https:&#47;&#47;exemple.test/a</strong> et :*/*/exemple.test</p>", "view": "<p><strong>https://exemple.test/a</strong> et :*/*/exemple.test</p>" },
     { "name": "entités déjà écrites", "text": "&lt;b&gt; &#91;x&#93; 'y'", "html": "<p>&amp;lt;b&amp;gt; &amp;#91;x&amp;#93; &#039;y&#039;</p>", "view": "<p>&lt;b&gt; &#91;x&#93; 'y'</p>" },
     { "name": "titre hostile", "text": "### *[y]* <z onclick=\"a\">", "html": "<h5><em>&#91;y&#93;</em> &lt;z onclick=&quot;a&quot;&gt;</h5>", "view": "<h6><em>[y]</em> <z onclick=\"a\"></h6>" },
     { "name": "fermeture de citation forgée", "text": "> </blockquote><script>", "html": "<blockquote><p>&lt;/blockquote&gt;&lt;script&gt;</p></blockquote>", "view": "<blockquote><p></blockquote><script></p></blockquote>" },
+    { "name": "deux appels de note dans un paragraphe", "text": "Начальник отряда*) и его помощник*) назначаются мной.", "html": "<p>Начальник отряда*) и его помощник*) назначаются мной.</p>", "view": "<p>Начальник отряда*) и его помощник*) назначаются мной.</p>" },
+    { "name": "appel de note en début de ligne, un autre en fin", "text": "*) Назначается на один год*)", "html": "<p>*) Назначается на один год*)</p>", "view": "<p>*) Назначается на один год*)</p>" },
+    { "name": "double appel de note", "text": "**) Сроком на два года. Смотри также **) ниже", "html": "<p>**) Сроком на два года. Смотри также **) ниже</p>", "view": "<p>**) Сроком на два года. Смотри также **) ниже</p>" },
+    { "name": "appel de note puis vrai italique", "text": "Отряд*) должен *всегда* помнить.", "html": "<p>Отряд*) должен <em>всегда</em> помнить.</p>", "view": "<p>Отряд*) должен <em>всегда</em> помнить.</p>" },
+    { "name": "astérisques dans un nombre ou un mot", "text": "Формат 2*3*4 см, шифр а**б**в.", "html": "<p>Формат 2*3*4 см, шифр а**б**в.</p>", "view": "<p>Формат 2*3*4 см, шифр а**б**в.</p>" },
+    { "name": "emphase suivie d'une ponctuation", "text": "Слово *курсивом*, затем **жирным**. И *ещё*; (*в скобках*) и **конец**!", "html": "<p>Слово <em>курсивом</em>, затем <strong>жирным</strong>. И <em>ещё</em>; (<em>в скобках</em>) и <strong>конец</strong>!</p>", "view": "<p>Слово <em>курсивом</em>, затем <strong>жирным</strong>. И <em>ещё</em>; (<em>в скобках</em>) и <strong>конец</strong>!</p>" },
+    { "name": "emphase entre guillemets", "text": "«*Вперёд*» и „**Всегда**“ и \"*да*\"", "html": "<p>«<em>Вперёд</em>» и „<strong>Всегда</strong>“ и &quot;<em>да</em>&quot;</p>", "view": "<p>«<em>Вперёд</em>» и „<strong>Всегда</strong>“ и \"<em>да</em>\"</p>" },
+    { "name": "mot recollé sous emphase", "text": "Иметь **снаряжение** при себе.", "html": "<p>Иметь <strong>снаряжение</strong> при себе.</p>", "view": "<p>Иметь <strong>снаряжение</strong> при себе.</p>" },
     { "name": "texte vide", "text": " \n ", "html": "", "view": "" }
   ]
 }

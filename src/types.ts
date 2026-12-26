@@ -47,7 +47,16 @@ export interface GlossaryRow extends GlossaryEntry { origin: GlossaryOrigin; ove
 export interface GlossaryConflict { term: string; kept: string; dropped: string }
 export interface GlossaryView { profileId: string; languages: string[]; entries: GlossaryRow[]; conflicts: GlossaryConflict[] }
 export type GlossaryChange =
-  | { action: "save"; entry: GlossaryEntry; /** Terme de l'entrée locale que celle-ci remplace (renommage). */ replaces?: string }
+  | {
+    action: "save"; entry: GlossaryEntry;
+    /**
+     * Terme de l'entrée que l'on modifie (celui du profil qu'elle remplace, ou celui de l'entrée locale, que
+     * l'on peut renommer). Absent : c'est un ajout, refusé si une entrée porte déjà ce terme.
+     */
+    replaces?: string;
+    /** L'entrée est enregistrée désactivée (modification d'une entrée désactivée) ; active sinon. */
+    disabled?: boolean;
+  }
   | { action: "disable" | "enable" | "remove"; source: string };
 /** Refus d'une entrée : le champ fautif (« source », « variants/1 », « targets/fr », « note » ; vide : l'entrée entière). */
 export interface GlossaryIssue { field: string; message: string }
@@ -508,8 +517,9 @@ export interface BlockStore {
    * Met en file, pour chaque bloc désigné (tous par défaut), les transformations désignées qui manquent,
    * sont périmées ou en erreur. Rend ce qui a été mis en file (`queued`) ; un bloc sans rien à transformer
    * est ignoré. Un résultat corrigé à la main n'est jamais relancé par lot : il est sauté et nommé (`manual`).
+   * `except` : transformations à laisser telles quelles ; celles qui seraient parties sont nommées (`held`).
    */
-  requestMany(documentId: number, options: { blockIds?: string[]; transformIds: string[]; target: (transformId: string) => { provider: string; model?: string } | null }): Record<"queued" | "manual", { blockId: string; transformId: string }[]> | null;
+  requestMany(documentId: number, options: { blockIds?: string[]; transformIds: string[]; target: (transformId: string) => { provider: string; model?: string } | null; except?: { blockId: string; transformId: string }[] }): (Record<"queued" | "manual", { blockId: string; transformId: string }[]> & { held?: { blockId: string; transformId: string }[] }) | null;
   /**
    * Enregistre une correction manuelle des sorties que ce bloc demande aujourd'hui, à côté du résultat du
    * modèle, et la rattache à l'empreinte courante de la source (elle est donc à jour). Rien ne part à un
@@ -682,7 +692,14 @@ export interface PublishOutcome {
  * Liaison demandée au module de langues et pas encore aboutie : écrite avant l'appel, pour qu'une réponse
  * perdue ou un arrêt se reprenne sur le brouillon que le site a peut-être créé, sans en créer un second.
  */
-export interface PublishIntent { documentId: number; blockKey: string; language: string; destinationId: number; sourcePostId: number; startedAt: string }
+/**
+ * Relevé du site visé pris avant de demander une liaison : le plus grand identifiant d'article présent ou,
+ * s'il ne se lit pas, les identifiants des brouillons déjà là. Un brouillon que la reprise adopte est
+ * forcément postérieur à ce relevé.
+ */
+export type IntentBaseline = { maxPostId: number } | { draftIds: number[] };
+/** `baseline` absent : intention écrite avant que le relevé existe (base d'avant la version 14). */
+export interface PublishIntent { documentId: number; blockKey: string; language: string; destinationId: number; sourcePostId: number; startedAt: string; baseline?: IntentBaseline }
 export interface PublishRequest { destinationId: number; languages: string[]; confirm: PublishConfirm }
 /** Dernière demande de publication d'un bloc. */
 export interface PublishJob extends PublishRequest {
@@ -714,7 +731,7 @@ export interface PublicationStore {
   forgetRecord(documentId: number, id: number): boolean;
   /** Liaison en cours pour ce bloc dans cette langue ; null s'il n'y en a pas. */
   intent(documentId: number, blockKey: string, language: string): PublishIntent | null;
-  /** Garde l'intention existante (et sa date) si elle vise la même destination et le même article source ; sinon la remplace. */
+  /** Garde l'intention existante (sa date et son relevé) si elle vise la même destination et le même article source ; sinon la remplace. */
   saveIntent(intent: Omit<PublishIntent, "startedAt">): PublishIntent;
   clearIntent(documentId: number, blockKey: string, language: string): void;
   /** Bloc et langue auxquels cet article du site est déjà lié, dans n'importe quel document ; null s'il ne l'est pas. */

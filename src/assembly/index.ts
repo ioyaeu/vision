@@ -38,6 +38,11 @@ export type UncertaintyReason =
   | "unfinished"
   /** Règle `openUntilClosed` : un en-tête ouvre le bloc suivant alors que celui-ci n'a reçu aucun champ de fin. */
   | "heading_before_end"
+  /**
+   * Règle `openUntilClosed` : un segment sans en-tête a été rattaché au bloc resté ouvert alors que rien
+   * n'annonçait de suite (ni le segment précédent, ni lui-même) : il ne lui appartient peut-être pas.
+   */
+  | "attached_without_continuation"
   /** Deux parties du bloc donnent des valeurs différentes pour un même champ ; la première est gardée. */
   | "conflicting_key";
 
@@ -94,18 +99,46 @@ const BROKEN_END = /[\p{L}\p{N},;\-\u2010\u00AD]$/u;
 const MARKDOWN_BLOCK_START = /^(?:#{1,3}[ \t]|>)/;
 const MARKDOWN_HEADING_START = /^#{1,3}[ \t]/;
 const lastLineOf = (text: string): string => text.slice(Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1);
+// Mot coupé sous une emphase que la consigne fait fermer en fin de page : « **снаря-** ». L'astérisque
+// échappé (« \* ») n'est pas une marque : il suit une barre oblique, pas le trait d'union.
+const EMPHASIS_HYPHEN_END = /\p{L}[-\u2010\u00AD](\*{1,3})$/u;
+const TRAILING_EMPHASIS = /\*{1,3}$/;
+
+/** Ce que `joinTexts` rend ; `next` : le début de la page suivante quand il change (marque de reprise retirée). */
+export interface Joined { previous: string; separator: string; next?: string }
+
+/**
+ * Mot coupé en fin de page et repris par une minuscule : le trait d'union est retiré, sans séparateur.
+ * Avec le balisage, le mot coupé peut être sous une emphase fermée (« **снаря-** ») que la page suivante
+ * rouvre par la même marque (« **жение** ») : les deux marques du milieu sont retirées avec le trait d'union.
+ * null : rien à recoller.
+ */
+function glue(previous: string, next: string, markdown: boolean): Joined | null {
+  if (HYPHEN_END.test(previous) && LOWERCASE_START.test(next)) return { previous: previous.slice(0, -1), separator: "" };
+  const marks = markdown ? EMPHASIS_HYPHEN_END.exec(previous)?.[1] : undefined;
+  if (marks === undefined || !next.startsWith(marks) || !LOWERCASE_START.test(next.slice(marks.length))) return null;
+  return { previous: previous.slice(0, -1 - marks.length), separator: "", next: next.slice(marks.length) };
+}
 
 /**
  * Ce qui relie deux textes de pages successives. Un mot coupé par un trait d'union en fin de page et
  * repris par une minuscule est recollé : le trait d'union est retiré, sans séparateur. Avec le balisage
  * « markdown », un titre ou une citation en tête de page commence sur sa propre ligne, et rien ne se
- * colle à un titre qui finit la page : la marque ne vaut qu'en début de ligne.
+ * colle à un titre qui finit la page : la marque ne vaut qu'en début de ligne. Une citation qui reprend
+ * une citation (deux lignes « > » qui se suivent : une seule citation) recolle son mot coupé dans la même
+ * ligne, sa marque de reprise retirée ; un mot coupé sous une emphase fermée est recollé de même.
  */
-export function joinTexts(previous: string, next: string, joiner: string, markup?: AssemblyRules["markup"]): { previous: string; separator: string } {
+export function joinTexts(previous: string, next: string, joiner: string, markup?: AssemblyRules["markup"]): Joined {
   if (previous === "" || next === "") return { previous, separator: "" };
-  if (markup === "markdown" && (MARKDOWN_BLOCK_START.test(next) || MARKDOWN_HEADING_START.test(lastLineOf(previous)))) return { previous, separator: "\n" };
-  if (HYPHEN_END.test(previous) && LOWERCASE_START.test(next)) return { previous: previous.slice(0, -1), separator: "" };
-  return { previous, separator: joiner };
+  if (markup !== "markdown") return glue(previous, next, false) ?? { previous, separator: joiner };
+  const last = lastLineOf(previous);
+  if (MARKDOWN_HEADING_START.test(last)) return { previous, separator: "\n" };
+  if (MARKDOWN_BLOCK_START.test(next)) {
+    const resumed = last.startsWith(">") && next.startsWith(">") ? glue(previous, next.slice(1).replace(/^[ \t]+/, ""), true) : null;
+    // Le texte de reprise sans sa marque « > », même quand le mot lui-même n'a pas d'autre marque à perdre.
+    return resumed ? { ...resumed, next: resumed.next ?? next.slice(1).replace(/^[ \t]+/, "") } : { previous, separator: "\n" };
+  }
+  return glue(previous, next, true) ?? { previous, separator: joiner };
 }
 
 const textOf = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
@@ -134,18 +167,21 @@ function mark(block: Block, uncertainty: Uncertainty): void {
 const PARAGRAPH = "\n";
 /** Jointure d'un segment : `fresh`, il commence un paragraphe (rien n'est recollé) ; sinon celle de deux pages. */
 const joinSegment = (previous: string, next: string, joiner: string, markup: AssemblyRules["markup"], fresh: boolean) =>
-  (fresh ? { previous, separator: previous === "" || next === "" ? "" : PARAGRAPH } : joinTexts(previous, next, joiner, markup));
+  (fresh ? { previous, separator: previous === "" || next === "" ? "" : PARAGRAPH } as Joined : joinTexts(previous, next, joiner, markup));
+/** Le texte s'arrête au milieu d'une phrase ou d'un mot ; avec le balisage, une emphase fermée à la fin ne le cache pas. */
+const isBroken = (text: string, markup: AssemblyRules["markup"]) => BROKEN_END.test(markup === "markdown" ? text.replace(TRAILING_EMPHASIS, "") : text);
 
 /** Ajoute au bloc le texte d'un segment, avec sa page de provenance. */
 function append(block: Block, page: AssemblyPage, text: string, joiner: string, markup?: AssemblyRules["markup"], fresh = false): void {
   const joined = joinSegment(block.text, text, joiner, markup, fresh);
   if (joined.previous !== block.text) {
-    // Mot recollé : le trait d'union quitte la dernière partie qui porte du texte.
+    // Mot recollé : le trait d'union (et la marque d'emphase qui le fermait) quitte la dernière partie qui porte du texte.
     const last = block.parts.findLast((part) => part.text !== "")!;
-    last.text = last.text.slice(0, -1);
+    last.text = last.text.slice(0, last.text.length - (block.text.length - joined.previous.length));
   }
-  block.parts.push({ pageIndex: page.pageIndex, jobId: page.jobId, name: page.name, separator: joined.separator, text });
-  block.text = joined.previous + joined.separator + text;
+  const kept = joined.next ?? text;
+  block.parts.push({ pageIndex: page.pageIndex, jobId: page.jobId, name: page.name, separator: joined.separator, text: kept });
+  block.text = joined.previous + joined.separator + kept;
 }
 
 /** Champs d'en-tête : ceux du profil, sinon le premier champ clé. */
@@ -172,7 +208,8 @@ interface Tail {
  * tant qu'aucun de ses segments ne porte un champ de fin sans annoncer lui-même une suite (une date imprimée
  * sous l'en-tête d'un ordre qui continue ne le clôt pas). Un segment sans en-tête s'y rattache alors, à
  * n'importe quel rang de la page et même s'il ne se dit pas « suite » (une lecture qui découpe un long texte
- * à ses intertitres). Un en-tête qui arrive avant toute fin ouvre quand même son bloc, et le précédent est
+ * à ses intertitres) ; quand rien n'annonçait de suite (ni le segment précédent, ni lui), le rattachement est
+ * signalé sur le bloc avec la page. Un en-tête qui arrive avant toute fin ouvre quand même son bloc, et le précédent est
  * signalé ; une page manquante entre les deux l'est aussi.
  */
 export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
@@ -204,7 +241,7 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
         continue;
       }
       const joined = joinSegment(extra.text.endsWith(HOLE) ? "" : extra.text, value, joiner, markup, fresh);
-      extra.text = extra.text.endsWith(HOLE) ? `${extra.text}${joiner}${value}` : joined.previous + joined.separator + value;
+      extra.text = extra.text.endsWith(HOLE) ? `${extra.text}${joiner}${value}` : joined.previous + joined.separator + (joined.next ?? value);
     }
   };
 
@@ -256,8 +293,11 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
       if (untilClosed && !continues && !headed && current && !closed) {
         // Bloc encore ouvert : le segment en fait partie, quoi qu'il dise. La page manquante reste signalée.
         if (index === 0 && gap) mark(current, flag("missing_page", gap));
+        // Rien n'annonçait de suite : le rattachement est signalé, une fois par page (un texte étranger
+        // n'entre pas dans le bloc sans alerte).
+        if (tail?.next !== true) mark(current, flag("attached_without_continuation", page));
         // Il commence un paragraphe, sauf en tête de page après une phrase ou un mot coupés.
-        const fresh = !(index === 0 && BROKEN_END.test(current.text));
+        const fresh = !(index === 0 && isBroken(current.text, markup));
         append(current, page, text, joiner, markup, fresh);
         appendExtras(current, segment, page, fresh);
         merge(current, values, page);
@@ -284,7 +324,7 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
           // La page précédente annonçait une suite, celle-ci commence autre chose.
           mark(current, flag("continuation_mismatch", page, before.page));
           if (!headed) mark(block, flag("continuation_mismatch", page, before.page));
-        } else if (current && before?.next === undefined && !before?.closed && BROKEN_END.test(current.text)) {
+        } else if (current && before?.next === undefined && !before?.closed && isBroken(current.text, markup)) {
           mark(current, flag("no_continuation_after_break", page));
           if (!headed) mark(block, flag("no_continuation_after_break", page));
         }
@@ -308,6 +348,9 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
 }
 
 const TRAILING_HYPHEN = /[-\u2010\u00AD]$/u;
+// Mot coupé sous une emphase fermée : le texte d'ouverture perd ce trait d'union et cette marque quand la page
+// suivante le recolle. L'identité se calcule sans eux dans les deux cas.
+const TRAILING_EMPHASIS_HYPHEN = /(?<=\p{L})[-\u2010\u00AD]\*{1,3}$/u;
 const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
 
 /**
@@ -325,7 +368,7 @@ export function blockKeys(blocks: Block[]): string[] {
     const headed = Object.values(block.heading).some((value) => value !== null);
     const mark = headed
       ? `k:${digest(JSON.stringify(Object.entries(block.heading).sort(([a], [b]) => (a < b ? -1 : 1))))}`
-      : `t:${digest((opening?.text ?? "").replace(TRAILING_HYPHEN, ""))}`;
+      : `t:${digest((opening?.text ?? "").replace(TRAILING_EMPHASIS_HYPHEN, "").replace(TRAILING_HYPHEN, ""))}`;
     const base = `j${opening?.jobId ?? 0}:${mark}`;
     const rank = (seen.get(base) ?? 0) + 1;
     seen.set(base, rank);

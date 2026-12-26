@@ -86,8 +86,11 @@ describe("brouillons", () => {
     assert.deepEqual(drafts.open("a", [{ name: "text", value: "Nouveau." }]), { text: "Nouveau." });
     drafts.set("a", "text", "x");
     // Carte disparue : son brouillon ne retient plus l'écran.
-    drafts.prune((key: string) => key !== "a");
-    assert.equal(drafts.anyDirty(), false);
+    assert.deepEqual(drafts.dirtyKeys(), ["a"]);
+    assert.deepEqual(drafts.prune((key: string) => key !== "a"), ["a"], "la saisie abandonnée est nommée");
+    assert.deepEqual([drafts.anyDirty(), drafts.dirtyKeys()], [false, []]);
+    drafts.open("b", fields);
+    assert.deepEqual(drafts.prune(() => false), [], "un brouillon sans saisie disparaît sans rien à dire");
     drafts.open("a", [{ name: "text", value: "Nouveau." }]);
     drafts.set("a", "text", "x");
     drafts.discard("a");
@@ -117,7 +120,7 @@ describe("écran des blocs : mode édition d'une traduction", async () => {
   function setup(first: Record<string, unknown> = {}) {
     const state = {
       blocks: [block("j1-s1", first), block("j1-s2", { title: "N° 8", transforms: [{ id: "fr", state: "done", result: result({ ...MODEL, title: "Autre titre" }) }, { id: "en", state: "absent" }] })],
-      saved: [] as unknown[], removed: [] as unknown[], started: [] as unknown[], toasts: [] as string[], confirms: [] as string[],
+      saved: [] as unknown[], removed: [] as unknown[], started: [] as unknown[], toasts: [] as string[], confirms: [] as string[], batches: [] as unknown[],
       confirm: true, failure: null as null | Record<string, unknown>, batch: { queued: [], skipped: [], manual: [] } as Record<string, unknown[]>, focused: [] as any[],
     };
     const fr = () => (state.blocks[0]!.transforms as any[])[0];
@@ -138,7 +141,7 @@ describe("écran des blocs : mode édition d'une traduction", async () => {
       },
       startTransform: async (_id: number, blockId: string, transformId: string, body?: unknown) => { state.started.push({ blockId, transformId, body }); return {}; },
       cancelTransform: async () => ({}),
-      translateBlocks: async () => state.batch,
+      translateBlocks: async (_id: number, body: unknown) => { state.batches.push(structuredClone(body)); return state.batch; },
     };
     (globalThis as any).window.confirm = (message: string) => { state.confirms.push(message); return state.confirm; };
     const rootElement = new El("main");
@@ -317,6 +320,86 @@ describe("écran des blocs : mode édition d'une traduction", async () => {
     assert.equal(state.toasts.length, 2);
     assert.match(state.toasts[1]!, /blocks\.correction\.skipped \{"count":1\}/);
     assert.match(byKey("correction-skipped").text, /blocks\.correction\.skipped/);
+    screen.destroy();
+  });
+
+  test("saisie en cours sur une traduction : ni la relance de la carte, ni celle du bloc, ni le lot ne la touchent ; le lot le dit", async () => {
+    const stale = { transforms: [{ id: "fr", state: "stale", result: result(MODEL, { stale: true }) }, { id: "en", state: "absent" }] };
+    const { card, screen, state, byKey } = setup(stale);
+    await dom.tick();
+    card().toggle("edit").fire("click");
+    card().field("text").value = "Le camp ouvre mardi.";
+    card().field("text").fire("input");
+    // La carte : son bouton est désactivé, et un clic qui passerait quand même ne relance rien.
+    assert.equal(card().act().disabled, true);
+    card().act().fire("click");
+    await dom.tick();
+    assert.deepEqual(state.started, []);
+    assert.match(state.toasts.at(-1)!, /blocks\.correction\.first/);
+
+    const held = [{ blockId: "j1-s1", transformId: "fr" }];
+    state.batch = { queued: [{ blockId: "j1-s1", transformId: "en" }], skipped: [], manual: [], held };
+    byKey("both-j1-s1").fire("click");
+    await dom.tick();
+    assert.deepEqual(state.batches, [{ blockIds: ["j1-s1"], except: held }]);
+    assert.match(byKey("correction-skipped").text, /blocks\.correction\.held \{"count":1\}/);
+    assert.equal(byKey("correction-skipped").shown, true);
+    byKey("translate-all").fire("click");
+    await dom.tick();
+    assert.deepEqual(state.batches[1], { includeUncertain: false, except: held });
+    assert.equal(card().field("text").value, "Le camp ouvre mardi.", "la saisie est toujours là");
+
+    // Saisie abandonnée : le lot repart sans exception.
+    card().cancel().fire("click");
+    state.batch = { queued: [], skipped: [], manual: [] };
+    byKey("translate-all").fire("click");
+    await dom.tick();
+    assert.deepEqual(state.batches[2], { includeUncertain: false });
+    assert.equal(byKey("correction-skipped").shown, false);
+    screen.destroy();
+  });
+
+  test("« Revenir à la traduction du modèle » attend la fin de la saisie en cours, comme « Refaire »", async () => {
+    const manual = { transforms: [{ id: "fr", state: "done", result: result(MODEL, { manual: { at: "2026-02-03T10:00:00.000Z" } }) }, { id: "en", state: "absent" }] };
+    const { card, screen, state } = setup(manual);
+    await dom.tick();
+    assert.equal(card().revert().disabled, false);
+    card().toggle("edit").fire("click");
+    card().field("text").value = "Autre texte.";
+    card().field("text").fire("input");
+    assert.equal(card().revert().disabled, true);
+    assert.equal(card().revert().attrs.title, "blocks.correction.first");
+    card().revert().fire("click");
+    await dom.tick();
+    assert.deepEqual([state.removed, state.confirms], [[], []], "rien n'est retiré ni demandé pendant la saisie");
+    assert.equal(card().field("text").value, "Autre texte.");
+    card().cancel().fire("click");
+    assert.equal(card().revert().disabled, false);
+    assert.equal(card().revert().attrs.title, undefined);
+    screen.destroy();
+  });
+
+  test("l'ordre change d'identité pendant une saisie : la saisie abandonnée est dite, avec le titre de l'ordre", async () => {
+    const { card, screen, state } = setup();
+    await dom.tick();
+    card().toggle("edit").fire("click");
+    card().field("text").value = "Le camp ouvre mardi.";
+    card().field("text").fire("input");
+    // Une carte ouverte sans saisie, sur l'autre bloc : sa disparition ne dit rien.
+    card("j1-s2").toggle("edit").fire("click");
+    assert.equal(screen.canLeave(), false);
+    (state.blocks[0] as any).id = "j1-s9";
+    (state.blocks[1] as any).id = "j1-s8";
+    await screen.reload();
+    assert.deepEqual(state.toasts, ['blocks.correction.dropped {"block":"N° 7"}']);
+    assert.equal(screen.canLeave(), true);
+    // Enregistrer ou annuler une saisie ne dit rien de tel.
+    card("j1-s9").toggle("edit").fire("click");
+    card("j1-s9").field("text").value = "Autre.";
+    card("j1-s9").field("text").fire("input");
+    card("j1-s9").cancel().fire("click");
+    await screen.reload();
+    assert.equal(state.toasts.length, 1);
     screen.destroy();
   });
 });
