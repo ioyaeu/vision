@@ -154,7 +154,7 @@ describe("règles au chargement du profil", () => {
   });
 });
 
-describe("profil prikaz 1.3.0", () => {
+describe("profil prikaz 1.4.0", () => {
   const prikaz = () => loadProfiles(join(import.meta.dirname, "..", "profiles")).get("prikaz")!;
   const FIELDS = ["number", "title", "title_old", "date", "place", "text", "text_old", "continues_previous", "continues_next", "signature"];
   const old = { number: null, title: null, date: null, place: null, text: "Текст вымышленного приказа.", continues_previous: true, signature: null };
@@ -162,14 +162,15 @@ describe("profil prikaz 1.3.0", () => {
   test("version, schéma à dix champs requis, règles d'assemblage", () => {
     const profile = prikaz();
     const schema = profile.schema as { items: { properties: Record<string, { type: unknown }>; required: string[] } };
-    assert.equal(profile.version, "1.3.0");
+    assert.equal(profile.version, "1.4.0");
     assert.deepEqual(Object.keys(schema.items.properties), FIELDS);
     assert.deepEqual(schema.items.required, FIELDS);
     assert.equal(schema.items.properties.continues_next!.type, "boolean");
     assert.deepEqual(profile.assembly, {
       textField: "text", continuesField: "continues_previous", continuesNextField: "continues_next",
-      keyFields: ["number", "date", "place"], headingFields: ["number"], closingFields: ["date", "place"], extraTextFields: ["text_old"],
+      keyFields: ["number", "date", "place"], headingFields: ["number"], closingFields: ["date", "place", "signature"], extraTextFields: ["text_old"],
       extraKeyFields: ["title", "title_old"], blockLabel: { fr: { one: "ordre", other: "ordres" }, en: { one: "order", other: "orders" } },
+      openUntilClosed: true, markup: "markdown",
     });
   });
 
@@ -267,7 +268,7 @@ describe("texte réécrit à la lecture, assemblé en parallèle", () => {
   });
 });
 
-describe("profil prikaz 1.3.0 : réécriture dans le même appel", () => {
+describe("profil prikaz 1.4.0 : réécriture dans le même appel", () => {
   const prikaz = () => loadProfiles(join(import.meta.dirname, "..", "profiles")).get("prikaz")!;
 
   test("text_old suit text dans le schéma ; la réécriture n'est plus une transformation du profil", () => {

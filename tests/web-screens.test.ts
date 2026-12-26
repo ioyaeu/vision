@@ -242,3 +242,137 @@ describe("préparation d'une page", async () => {
     assert.deepEqual(changes, [{ rotation: 90, crop: null }], "seule la rotation est notifiée : le cadre de l'ancienne orientation n'est pas appliqué");
   });
 });
+
+describe("relecture : champ de texte en Markdown, bascule Aperçu / Modifier", async () => {
+  dom.holdTimers();
+  const { mount } = await import(web("screens/review.js"));
+  const schema = { type: "array", items: { type: "object", properties: { number: { type: ["string", "null"] }, text: { type: "string" }, text_old: { type: ["string", "null"] } } } };
+  const markdown = { id: "p", version: "1", schema, assembly: { textField: "text", continuesField: "suite", keyFields: ["number"], extraTextFields: ["text_old"], markup: "markdown" } };
+  const plain = { ...markdown, assembly: { ...markdown.assembly, markup: undefined } };
+  const DATA = [{ number: "№ 1", text: "# Глава\nТекст с *курсивом*.", text_old: "# Глава\nТекстъ." }];
+
+  function setup(profile: unknown = markdown, failure: null | { code: string; details: unknown } = null) {
+    const job = {
+      id: 1, documentId: 1, pageIndex: 0, pageName: "page.png", documentName: "Recueil", state: "done", profileId: "p", retainedAttemptId: 1, reviews: [],
+      extraction: { data: DATA, raw: "[]", profileVersion: "1", model: "m", durationMs: 1 },
+      attempts: [{ id: 1, state: "done", retained: true, provider: "faux", createdAt: "2026-01-01T00:00:00Z" }],
+    };
+    const state = { sent: null as unknown, focused: [] as any[] };
+    const api = {
+      job: async () => structuredClone(job), jobs: async () => ({ jobs: [] }), imageUrl: () => "x", retain: async () => {}, next: async () => ({ id: null }),
+      review: async (_id: number, data: unknown) => {
+        state.sent = structuredClone(data);
+        if (failure) throw Object.assign(new Error("refus"), failure);
+        return { reviews: [{}] };
+      },
+    };
+    const rootElement = new El("main");
+    const screen = mount(rootElement, { t, api, locale: "fr", profiles: async () => [profile], setTitle() {}, toast() {}, navigate() {} }, { parts: ["travaux", "1"] });
+    const all = () => [...rootElement.walk()] as any[];
+    const field = (name: string) => {
+      const index = Object.keys(schema.items.properties).indexOf(name);
+      const area = all().find((element) => element.tagName === "TEXTAREA" && String(element.attrs.id).endsWith(`-${index}`));
+      const row = area.parent;
+      const within = () => [...row.walk()] as any[];
+      area.focus = () => state.focused.push(area);
+      return {
+        area, row,
+        preview: () => within().find((element) => element.className === "field__preview"),
+        button: (kind: string) => within().find((element) => element.dataset.key === `markdown-${kind}-${area.attrs.id}`),
+        modified: () => within().find((element) => element.className === "field__mark"),
+      };
+    };
+    return { state, root: rootElement, screen, field, all };
+  }
+  const tagsOf = (element: any) => [...element.walk()].map((child: any) => child.tagName).filter((tag: string) => tag !== "#TEXT");
+
+  test("par défaut l'aperçu mis en forme est montré, la zone de saisie cachée ; deux boutons à deux états", async () => {
+    const { field, screen } = setup();
+    await dom.tick();
+    const text = field("text");
+    assert.deepEqual([text.preview().shown, text.area.shown], [true, false]);
+    assert.deepEqual(tagsOf(text.preview()), ["DIV", "DIV", "H4", "P", "EM"]);
+    assert.equal(text.preview().text, "ГлаваТекст с курсивом.");
+    assert.deepEqual([text.button("preview").attrs["aria-pressed"], text.button("edit").attrs["aria-pressed"]], ["true", "false"]);
+    assert.deepEqual([text.button("preview").text, text.button("edit").text], ["review.markdown.preview", "review.markdown.edit"]);
+    assert.equal(field("text_old").preview().shown, true, "l'autre champ déclaré a sa propre bascule");
+    screen.destroy();
+  });
+
+  test("Modifier montre la saisie en Markdown brut et lui donne le focus ; Aperçu rend la valeur courante, non enregistrée", async () => {
+    const { field, state, screen } = setup();
+    await dom.tick();
+    const text = field("text");
+    text.button("edit").fire("click");
+    assert.deepEqual([text.preview().shown, text.area.shown, state.focused.at(-1)], [false, true, text.area]);
+    assert.equal(text.area.value, "# Глава\nТекст с *курсивом*.");
+    assert.deepEqual([text.button("preview").attrs["aria-pressed"], text.button("edit").attrs["aria-pressed"]], ["false", "true"]);
+    assert.deepEqual([field("text_old").preview().shown, field("text_old").area.shown], [true, false], "l'état vaut champ par champ");
+
+    text.area.value = "## Раздел\n> **Замечание.** Новое.";
+    text.area.fire("input");
+    assert.equal(text.modified().hidden, false, "« modifié » visible en saisie");
+    text.button("preview").fire("click");
+    assert.deepEqual([text.preview().shown, text.area.shown], [true, false]);
+    assert.deepEqual(tagsOf(text.preview()), ["DIV", "DIV", "H5", "BLOCKQUOTE", "P", "STRONG"]);
+    assert.equal(text.modified().hidden, false, "« modifié » visible en aperçu");
+    assert.equal(text.area.value, "## Раздел\n> **Замечание.** Новое.", "la saisie n'est pas perdue en basculant");
+    assert.equal(screen.canLeave(), false);
+    screen.destroy();
+  });
+
+  test("enregistrer depuis l'aperçu, au bouton ou au clavier, envoie ce qui a été saisi", async () => {
+    const { field, state, root: rootElement, screen } = setup();
+    await dom.tick();
+    const text = field("text");
+    text.button("edit").fire("click");
+    text.area.value = "Texte *saisi*.";
+    text.area.fire("input");
+    text.button("preview").fire("click");
+    dom.listeners.keydown({ key: "s", ctrlKey: true, preventDefault() {}, target: text.preview() });
+    await dom.tick();
+    assert.deepEqual(state.sent, [{ number: "№ 1", text: "Texte *saisi*.", text_old: "# Глава\nТекстъ." }]);
+    state.sent = null;
+    rootElement.find((element: any) => element.dataset.key === "save").fire("click");
+    await dom.tick();
+    assert.deepEqual(state.sent, [{ number: "№ 1", text: "Texte *saisi*.", text_old: "# Глава\nТекстъ." }]);
+    screen.destroy();
+  });
+
+  test("une erreur de validation sur le champ repasse en Modifier et y place le focus", async () => {
+    const { field, state, root: rootElement, screen } = setup(markdown, { code: "invalid_review", details: ["/0/text : texte requis"] });
+    await dom.tick();
+    const text = field("text");
+    assert.equal(text.area.shown, false);
+    rootElement.find((element: any) => element.dataset.key === "save").fire("click");
+    await dom.tick();
+    assert.deepEqual([text.preview().shown, text.area.shown], [false, true]);
+    assert.equal(state.focused.at(-1), text.area);
+    assert.equal(text.area.attrs["aria-invalid"], "true");
+    assert.equal(field("text_old").area.shown, false, "le champ sans erreur reste en aperçu");
+    screen.destroy();
+  });
+
+  test("champ vide : l'aperçu le dit ; rétablir la proposition rafraîchit l'aperçu", async () => {
+    const { field, screen } = setup();
+    await dom.tick();
+    const old = field("text_old");
+    old.button("edit").fire("click");
+    old.area.value = "";
+    old.area.fire("input");
+    old.button("preview").fire("click");
+    assert.equal(old.preview().text, "review.field.empty");
+    [...old.row.walk()].find((element: any) => element.text === "review.field.restore").fire("click");
+    assert.equal(old.preview().text, "ГлаваТекстъ.");
+    assert.equal(old.area.value, "# Глава\nТекстъ.");
+    screen.destroy();
+  });
+
+  test("profil sans balisage déclaré : aucune bascule, la zone de saisie comme avant", async () => {
+    const { all, screen } = setup(plain);
+    await dom.tick();
+    assert.equal(all().filter((element) => element.className === "field__preview" || String(element.dataset.key ?? "").startsWith("markdown-")).length, 0);
+    assert.deepEqual(all().filter((element) => element.tagName === "TEXTAREA").map((element) => element.shown), [true, true]);
+    screen.destroy();
+  });
+});

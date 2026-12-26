@@ -36,6 +36,8 @@ export type UncertaintyReason =
   | "continuation_mismatch"
   /** Le dernier segment dit que le texte continue, et aucune page ne le suit. */
   | "unfinished"
+  /** Règle `openUntilClosed` : un en-tête ouvre le bloc suivant alors que celui-ci n'a reçu aucun champ de fin. */
+  | "heading_before_end"
   /** Deux parties du bloc donnent des valeurs différentes pour un même champ ; la première est gardée. */
   | "conflicting_key";
 
@@ -88,12 +90,20 @@ const CLEAN_END = /[.!?…]\s*[»"”’')\]]*$/u;
 // Phrase inachevée : le texte s'arrête sur une lettre, un chiffre, une virgule ou un trait d'union.
 const BROKEN_END = /[\p{L}\p{N},;\-\u2010\u00AD]$/u;
 
+// Balisage « markdown » : ligne de titre (« # », « ## », « ### » puis une espace) ou de citation (« > »).
+const MARKDOWN_BLOCK_START = /^(?:#{1,3}[ \t]|>)/;
+const MARKDOWN_HEADING_START = /^#{1,3}[ \t]/;
+const lastLineOf = (text: string): string => text.slice(Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1);
+
 /**
  * Ce qui relie deux textes de pages successives. Un mot coupé par un trait d'union en fin de page et
- * repris par une minuscule est recollé : le trait d'union est retiré, sans séparateur.
+ * repris par une minuscule est recollé : le trait d'union est retiré, sans séparateur. Avec le balisage
+ * « markdown », un titre ou une citation en tête de page commence sur sa propre ligne, et rien ne se
+ * colle à un titre qui finit la page : la marque ne vaut qu'en début de ligne.
  */
-export function joinTexts(previous: string, next: string, joiner: string): { previous: string; separator: string } {
+export function joinTexts(previous: string, next: string, joiner: string, markup?: AssemblyRules["markup"]): { previous: string; separator: string } {
   if (previous === "" || next === "") return { previous, separator: "" };
+  if (markup === "markdown" && (MARKDOWN_BLOCK_START.test(next) || MARKDOWN_HEADING_START.test(lastLineOf(previous)))) return { previous, separator: "\n" };
   if (HYPHEN_END.test(previous) && LOWERCASE_START.test(next)) return { previous: previous.slice(0, -1), separator: "" };
   return { previous, separator: joiner };
 }
@@ -120,9 +130,15 @@ function mark(block: Block, uncertainty: Uncertainty): void {
   if (!known) block.uncertain.push(uncertainty);
 }
 
+/** Séparateur d'un segment qui commence un nouveau paragraphe du même bloc. */
+const PARAGRAPH = "\n";
+/** Jointure d'un segment : `fresh`, il commence un paragraphe (rien n'est recollé) ; sinon celle de deux pages. */
+const joinSegment = (previous: string, next: string, joiner: string, markup: AssemblyRules["markup"], fresh: boolean) =>
+  (fresh ? { previous, separator: previous === "" || next === "" ? "" : PARAGRAPH } : joinTexts(previous, next, joiner, markup));
+
 /** Ajoute au bloc le texte d'un segment, avec sa page de provenance. */
-function append(block: Block, page: AssemblyPage, text: string, joiner: string): void {
-  const joined = joinTexts(block.text, text, joiner);
+function append(block: Block, page: AssemblyPage, text: string, joiner: string, markup?: AssemblyRules["markup"], fresh = false): void {
+  const joined = joinSegment(block.text, text, joiner, markup, fresh);
   if (joined.previous !== block.text) {
     // Mot recollé : le trait d'union quitte la dernière partie qui porte du texte.
     const last = block.parts.findLast((part) => part.text !== "")!;
@@ -151,22 +167,33 @@ interface Tail {
  * indications (« continue à la page suivante » du dernier segment, « suite » du premier) ; quand la
  * première manque, sur la ponctuation et les champs de fin. Les ruptures sont signalées sur les blocs
  * concernés, jamais masquées ni réparées.
+ *
+ * Règle `openUntilClosed` : seul un en-tête ouvre un bloc tant que le bloc courant n'est pas clos, c'est-à-dire
+ * tant qu'aucun de ses segments ne porte un champ de fin sans annoncer lui-même une suite (une date imprimée
+ * sous l'en-tête d'un ordre qui continue ne le clôt pas). Un segment sans en-tête s'y rattache alors, à
+ * n'importe quel rang de la page et même s'il ne se dit pas « suite » (une lecture qui découpe un long texte
+ * à ses intertitres). Un en-tête qui arrive avant toute fin ouvre quand même son bloc, et le précédent est
+ * signalé ; une page manquante entre les deux l'est aussi.
  */
 export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
   const joiner = rules.joiner ?? DEFAULT_JOINER;
   const headingFields = headingFieldsOf(rules);
   const closingFields = rules.closingFields ?? [];
   const extraFields = rules.extraTextFields ?? [];
+  const markup = rules.markup;
+  const untilClosed = rules.openUntilClosed === true && closingFields.length > 0;
   // Champs gardés avec le bloc : les champs clés, puis ceux qui n'entrent pas dans son titre.
   const keptFields = [...rules.keyFields, ...(rules.extraKeyFields ?? []).filter((field) => !rules.keyFields.includes(field))];
   const blocks: Block[] = [];
   let current: Block | undefined;
   let tail: Tail | undefined;
+  // Le bloc courant a reçu un champ de fin (règle `openUntilClosed`).
+  let closed = false;
   // Première page sans donnée depuis la dernière page lue.
   let gap: AssemblyPage | undefined;
 
   /** Joint au bloc, pour chaque champ supplémentaire, le texte du segment ; sans ce texte, le trou est marqué et la page notée. */
-  const appendExtras = (block: Block, segment: Record<string, unknown>, page: AssemblyPage) => {
+  const appendExtras = (block: Block, segment: Record<string, unknown>, page: AssemblyPage, fresh = false) => {
     for (const field of extraFields) {
       const extra = (block.extraTexts ??= {})[field] ??= { text: "", complete: true, missing: [] };
       const value = textOf(segment[field]);
@@ -176,7 +203,7 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
         if (!extra.text.endsWith(HOLE)) extra.text += (extra.text === "" ? "" : joiner) + HOLE;
         continue;
       }
-      const joined = joinTexts(extra.text.endsWith(HOLE) ? "" : extra.text, value, joiner);
+      const joined = joinSegment(extra.text.endsWith(HOLE) ? "" : extra.text, value, joiner, markup, fresh);
       extra.text = extra.text.endsWith(HOLE) ? `${extra.text}${joiner}${value}` : joined.previous + joined.separator + value;
     }
   };
@@ -210,17 +237,36 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
       };
       // Ce que la page précédente dit de sa suite ne vaut que pour le premier segment, et sans page manquante entre les deux.
       const before = index === 0 && !gap ? tail : undefined;
+      // Règle `openUntilClosed` : un champ de fin clôt le bloc, sauf sur un segment qui annonce lui-même une
+      // suite (date imprimée sous l'en-tête d'un ordre qui se poursuit).
+      const ends = here.closed && here.next !== true;
 
       if (continues && !headed && current) {
         if (gap) mark(current, flag("missing_page", gap));
         else if (before?.next === false) mark(current, flag("continuation_mismatch", page, before.page));
         else if (before?.next === undefined && (before?.closed || CLEAN_END.test(current.text))) mark(current, flag("continuation_after_end", page));
-        append(current, page, text, joiner);
+        append(current, page, text, joiner, markup);
         appendExtras(current, segment, page);
         merge(current, values, page);
         tail = here;
+        closed ||= ends;
         return;
       }
+
+      if (untilClosed && !continues && !headed && current && !closed) {
+        // Bloc encore ouvert : le segment en fait partie, quoi qu'il dise. La page manquante reste signalée.
+        if (index === 0 && gap) mark(current, flag("missing_page", gap));
+        // Il commence un paragraphe, sauf en tête de page après une phrase ou un mot coupés.
+        const fresh = !(index === 0 && BROKEN_END.test(current.text));
+        append(current, page, text, joiner, markup, fresh);
+        appendExtras(current, segment, page, fresh);
+        merge(current, values, page);
+        tail = here;
+        closed = ends;
+        return;
+      }
+      // Un en-tête avant toute fin : le bloc précédent n'a ni date ni lieu. Avec une page manquante, c'est elle qui est signalée.
+      if (untilClosed && headed && current && !closed && !(index === 0 && gap)) mark(current, flag("heading_before_end", page));
 
       const block: Block = {
         id: `j${page.jobId}-s${index + 1}`, title: "", key: Object.fromEntries(keptFields.map((field) => [field, null])),
@@ -243,12 +289,13 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
           if (!headed) mark(block, flag("no_continuation_after_break", page));
         }
       }
-      append(block, page, text, joiner);
+      append(block, page, text, joiner, markup);
       appendExtras(block, segment, page);
       merge(block, values, page);
       blocks.push(block);
       current = block;
       tail = here;
+      closed = ends;
     });
     if (segments.length > 0) gap = undefined;
   }

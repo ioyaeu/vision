@@ -7,7 +7,9 @@
 import { badge, clear, h, rerunButton, trashButton } from "../dom.js";
 import { attemptTarget } from "../lib/attempts.js";
 import { blockPages, blockTranslationPlan, cardView, columnsOf, countUncertain, hasRunning, labelOf, retiredResults, sortBlocks, translationPlan } from "../lib/blocks.js";
+import { markParts } from "../lib/markdown.js";
 import { blockWord } from "../lib/publication.js";
+import { markdownView } from "../markdown-view.js";
 import { transmitBanner } from "../transmit-banner.js";
 import { formatDateTime } from "../lib/format.js";
 import { errorMessage } from "../lib/messages.js";
@@ -43,6 +45,11 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
 
   root.append(h("div", { class: "blocks" },
     h("div", { class: "blocks__bar" }, summary, exports), alert, incomplete, transmit, batch, list));
+
+  /** Texte d'un bloc en lecture : mis en forme quand le profil le déclare en Markdown, tel quel sinon. */
+  function textBox(text, className, lang = null) {
+    return view?.markup === "markdown" ? markdownView(text, { class: className, lang }) : h("p", { class: className, dir: "auto", lang, text });
+  }
 
   async function load() {
     const mine = ++generation;
@@ -156,15 +163,21 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
       : null;
 
     // Texte lu : chaque partie est précédée d'un repère qui ouvre sa page.
-    const read = h("p", { class: "block__text", dir: "auto" });
-    for (const part of block.parts) {
-      if (part.text === "") continue;
-      read.append(part.separator,
-        h("a", {
-          class: "block__mark", href: `#/travaux/${part.jobId}`, text: t("blocks.part", { number: part.pageIndex + 1 }),
-          "aria-label": t("blocks.part.label", { page: part.name }), title: part.name,
-        }),
-        h("span", { text: part.text }));
+    const pageMark = (part) => h("a", {
+      class: "block__mark", href: `#/travaux/${part.jobId}`, text: t("blocks.part", { number: part.pageIndex + 1 }),
+      "aria-label": t("blocks.part.label", { page: part.name }), title: part.name,
+    });
+    let read;
+    if (view.markup === "markdown") {
+      // Profil en Markdown : le texte est mis en forme d'un seul tenant, les repères posés à leur place.
+      const { text, marked } = markParts(block.parts);
+      read = markdownView(text, { class: "block__text", mark: (index) => (marked[index] ? pageMark(marked[index]) : null) });
+    } else {
+      read = h("p", { class: "block__text", dir: "auto" });
+      for (const part of block.parts) {
+        if (part.text === "") continue;
+        read.append(part.separator, pageMark(part), h("span", { text: part.text }));
+      }
     }
     const wanted = blockTranslationPlan(view, block);
     const locked = wanted.some((id) => cardView(view, block, view.transforms.find((transform) => transform.id === id), consents).locked);
@@ -225,7 +238,7 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
               },
             })),
           facts ? h("p", { class: "block__facts", text: facts, dir: "auto" }) : null,
-          h("p", { class: "block__text block__text--reconstructed", dir: "auto", text: result.text }));
+          textBox(result.text, "block__text block__text--reconstructed"));
       }));
   }
 
@@ -278,7 +291,7 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
           onclick: () => rerunPages(found.missing, key),
         }))));
     }
-    panel.append(h("p", { class: "block__text block__text--reconstructed", dir: "auto", text: found.text }));
+    panel.append(textBox(found.text, "block__text block__text--reconstructed"));
     return panel;
   }
 
@@ -321,7 +334,7 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
     if (shown.text !== null) {
       if (shown.stale) body.append(h("p", { class: "notice block__note block__note--warning", text: t(shown.translation ? "blocks.stale.translation" : "blocks.stale") }));
       if (shown.uncertain) body.append(h("p", { class: "notice block__note block__note--warning", text: t("blocks.resultUncertain") }));
-      body.append(h("p", { class: `block__text block__text--reconstructed${shown.stale ? " is-stale" : ""}`, dir: "auto", lang: shown.translation ? declared.language : null, text: shown.text }));
+      body.append(textBox(shown.text, `block__text block__text--reconstructed${shown.stale ? " is-stale" : ""}`, shown.translation ? declared.language : null));
       body.append(h("p", { class: "block__facts", dir: "auto", title: t("blocks.reconstructed"),
         text: [t("blocks.madeBy", { model: shown.result.model ?? "" }), formatDateTime(shown.result.createdAt, locale)].filter(Boolean).join(" · ") }));
       // Glossaire du profil appliqué à cette traduction : replié, pour voir pourquoi un mot a été rendu ainsi.

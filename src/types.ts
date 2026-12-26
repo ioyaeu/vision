@@ -59,7 +59,13 @@ export type PublishPart =
   | { type: "text"; transform: string }
   | { type: "separator" }
   | { type: "heading"; templates: string[] }
-  | { type: "heading"; sameAsTitle: true };
+  | { type: "heading"; sameAsTitle: true }
+  /**
+   * Partie repliée, placée telle quelle dans l'article (« details » et son résumé, `summary`, texte fixe du
+   * profil) : son corps est fait des mêmes parties, sans autre partie repliée. Un intertitre dont aucun modèle
+   * ne peut être rempli y est omis, au lieu d'empêcher l'article.
+   */
+  | { type: "details"; summary: string; body: PublishPart[] };
 /** Rubrique désignée par son nom ; `parent` : nom de sa rubrique mère, nommée avant elle dans la liste. */
 export interface PublishCategory { name: string; parent?: string }
 /**
@@ -72,7 +78,11 @@ export interface PublishCategory { name: string; parent?: string }
  * à la lecture) ; `closingFields` : champs dont la présence dit que le texte s'achève dans ce segment (date et
  * lieu en fin d'ordre) ; `joiner` sépare deux pages (une espace par défaut) ; `extraKeyFields` : champs
  * gardés avec le bloc comme les champs clés (première valeur non vide), sans entrer dans son titre ;
- * `blockLabel` : nom d'un bloc dans l'interface, par langue, au singulier et au pluriel (« ordre », « ordres »).
+ * `blockLabel` : nom d'un bloc dans l'interface, par langue, au singulier et au pluriel (« ordre », « ordres ») ;
+ * `openUntilClosed` : seul un en-tête ouvre un bloc tant que le bloc courant n'est pas clos par un champ de
+ * `closingFields` sur un segment qui n'annonce pas lui-même une suite — un segment sans en-tête s'y rattache, même s'il ne se dit pas « suite » ; `markup` :
+ * balisage des textes des segments (« markdown » : sous-ensemble fermé, voir src/publishing/markdown.ts),
+ * respecté à la jointure des pages et converti à la publication.
  */
 export interface AssemblyRules {
   textField: string;
@@ -86,6 +96,9 @@ export interface AssemblyRules {
   extraKeyFields?: string[];
   blockLabel?: Record<string, { one: string; other: string }>;
   joiner?: string;
+  /** Demande au moins un champ dans `closingFields`. */
+  openUntilClosed?: boolean;
+  markup?: "markdown";
 }
 /**
  * `prompt` : contenu du fichier de consigne ; `{{text}}` y reçoit le texte du bloc, ajouté à la fin sinon.
@@ -418,6 +431,8 @@ export interface DocumentBlocks {
   transforms: (Omit<ProfileTransform, "prompt"> & { retired?: true })[];
   /** Champs de texte supplémentaires des blocs (règle `extraTextFields`), avec leur libellé par langue. */
   extraTextFields?: { field: string; label: Record<string, string> }[];
+  /** Balisage des textes des blocs et de leurs transformations (règle `markup`) : l'écran les montre mis en forme. */
+  markup?: "markdown";
   blocks: DocumentBlock[];
 }
 export interface BlockStore {

@@ -1,4 +1,4 @@
-// Profil prikaz 1.3.0 : titre en orthographe ancienne, traductions française et anglaise, gabarit de
+// Profil prikaz 1.4.0 : titre en orthographe ancienne, traductions française et anglaise, gabarit de
 // publication dans les trois langues. Textes fictifs.
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -29,12 +29,12 @@ const titles = (block: ReturnType<typeof assemble>[number], transforms: BlockTra
   })) as Record<string, any>;
 };
 
-describe("profil prikaz 1.3.0 : titre en orthographe ancienne", () => {
+describe("profil prikaz 1.4.0 : titre en orthographe ancienne", () => {
   test("title_old suit title dans le schéma, la consigne et les libellés ; l'assemblage garde la première valeur", () => {
     const profile = prikaz();
     const schema = profile.schema as { items: { properties: Record<string, { type: unknown }>; required: string[] } };
     const names = Object.keys(schema.items.properties);
-    assert.equal(profile.version, "1.3.0");
+    assert.equal(profile.version, "1.4.0");
     assert.equal(names.indexOf("title_old"), names.indexOf("title") + 1);
     assert.deepEqual(schema.items.properties.title_old!.type, ["string", "null"]);
     assert.ok(schema.items.required.includes("title_old"));
@@ -67,11 +67,12 @@ describe("profil prikaz 1.3.0 : titre en orthographe ancienne", () => {
     assert.equal(validateData(profile, state.toData()).ok, true);
     assert.equal(validateData(profile, [old]).ok, false, "à l'enregistrement, le champ est exigé");
     // Avec un numéro, l'ordre se publie sans titre ancien.
-    assert.equal(titles(block!, []).ru.title, "Приказъ № 7.");
+    assert.equal(titles(block!, []).ru.title, "Приказ № 7");
+    assert.match(titles(block!, []).ru.html, /<h2>Приказъ № 7\.<\/h2>/);
   });
 });
 
-describe("profil prikaz 1.3.0 : traductions", () => {
+describe("profil prikaz 1.4.0 : traductions", () => {
   test("une traduction par langue : titre et texte rendus ensemble, par un seul appel", () => {
     const { transforms } = prikaz();
     assert.deepEqual(transforms!.map((transform) => [transform.id, transform.language, transform.outputs]),
@@ -119,7 +120,7 @@ describe("profil prikaz 1.3.0 : traductions", () => {
   });
 });
 
-describe("profil prikaz 1.3.0 : gabarit de publication", () => {
+describe("profil prikaz 1.4.0 : gabarit de publication", () => {
   const numbered = () => assemble(prikaz().assembly!, pages([segment({
     number: "№ 86", date: "04/10/1928", place: "New York", text: "Первый абзац.\n4 октября 1928 г.\nНью Йорк.", text_old: "Первый абзацъ.\n4 октября 1928 г.\nНью Іоркъ.",
   })]))[0]!;
@@ -132,27 +133,32 @@ describe("profil prikaz 1.3.0 : gabarit de publication", () => {
     assert.deepEqual(publish!.languages.en!.categories, [{ name: "Prikazy" }]);
   });
 
-  test("ordre numéroté : titres, intertitres et corps de chaque site", () => {
+  test("ordre numéroté : chaque site dans sa langue ; en russe, l'orthographe d'origine repliée à la suite", () => {
     const rendered = titles(numbered(), [done("fr", "Premier paragraphe.\n4 octobre 1928.\nNew York."), done("en", "First paragraph.\nOctober 4, 1928.\nNew York.")]);
-    assert.deepEqual([rendered.ru.title, rendered.fr.title, rendered.en.title], ["Приказъ № 86.", "Prikaz n° 86", "Prikaz No. 86"]);
-    assert.equal(rendered.ru.html, "<p>Первый абзацъ.</p>\n<p>4 октября 1928 г.</p>\n<p>Нью Іоркъ.</p>\n<hr />\n<h2>Приказ № 86</h2>\n<p>Первый абзац.</p>\n<p>4 октября 1928 г.</p>\n<p>Нью Йорк.</p>");
-    assert.equal(rendered.fr.html, "<p>Первый абзацъ.</p>\n<p>4 октября 1928 г.</p>\n<p>Нью Іоркъ.</p>\n<hr />\n<h2>Prikaz n° 86</h2>\n<p>Premier paragraphe.</p>\n<p>4 octobre 1928.</p>\n<p>New York.</p>");
-    assert.match(rendered.en.html, /<hr \/>\n<h2>Prikaz No\. 86<\/h2>\n<p>First paragraph\.<\/p>/);
+    assert.deepEqual([rendered.ru.title, rendered.fr.title, rendered.en.title], ["Приказ № 86", "Prikaz n° 86", "Prikaz No. 86"]);
+    assert.equal(rendered.ru.html, [
+      "<p>Первый абзац.</p>", "<p>4 октября 1928 г.</p>", "<p>Нью Йорк.</p>",
+      "<details>", "<summary>Текст в дореформенной орфографии</summary>", "<h2>Приказъ № 86.</h2>", "<p>Первый абзацъ.</p>", "<p>4 октября 1928 г.</p>", "<p>Нью Іоркъ.</p>", "</details>",
+    ].join("\n"));
+    // Sites français et anglais : la langue du site seule, rien en russe.
+    assert.equal(rendered.fr.html, "<p>Premier paragraphe.</p>\n<p>4 octobre 1928.</p>\n<p>New York.</p>");
+    assert.equal(rendered.en.html, "<p>First paragraph.</p>\n<p>October 4, 1928.</p>\n<p>New York.</p>");
+    for (const language of ["fr", "en"]) assert.doesNotMatch(rendered[language].html + rendered[language].title, /\p{Script=Cyrillic}|<details>|<hr/u, language);
     for (const language of ["ru", "fr", "en"]) assert.equal(rendered[language].date, "1928-10-04T12:00:00", language);
   });
 
   test("numéro à suffixe : repris tel quel dans les trois titres, jamais réduit à ses chiffres", () => {
     const [block] = assemble(prikaz().assembly!, pages([segment({ number: "№ 7а", date: "04/10/1928", text: "Текст.", text_old: "Текстъ." })]));
     const rendered = titles(block!, [done("fr", "Texte."), done("en", "Text.")]);
-    assert.deepEqual([rendered.ru.title, rendered.fr.title, rendered.en.title], ["Приказъ № 7а.", "Prikaz n° 7а", "Prikaz No. 7а"]);
+    assert.deepEqual([rendered.ru.title, rendered.fr.title, rendered.en.title], ["Приказ № 7а", "Prikaz n° 7а", "Prikaz No. 7а"]);
   });
 
-  test("texte sans numéro : titre ancien en russe, titre traduit en français et en anglais", () => {
+  test("texte sans numéro : son titre en russe moderne (l'ancien dans la partie repliée), titre traduit en français et en anglais", () => {
     const [block] = assemble(prikaz().assembly!, pages([segment({ title: "Предисловие", title_old: "Предисловіе", date: "01/01/1929" })]));
     const rendered = titles(block!, [done("fr", "Texte.", "Avant-propos"), done("en", "Text.", "Foreword")]);
-    assert.deepEqual([rendered.ru.title, rendered.fr.title, rendered.en.title], ["Предисловіе", "Avant-propos", "Foreword"]);
-    assert.match(rendered.ru.html, /<h2>Предисловие<\/h2>/);
-    assert.match(rendered.en.html, /<h2>Foreword<\/h2>/);
+    assert.deepEqual([rendered.ru.title, rendered.fr.title, rendered.en.title], ["Предисловие", "Avant-propos", "Foreword"]);
+    assert.match(rendered.ru.html, /<details>\n<summary>[^<]+<\/summary>\n<h2>Предисловіе<\/h2>/);
+    assert.doesNotMatch(rendered.en.html, /<h2>/);
     // La traduction n'est pas faite : la langue attend, avec la transformation en cause, une seule fois.
     assert.deepEqual(titles(block!, []).fr, [{ code: "translation_absent", detail: "fr" }]);
     assert.deepEqual(titles(block!, [{ ...done("fr", "Texte.", "Avant-propos"), state: "stale" }]).fr, [{ code: "translation_stale", detail: "fr" }]);
@@ -161,18 +167,86 @@ describe("profil prikaz 1.3.0 : gabarit de publication", () => {
   test("ordre numéroté qui porte aussi un titre : l'article reste titré par son numéro", () => {
     const [block] = assemble(prikaz().assembly!, pages([segment({ number: "№ 9", title: "О лагере", title_old: "О лагерѣ", date: "01/01/1929" })]));
     const rendered = titles(block!, [done("fr", "Texte.", "Du camp"), done("en", "Text.", "On the camp")]);
-    assert.deepEqual([rendered.ru.title, rendered.fr.title, rendered.en.title], ["Приказъ № 9.", "Prikaz n° 9", "Prikaz No. 9"]);
+    assert.deepEqual([rendered.ru.title, rendered.fr.title, rendered.en.title], ["Приказ № 9", "Prikaz n° 9", "Prikaz No. 9"]);
     const profile = prikaz();
     const source = { ...block!, transforms: [done("fr", "Texte.", "Du camp")] };
     assert.deepEqual(titleOf(profile.publish!, "fr", source), { origin: "composed", text: "Prikaz n° 9" });
     const [free] = assemble(profile.assembly!, pages([segment({ title: "Предисловие", date: "01/01/1929" })]));
     assert.deepEqual(titleOf(profile.publish!, "fr", { ...free!, transforms: [done("fr", "Texte.", "Avant-propos")] }), { origin: "translated", text: "Avant-propos" });
     assert.deepEqual(titleOf(profile.publish!, "fr", { ...free!, transforms: [] }), { origin: "translated", pending: "translation_absent" });
-    assert.equal(titleOf(profile.publish!, "ru", { ...free!, transforms: [] }), null, "sans numéro ni titre ancien : aucun titre russe");
+    assert.deepEqual(titleOf(profile.publish!, "ru", { ...free!, transforms: [] }), { origin: "composed", text: "Предисловие" });
+    // Ordre sans numéro ni titre ancien, daté : publiable en russe, le texte ancien suit le résumé sans intertitre.
+    const russian = titles(free!, []).ru;
+    assert.equal(russian.title, "Предисловие");
+    assert.equal(russian.html, "<p>Текст вымышленного приказа.</p>\n<details>\n<summary>Текст в дореформенной орфографии</summary>\n<p>Текстъ вымышленнаго приказа.</p>\n</details>");
+    const translated = titles(free!, [done("fr", "Texte.", "Avant-propos"), done("en", "Text.", "Foreword")]);
+    assert.deepEqual([translated.fr.title, translated.fr.html, translated.en.title, translated.en.html], ["Avant-propos", "<p>Texte.</p>", "Foreword", "<p>Text.</p>"]);
+    const [bare] = assemble(profile.assembly!, pages([segment({ date: "01/01/1929" })]));
+    assert.equal(titleOf(profile.publish!, "ru", { ...bare!, transforms: [] }), null, "sans numéro ni titre : aucun titre russe");
   });
 
   test("sans date lisible, aucune langue n'est rendue", () => {
     const [block] = assemble(prikaz().assembly!, pages([segment({ number: "№ 5", date: "4 октября 1928 г." })]));
     assert.deepEqual(titles(block!, []).ru, [{ code: "bad_date", detail: "date" }]);
+  });
+});
+
+describe("profil prikaz 1.4.0 : un ordre long reste un ordre, sa mise en forme est gardée", () => {
+  test("règles : seul un en-tête ouvre un ordre ; date, lieu ou signature le closent ; textes en Markdown", () => {
+    const { assembly } = prikaz();
+    assert.equal(assembly!.openUntilClosed, true);
+    assert.deepEqual(assembly!.closingFields, ["date", "place", "signature"]);
+    assert.equal(assembly!.markup, "markdown");
+  });
+
+  test("ordre de trois pages découpé à ses intertitres par la lecture : un seul bloc, clos par sa date", () => {
+    const blocks = assemble(prikaz().assembly!, pages(
+      [segment({ number: "№ 50", title: "О лагере", title_old: "О лагерѣ", text: "Вводная часть.", text_old: "Вводная часть." }), segment({ text: "# Глава первая\nТекст.", text_old: "# Глава первая\nТекстъ." })],
+      [segment({ text: "## Раздел\n1. Пункт.", text_old: "## Раздѣлъ\n1. Пунктъ." })],
+      [segment({ text: "> **Замечание.** Важно.\n3 мая 1930 г.\nПариж.", text_old: "> **Замѣчаніе.** Важно.\n3 мая 1930 г.\nПарижъ.", date: "03/05/1930", place: "Paris" }), segment({ number: "№ 51", text: "Благодарю.", text_old: "Благодарю." })],
+    ));
+    assert.deepEqual(blocks.map((block) => [block.key.number, block.uncertain.length]), [["№ 50", 0], ["№ 51", 0]]);
+    assert.equal(blocks[0]!.text, "Вводная часть.\n# Глава первая\nТекст.\n## Раздел\n1. Пункт.\n> **Замечание.** Важно.\n3 мая 1930 г.\nПариж.");
+    const { ru } = titles(blocks[0]!, []);
+    assert.match(ru.html, /^<p>Вводная часть\.<\/p>\n<h3>Глава первая<\/h3>\n<p>Текст\.<\/p>\n<h4>Раздел<\/h4>\n<p>1\. Пункт\.<\/p>\n<blockquote><p><strong>Замечание\.<\/strong> Важно\.<\/p><\/blockquote>/);
+    assert.match(ru.html, /<h2>Приказъ № 50\.<\/h2>\n<p>Вводная часть\.<\/p>\n<h3>Глава первая<\/h3>\n<p>Текстъ\.<\/p>\n<h4>Раздѣлъ<\/h4>/);
+  });
+
+  test("la signature clôt aussi : lue sur le segment, sans être un champ clé", () => {
+    const blocks = assemble(prikaz().assembly!, pages(
+      [segment({ number: "№ 1", text: "Текст приказа.", signature: "Начальник отряда Н. Петров" }), segment({ title: "Обращение", title_old: "Обращеніе", text: "Братья!" })],
+      [segment({ text: "Продолжение обращения." })],
+    ));
+    assert.deepEqual(blocks.map((block) => [block.key.number, block.key.title, block.text]), [["№ 1", null, "Текст приказа."], [null, "Обращение", "Братья!\nПродолжение обращения."]]);
+    assert.ok(!("signature" in blocks[0]!.key));
+    assert.deepEqual(blocks.map((block) => block.uncertain), [[], []]);
+  });
+
+  test("consigne : un segment par ordre, intertitres et remarques en Markdown, listes telles qu'imprimées, échappement", () => {
+    const { prompt } = prikaz();
+    assert.match(prompt, /ONE segment per ORDER/i);
+    assert.match(prompt, /never (one )?per section/i);
+    for (const mark of ['"# "', '"## "', '"### "', "*italic*", "**bold**", '"> "', String.raw`\*`, String.raw`\#`, String.raw`\>`]) assert.ok(prompt.includes(mark), mark);
+    assert.match(prompt, /Замечание/);
+    assert.match(prompt, /Примечание/);
+    assert.match(prompt, /No HTML/i);
+    assert.match(prompt, /as printed/i);
+    assert.match(prompt, /signature/i);
+    assert.match(prompt, /SAME markup|same Markdown/i);
+    const example = JSON.parse(prompt.slice(prompt.lastIndexOf("\n[") + 1));
+    assert.equal(validateData(prikaz(), example).ok, true);
+    const marked = example.find((item: any) => /^#{1,3} /m.test(item.text));
+    assert.ok(marked, "l'exemple montre un intertitre");
+    assert.ok(example.some((item: any) => /^> \*\*Замечание/m.test(item.text) && /^> \*\*Замѣчаніе/m.test(item.text_old)), "l'exemple montre une remarque, dans les deux textes");
+    assert.ok(/^#{1,3} /m.test(marked.text_old), "le même balisage dans le texte ancien");
+    assert.ok(example.every((item: any) => item.title === null || !/[#*>]/.test(item.title)), "le titre de l'ordre n'est pas balisé");
+  });
+
+  test("consignes de traduction : le balisage et les marques de liste sont gardés à l'identique", () => {
+    for (const transform of prikaz().transforms!) {
+      assert.match(transform.prompt, /Markdown/, transform.id);
+      for (const mark of ['"#"', "*italic*", "**bold**", '">"', '"I."', '"1."', '"а)"']) assert.ok(transform.prompt.includes(mark), `${transform.id} ${mark}`);
+      assert.match(transform.prompt, /Translate only the words|only the text/i, transform.id);
+    }
   });
 });

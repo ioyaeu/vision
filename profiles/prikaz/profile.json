@@ -1,5 +1,5 @@
 {
-  "version": "1.3.0",
+  "version": "1.4.0",
   "settings": {
     "timeoutMs": 900000,
     "textField": "text",
@@ -22,8 +22,11 @@
     ],
     "closingFields": [
       "date",
-      "place"
+      "place",
+      "signature"
     ],
+    "openUntilClosed": true,
+    "markup": "markdown",
     "extraTextFields": [
       "text_old"
     ],
@@ -83,27 +86,30 @@
     "languages": {
       "ru": {
         "title": [
-          "Приказъ {number}.",
-          "{title_old}"
+          "Приказ {number}",
+          "{title}"
         ],
         "body": [
           {
             "type": "text",
-            "field": "text_old"
-          },
-          {
-            "type": "separator"
-          },
-          {
-            "type": "heading",
-            "templates": [
-              "Приказ {number}",
-              "{title}"
-            ]
-          },
-          {
-            "type": "text",
             "field": "text"
+          },
+          {
+            "type": "details",
+            "summary": "Текст в дореформенной орфографии",
+            "body": [
+              {
+                "type": "heading",
+                "templates": [
+                  "Приказъ {number}.",
+                  "{title_old}"
+                ]
+              },
+              {
+                "type": "text",
+                "field": "text_old"
+              }
+            ]
           }
         ],
         "categories": [
@@ -118,17 +124,6 @@
           "{transform:fr.title}"
         ],
         "body": [
-          {
-            "type": "text",
-            "field": "text_old"
-          },
-          {
-            "type": "separator"
-          },
-          {
-            "type": "heading",
-            "sameAsTitle": true
-          },
           {
             "type": "text",
             "transform": "fr.text"
@@ -146,17 +141,6 @@
           "{transform:en.title}"
         ],
         "body": [
-          {
-            "type": "text",
-            "field": "text_old"
-          },
-          {
-            "type": "separator"
-          },
-          {
-            "type": "heading",
-            "sameAsTitle": true
-          },
           {
             "type": "text",
             "transform": "en.text"

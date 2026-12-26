@@ -145,8 +145,9 @@ describe("profil prikaz", () => {
     assert.equal(profile.settings.context?.previous, true);
     assert.deepEqual(profile.assembly, {
       textField: "text", continuesField: "continues_previous", continuesNextField: "continues_next",
-      keyFields: ["number", "date", "place"], headingFields: ["number"], closingFields: ["date", "place"], extraTextFields: ["text_old"],
+      keyFields: ["number", "date", "place"], headingFields: ["number"], closingFields: ["date", "place", "signature"], extraTextFields: ["text_old"],
       extraKeyFields: ["title", "title_old"], blockLabel: { fr: { one: "ordre", other: "ordres" }, en: { one: "order", other: "orders" } },
+      openUntilClosed: true, markup: "markdown",
     });
   });
 

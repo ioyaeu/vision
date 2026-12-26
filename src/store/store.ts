@@ -1419,6 +1419,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         ...retired.map((id) => ({ id, label: { fr: id }, retired: true as const })),
       ],
       ...(extraTextFields.length > 0 && { extraTextFields }),
+      ...(profile?.assembly?.markup !== undefined && { markup: profile.assembly.markup }),
       blocks: blocks.map((block, index) => {
         const hash = sha256(block.text);
         return {

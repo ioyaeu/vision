@@ -1,0 +1,29 @@
+{
+  "note": "Cas inventés, joués contre l'analyse du navigateur, le HTML du service et les nœuds construits dans la page. « html » : ce que le service envoie ; « view » : la même structure, telle que la page la construit (balises de la page, texte brut).",
+  "cases": [
+    { "name": "texte sans marque", "text": "Первый абзац.\n\nВторой абзац.", "html": "<p>Первый абзац.</p>\n<p>Второй абзац.</p>", "view": "<p>Первый абзац.</p><p>Второй абзац.</p>" },
+    { "name": "trois niveaux de titres", "text": "# Глава\n## Раздел\n### Пункт\nТекст.", "html": "<h3>Глава</h3>\n<h4>Раздел</h4>\n<h5>Пункт</h5>\n<p>Текст.</p>", "view": "<h4>Глава</h4><h5>Раздел</h5><h6>Пункт</h6><p>Текст.</p>" },
+    { "name": "quatre croisillons : du texte", "text": "#### Quatre", "html": "<p>#### Quatre</p>", "view": "<p>#### Quatre</p>" },
+    { "name": "croisillon sans espace", "text": "#5 du registre", "html": "<p>#5 du registre</p>", "view": "<p>#5 du registre</p>" },
+    { "name": "italique et gras", "text": "Слово *курсивом* и **жирным**.", "html": "<p>Слово <em>курсивом</em> и <strong>жирным</strong>.</p>", "view": "<p>Слово <em>курсивом</em> и <strong>жирным</strong>.</p>" },
+    { "name": "imbrication", "text": "**gras *et italique* ensemble** puis ***les deux***", "html": "<p><strong>gras <em>et italique</em> ensemble</strong> puis <strong><em>les deux</em></strong></p>", "view": "<p><strong>gras <em>et italique</em> ensemble</strong> puis <strong><em>les deux</em></strong></p>" },
+    { "name": "titre avec italique", "text": "## *Titre* penché", "html": "<h4><em>Titre</em> penché</h4>", "view": "<h5><em>Titre</em> penché</h5>" },
+    { "name": "remarque sur deux lignes", "text": "Текст.\n> **Замечание.** Первое.\n> Второе.\nКонец.", "html": "<p>Текст.</p>\n<blockquote><p><strong>Замечание.</strong> Первое.</p><p>Второе.</p></blockquote>\n<p>Конец.</p>", "view": "<p>Текст.</p><blockquote><p><strong>Замечание.</strong> Первое.</p><p>Второе.</p></blockquote><p>Конец.</p>" },
+    { "name": "citation vide", "text": ">\n> \nTexte.", "html": "<p>Texte.</p>", "view": "<p>Texte.</p>" },
+    { "name": "listes laissées en texte", "text": "III. Третий.\n7. Седьмой.\nв) Буква.\n- Tiret.\n* Astérisque.", "html": "<p>III. Третий.</p>\n<p>7. Седьмой.</p>\n<p>в) Буква.</p>\n<p>- Tiret.</p>\n<p>* Astérisque.</p>", "view": "<p>III. Третий.</p><p>7. Седьмой.</p><p>в) Буква.</p><p>- Tiret.</p><p>* Astérisque.</p>" },
+    { "name": "marques non fermées", "text": "*non fermé et **non fermé", "html": "<p>*non fermé et **non fermé</p>", "view": "<p>*non fermé et **non fermé</p>" },
+    { "name": "astérisques isolés", "text": "2 * 3 * 4 = 24 et a ** b ** c", "html": "<p>2 * 3 * 4 = 24 et a ** b ** c</p>", "view": "<p>2 * 3 * 4 = 24 et a ** b ** c</p>" },
+    { "name": "croisement", "text": "*a **b* c**", "html": "<p><em>a **b</em> c**</p>", "view": "<p><em>a **b</em> c**</p>" },
+    { "name": "quatre astérisques", "text": "**** x ****", "html": "<p>**** x ****</p>", "view": "<p>**** x ****</p>" },
+    { "name": "appel de note", "text": "*) Примечание издателя.", "html": "<p>*) Примечание издателя.</p>", "view": "<p>*) Примечание издателя.</p>" },
+    { "name": "échappements", "text": "\\*pas italique\\* et \\\\ et \\n\n\\# pas un titre\n\\> pas une citation", "html": "<p>*pas italique* et \\ et \\n</p>\n<p># pas un titre</p>\n<p>&gt; pas une citation</p>", "view": "<p>*pas italique* et \\ et \\n</p><p># pas un titre</p><p>> pas une citation</p>" },
+    { "name": "balise de script", "text": "<script>alert(\"x\")</script>", "html": "<p>&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;</p>", "view": "<p><script>alert(\"x\")</script></p>" },
+    { "name": "balise dans une marque", "text": "*<b>* et **<img src=x onerror=y>**", "html": "<p><em>&lt;b&gt;</em> et <strong>&lt;img src=x onerror=y&gt;</strong></p>", "view": "<p><em><b></em> et <strong><img src=x onerror=y></strong></p>" },
+    { "name": "code entre crochets", "text": "# [fusion_code]x[/fusion_code]\n> *[code]*", "html": "<h3>&#91;fusion_code&#93;x&#91;/fusion_code&#93;</h3>\n<blockquote><p><em>&#91;code&#93;</em></p></blockquote>", "view": "<h4>[fusion_code]x[/fusion_code]</h4><blockquote><p><em>[code]</em></p></blockquote>" },
+    { "name": "adresse", "text": "**https://exemple.test/a** et :*/*/exemple.test", "html": "<p><strong>https:&#47;&#47;exemple.test/a</strong> et :<em>/</em>/exemple.test</p>", "view": "<p><strong>https://exemple.test/a</strong> et :<em>/</em>/exemple.test</p>" },
+    { "name": "entités déjà écrites", "text": "&lt;b&gt; &#91;x&#93; 'y'", "html": "<p>&amp;lt;b&amp;gt; &amp;#91;x&amp;#93; &#039;y&#039;</p>", "view": "<p>&lt;b&gt; &#91;x&#93; 'y'</p>" },
+    { "name": "titre hostile", "text": "### *[y]* <z onclick=\"a\">", "html": "<h5><em>&#91;y&#93;</em> &lt;z onclick=&quot;a&quot;&gt;</h5>", "view": "<h6><em>[y]</em> <z onclick=\"a\"></h6>" },
+    { "name": "fermeture de citation forgée", "text": "> </blockquote><script>", "html": "<blockquote><p>&lt;/blockquote&gt;&lt;script&gt;</p></blockquote>", "view": "<blockquote><p></blockquote><script></p></blockquote>" },
+    { "name": "texte vide", "text": " \n ", "html": "", "view": "" }
+  ]
+}

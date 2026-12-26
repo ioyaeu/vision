@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { loadProfiles } from "../src/profiles/index.ts";
-import { escapeText, numberOf, orderTitleNumber, paragraphsOf, parseBlockDate, renderArticle } from "../src/publishing/template.ts";
+import { escapeText, numberOf, orderTitleNumber, paragraphsOf, parseBlockDate, publishErrors, renderArticle, transformReferences } from "../src/publishing/template.ts";
 import type { ArticleSource } from "../src/publishing/template.ts";
 import type { AssemblyRules, BlockTransform, PublishTemplate } from "../src/types.ts";
 
@@ -299,5 +299,96 @@ describe("gabarit déclaré par le profil", () => {
   test("un gabarit demande un assemblage ; une transformation de champ nomme un champ gardé", () => {
     assert.throws(() => load(TEMPLATE, { assembly: undefined, transforms: undefined }), /Profil « essai ».*\/publish.*assembly/);
     assert.throws(() => load(undefined, { transforms: [{ id: "t", label: { fr: "T" }, prompt: "fr.md", source: "text_old" }] }), /Profil « essai ».*\/transforms.*source/);
+  });
+});
+
+describe("partie repliée (details)", () => {
+  const FOLDED: PublishTemplate = {
+    source: "ru", dateField: "date", numberField: "number",
+    languages: {
+      ru: {
+        title: ["Приказ {number}", "{title}"],
+        body: [
+          { type: "text", field: "text" },
+          { type: "details", summary: "Текст в <старой> [орфографии]", body: [{ type: "heading", templates: ["Приказъ {number}.", "{title_old}"] }, { type: "text", field: "text_old" }] },
+        ],
+        categories: [{ name: "Приказы" }],
+      },
+      fr: { title: ["Prikaz n° {number|number}", "{transform:title-fr}"], body: [{ type: "text", transform: "fr" }], categories: [{ name: "Prikazy" }] },
+    },
+  };
+  const render = (language: string, source = block(), rules = RULES) => renderArticle(FOLDED, rules, language, source);
+  const rendered = (language: string, source = block(), rules = RULES) => {
+    const result = render(language, source, rules);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return (result as Extract<typeof result, { ok: true }>).article;
+  };
+  const context = { assembly: RULES, transforms: [{ id: "fr" }, { id: "title-fr", source: "title" }] };
+  const withBody = (body: unknown) => ({ ...FOLDED, languages: { ...FOLDED.languages, ru: { ...FOLDED.languages.ru, body } } });
+
+  test("langue du site d'abord, puis le texte d'origine replié sous son résumé ; le résumé est échappé", () => {
+    const article = rendered("ru");
+    assert.equal(article.title, "Приказ № 86");
+    assert.equal(article.html, [
+      "<p>Первый абзац.</p>", "<p>Второй абзац.</p>",
+      "<details>", "<summary>Текст в &lt;старой&gt; &#91;орфографии&#93;</summary>", "<h2>Приказъ № 86.</h2>", "<p>Первый абзацъ.</p>", "<p>Второй абзацъ.</p>", "</details>",
+    ].join("\n"));
+    assert.deepEqual(article.parts, [
+      { type: "text", paragraphs: ["Первый абзац.", "Второй абзац."] }, { type: "separator" },
+      { type: "heading", text: "Текст в <старой> [орфографии]" }, { type: "heading", text: "Приказъ № 86." }, { type: "text", paragraphs: ["Первый абзацъ.", "Второй абзацъ."] },
+    ], "aperçu en texte seul : la partie repliée à plat, sous son résumé");
+  });
+
+  test("une langue sans partie repliée ne porte que son texte", () => {
+    assert.equal(rendered("fr").html, "<p>Premier paragraphe.</p>\n<p>Second paragraphe.</p>");
+  });
+
+  test("le texte replié passe par le même convertisseur et le même échappement", () => {
+    const source = block({ extraTexts: { text_old: { text: "# Глава\n*<b>* [code]", complete: true, missing: [] } } });
+    assert.ok(rendered("ru", source, { ...RULES, markup: "markdown" }).html.endsWith("<h2>Приказъ № 86.</h2>\n<h3>Глава</h3>\n<p><em>&lt;b&gt;</em> &#91;code&#93;</p>\n</details>"));
+  });
+
+  test("ce qui manque dans la partie repliée empêche l'article, comme ailleurs", () => {
+    const result = render("ru", block({ extraTexts: { text_old: { text: "[…] конецъ.", complete: false, missing: [] } } }));
+    assert.deepEqual(result, { ok: false, blockers: [{ code: "incomplete_text", detail: "text_old" }] });
+  });
+
+  test("intertitre d'une partie repliée dont aucun modèle ne peut être rempli : omis, le texte suit le résumé", () => {
+    const untitled = rendered("ru", block({ key: { number: null, date: "04/10/1928", title: "О лагере", title_old: null } }));
+    assert.equal(untitled.title, "О лагере");
+    assert.equal(untitled.html, ["<p>Первый абзац.</p>", "<p>Второй абзац.</p>", "<details>", "<summary>Текст в &lt;старой&gt; &#91;орфографии&#93;</summary>", "<p>Первый абзацъ.</p>", "<p>Второй абзацъ.</p>", "</details>"].join("\n"));
+    assert.deepEqual(untitled.parts.map((part) => part.type), ["text", "separator", "heading", "text"]);
+    // Hors d'une partie repliée, un intertitre sans modèle applicable reste une erreur, comme avant.
+    const flat: PublishTemplate = { ...FOLDED, languages: { ru: { ...FOLDED.languages.ru!, body: [{ type: "heading", templates: ["{title_old}"] }, { type: "text", field: "text" }] } } };
+    assert.deepEqual(renderArticle(flat, RULES, "ru", block({ key: { number: null, date: "04/10/1928", title: "О лагере", title_old: null } })), { ok: false, blockers: [{ code: "no_heading", detail: "ru" }] });
+    // Sans numéro ni titre : c'est le TITRE de l'article qui manque.
+    assert.deepEqual(render("ru", block({ key: { number: null, date: "04/10/1928", title: null, title_old: null } })), { ok: false, blockers: [{ code: "no_title", detail: "ru" }] });
+    // Un intertitre replié qui attend une traduction bloque toujours.
+    const pending: PublishTemplate = { ...FOLDED, languages: { ru: { ...FOLDED.languages.ru!, body: [{ type: "text", field: "text" }, { type: "details", summary: "s", body: [{ type: "heading", templates: ["{transform:fr}"] }, { type: "text", field: "text_old" }] }] } } };
+    assert.deepEqual(renderArticle(pending, RULES, "ru", block({ transforms: [] })), { ok: false, blockers: [{ code: "translation_absent", detail: "fr" }] });
+  });
+
+  test("validation : résumé d'une ligne, corps non vide, champs connus, pas de repli dans un repli", () => {
+    assert.deepEqual(publishErrors(FOLDED, context), []);
+    const details = (overrides: Record<string, unknown>) => withBody([{ type: "text", field: "text" }, { type: "details", summary: "Résumé", body: [{ type: "text", field: "text_old" }], ...overrides }]);
+    assert.match(publishErrors(details({ summary: "" }), context).join(" "), /body\/1 : .*résumé/);
+    assert.match(publishErrors(details({ summary: "deux\nlignes" }), context).join(" "), /body\/1 : .*résumé/);
+    assert.match(publishErrors(details({ summary: "x".repeat(201) }), context).join(" "), /body\/1 : .*résumé/);
+    assert.match(publishErrors(details({ body: [] }), context).join(" "), /body\/1\/body : au moins un texte/);
+    assert.match(publishErrors(details({ body: [{ type: "heading", templates: ["{title_old}"] }] }), context).join(" "), /body\/1\/body : au moins un texte/);
+    assert.match(publishErrors(details({ body: [{ type: "text", field: "inconnu" }] }), context).join(" "), /body\/1\/body\/0 : « inconnu »/);
+    assert.match(publishErrors(details({ body: [{ type: "text", field: "text_old" }, { type: "details", summary: "x", body: [{ type: "text", field: "text" }] }] }), context).join(" "), /body\/1\/body\/1 : .*repli/);
+    assert.match(publishErrors(details({ autre: 1 }), context).join(" "), /body\/1 : /);
+    assert.match(publishErrors(details({ body: [{ type: "text", transform: "inconnue" }] }), context).join(" "), /transformation inconnue/);
+  });
+
+  test("un titre de l'ancienne forme, cité dans la partie repliée, rapproche encore un article déjà en ligne", () => {
+    assert.equal(orderTitleNumber(FOLDED, "Приказъ № 86."), "86");
+    assert.equal(orderTitleNumber(FOLDED, "Приказ № 86"), "86");
+  });
+
+  test("les transformations citées dans une partie repliée sont comptées", () => {
+    const language = { title: ["x"], body: [{ type: "text" as const, field: "text" }, { type: "details" as const, summary: "s", body: [{ type: "heading" as const, templates: ["{transform:title-fr}"] }, { type: "text" as const, transform: "fr" }] }], categories: [] };
+    assert.deepEqual(transformReferences(language).sort(), ["fr", "title-fr"]);
   });
 });

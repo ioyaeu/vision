@@ -757,6 +757,8 @@ Un profil peut aussi déclarer des `transforms` (réécriture du texte d'un bloc
 | `assembly.headingFields` | champs qui **ouvrent** un bloc (par défaut le premier de `keyFields`) : un segment « suite » sans en-tête prolonge le bloc, quels que soient ses autres champs |
 | `assembly.closingFields` | facultatif, champs dont la présence dit que le texte s'achève dans ce segment (date et lieu imprimés à la fin d'un ordre) |
 | `assembly.extraTextFields` | facultatif, autres champs de texte assemblés en parallèle, avec la même jointure (réécriture produite à la lecture) ; présentés comme « texte reconstruit », et « incomplet » quand une partie du bloc ne l'a pas |
+| `assembly.openUntilClosed` | facultatif (`true`), demande `closingFields` : seul un en-tête ouvre un bloc tant que le bloc courant n'est pas **clos**, c'est-à-dire tant qu'aucun de ses segments ne porte un champ de fin sans annoncer lui-même une suite (une date imprimée sous l'en-tête d'un ordre qui continue ne le clôt pas). Un segment sans en-tête s'y rattache, à n'importe quel rang de la page et même s'il ne se dit pas « suite » (une lecture qui découpe un long texte à ses intertitres). Après un bloc clos, un segment sans en-tête ouvre un bloc. Un en-tête qui arrive avant toute fin ouvre quand même son bloc, et le précédent est marqué incertain |
+| `assembly.markup` | facultatif (`"markdown"`) : les textes des segments (`textField`, `extraTextFields`) et ceux des transformations portent un sous-ensemble fermé de Markdown (titres `#`, `##`, `###`, `*italique*`, `**gras**`, citation `>`, échappement `\`). La jointure garde un titre ou une citation en tête de ligne, l'interface les montre mis en forme, la publication les convertit en HTML. Les exports gardent le texte tel quel |
 | `assembly.joiner` | ce qui sépare deux pages dans le texte assemblé, une espace par défaut (8 caractères au plus) |
 | `transforms[]` | `id`, `label` par langue (`fr` requis), `prompt` (fichier `.md` du dossier du profil), `provider` et `model` facultatifs |
 
@@ -903,6 +905,11 @@ propre à un profil n'est dans le code.
 }
 ```
 
+Une partie du corps peut être **repliée** : `{ "type": "details", "summary": "…", "body": [ … ] }`
+rend `<details><summary>…</summary>…</details>`, son corps fait des mêmes parties (texte, intertitre,
+séparateur ; pas de repli dans un repli). Le résumé est un texte fixe du profil, sur une ligne, échappé
+comme tout texte.
+
 Un titre ou un intertitre est une liste de modèles essayés dans l'ordre : le premier dont tous
 les champs ont une valeur est retenu. Un modèle cite un champ gardé avec le bloc (`{number}`), son
 numéro sans sa marque (`{number|number}` : « № 7а » donne « 7а », suffixe compris ; un champ qui n'a
@@ -956,6 +963,39 @@ transformations du bloc assemblé : un ordre entier, texte russe moderne en entr
 résumé ni ajout, noms propres translittérés à l'usage de la langue, « Prikaz » gardé pour
 « Приказ », avec le glossaire du profil. Les pages lues en 1.1.0, sans `title_old`, restent
 lisibles, relisibles et assemblables.
+
+Depuis la version 1.4.0, un ordre long reste UN ordre et garde sa mise en forme :
+
+- **Un segment par ordre, jamais par section.** Seul l'en-tête d'un ordre (« Приказ № … ») en ouvre
+  un. Sa date, son lieu ou sa signature le closent (`closingFields`, l'un des trois suffit) ; avec
+  `openUntilClosed`, tout segment sans en-tête lu avant cette fin lui est rattaché, même si la lecture
+  l'a découpé à ses intertitres. Un nouvel en-tête qui arrive avant toute fin ouvre son ordre, et le
+  précédent est signalé (« sa fin n'a peut-être pas été lue »).
+- **Mise en forme en Markdown**, sous-ensemble fermé, identique dans `text`, `text_old` et les
+  traductions : intertitres `#`, `##`, `###` selon la hiérarchie imprimée, `*italique*`, `**gras**`
+  (espacement et petites capitales d'emphase compris), remarques mises en avant (« Замечание »,
+  « Примечание ») en citation `>`. Les listes restent du texte, chaque élément sur sa ligne avec sa
+  marque imprimée (« I. », « 1. », « а) ») : la syntaxe de liste de Markdown renuméroterait et ne
+  connaît ni les chiffres romains ni les lettres cyrilliques. Un `*`, `#` ou `>` imprimé s'écrit
+  `\*`, `\#`, `\>`. Aucun HTML.
+- **À l'écran**, ces textes se lisent mis en forme (onglet des ordres, aperçu de publication, cartes
+  de traduction). À la relecture d'une page, chaque champ en Markdown a une bascule « Aperçu /
+  Modifier » : l'aperçu par défaut, la saisie en Markdown brut ; la valeur enregistrée est toujours
+  celle de la saisie.
+- **À la publication**, le service convertit ce Markdown en HTML (`<h3>` à `<h5>`, `<em>`,
+  `<strong>`, `<blockquote>`), après échappement de tout le texte : aucune balise, aucun code entre
+  crochets, aucune adresse ne vient du texte lui-même. Un Markdown mal formé reste du texte.
+- **Forme des articles.** Sites français et anglais : la langue du site seule (titre et traduction),
+  rien en russe. Site russe : titre « Приказ № 86 » (le titre de l'ordre pour un texte sans numéro),
+  texte en russe moderne, puis l'orthographe d'origine repliée sous « Текст в дореформенной
+  орфографии » (intertitre « Приказъ № 86. », texte ancien ; sans numéro ni titre ancien, l'intertitre
+  est omis). Un article déjà en ligne sous l'ancien
+  titre « Приказъ № 86. » est toujours rapproché de son ordre par son numéro ; son contenu n'est
+  remplacé qu'à la publication suivante.
+
+Les pages lues avant la version 1.4.0 restent assemblables : leurs segments de section rejoignent
+leur ordre, mais leurs intertitres (rangés alors dans `title`) ne sont pas dans le texte ; les relire
+ou les relancer les y remet.
 
 ### Exemple : texte suivi sur plusieurs pages
 

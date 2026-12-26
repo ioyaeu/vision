@@ -7,7 +7,10 @@ import { samePreparation } from "../lib/crop.js";
 import { FormState } from "../lib/form-state.js";
 import { formatDateTime, formatDuration } from "../lib/format.js";
 import { displayState, fieldErrors, neighbor, nextToReview, parseRaw } from "../lib/jobs.js";
+import { markdownFields } from "../lib/markdown.js";
 import { errorMessage } from "../lib/messages.js";
+import { createToggles, toggleView } from "../lib/preview-toggle.js";
+import { markdownView } from "../markdown-view.js";
 import { buildForm } from "../lib/schema-form.js";
 import { createPreparationTool } from "../preparation-tool.js";
 import { openRerunDialog } from "../rerun-dialog.js";
@@ -54,6 +57,8 @@ export function mount(root, ctx, route) {
   const consents = new Set();
   /** Champs dont le texte JSON est illisible : l'enregistrement attend leur correction. */
   const unreadable = new Set();
+  // Champs en Markdown : aperçu ou saisie, champ par champ, le temps de l'écran.
+  const toggles = createToggles();
 
   ctx.setTitle(t("review.title", { id }));
 
@@ -575,6 +580,7 @@ export function mount(root, ctx, route) {
       return;
     }
     form = buildForm(profile.schema, profile.labels ?? {}, locale);
+    const markdownNames = markdownFields(profile);
     const reviews = Array.isArray(job.reviews) ? job.reviews : [];
     const last = reviews.at(-1);
     // Page déjà relue : le service apparie les fiches de la relecture à celles de la proposition, par identité.
@@ -707,6 +713,40 @@ export function mount(root, ctx, route) {
       return { element, write };
     }
 
+    /** Bascule « Aperçu / Modifier » d'un champ en Markdown : deux boutons à deux états et l'aperçu. */
+    function markdownToggle(record, field, fieldId, area) {
+      const key = `${record.id}:${field.name}`;
+      const preview = h("div", { class: "field__preview", tabIndex: 0, role: "group", "aria-label": t("review.markdown.preview.label", { field: field.label }) });
+      const button = (kind) => h("button", {
+        type: "button", class: "btn btn--small", text: t(`review.markdown.${kind}`), dataset: { key: `markdown-${kind}-${fieldId}` },
+        onclick: () => apply(kind),
+      });
+      const previewButton = button("preview");
+      const editButton = button("edit");
+      const buttons = h("div", { class: "field__toggle", role: "group", "aria-label": t("review.markdown.toggle", { field: field.label }) }, previewButton, editButton);
+      const render = () => {
+        clear(preview).append(area.value.trim() === ""
+          ? h("p", { class: "field__preview-empty", text: t("review.field.empty") })
+          : markdownView(area.value));
+      };
+      const show = () => {
+        const shown = toggleView(toggles.get(key));
+        preview.hidden = !shown.previewShown;
+        area.hidden = !shown.editorShown;
+        previewButton.setAttribute("aria-pressed", String(shown.pressed.preview));
+        editButton.setAttribute("aria-pressed", String(shown.pressed.edit));
+      };
+      function apply(event) {
+        const result = toggles.apply(key, event);
+        show();
+        if (result.refreshPreview) render();
+        if (result.focusEditor) area.focus();
+      }
+      show();
+      render();
+      return { preview, buttons, editButton, apply };
+    }
+
     function fieldRow(record, field, fieldIndex) {
       const fieldId = `f-${record.id}-${fieldIndex}`;
       const mark = h("span", { class: "field__mark", hidden: true, text: t("review.field.modified") });
@@ -721,7 +761,8 @@ export function mount(root, ctx, route) {
           unreadable.delete(`${record.id}:${field.name}`);
           setError(null);
           decorate();
-          input.element.focus();
+          toggle?.apply("value");
+          (input.element.hidden ? toggle.editButton : input.element).focus();
         },
       });
       const origin = h("div", { class: "field__origin", id: `${fieldId}-origin`, hidden: true },
@@ -734,9 +775,12 @@ export function mount(root, ctx, route) {
       });
       input.element.addEventListener("focus", () => showHelp(field));
       input.element.addEventListener("blur", () => showHelp(null));
+      // Champ déclaré en Markdown par le profil : le même emplacement montre l'aperçu mis en forme ou la
+      // zone de saisie (Markdown brut). La valeur du formulaire reste celle de la zone de saisie.
+      const toggle = field.kind === "textarea" && markdownNames.includes(field.name) ? markdownToggle(record, field, fieldId, input.element) : null;
       const row = h("div", { class: `field field--${field.kind}` },
-        h("div", { class: "field__head" }, h("label", { for: fieldId, class: "field__label", text: field.label }), mark),
-        input.element, help, error, origin);
+        h("div", { class: "field__head" }, h("label", { for: fieldId, class: "field__label", text: field.label }), mark, toggle?.buttons),
+        toggle?.preview, input.element, help, error, origin);
 
       function describe() {
         const ids = [help && help.id, !error.hidden && error.id, !origin.hidden && origin.id].filter(Boolean);
@@ -764,6 +808,8 @@ export function mount(root, ctx, route) {
         row.classList.toggle("is-invalid", Boolean(message));
         if (message) input.element.setAttribute("aria-invalid", "true");
         else input.element.removeAttribute("aria-invalid");
+        // Une erreur se corrige dans la saisie : elle doit être visible.
+        if (message) toggle?.apply("error");
         describe();
       }
       decorate();

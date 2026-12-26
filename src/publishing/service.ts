@@ -122,7 +122,8 @@ export interface PublicationOverview {
   orphans: { id?: number; blockId: string; language: string; postId: number; link?: string; destinationId: number }[];
   counts: { blocks: number; published: number };
 }
-export interface ArticlePreview { language: string; title: string; html: string; date: string; categories: PublishCategory[]; parts: ArticlePart[] }
+/** `markup` : balisage des textes de l'aperçu (« markdown »), pour que l'écran les montre mis en forme. */
+export interface ArticlePreview { language: string; title: string; html: string; date: string; categories: PublishCategory[]; parts: ArticlePart[]; markup?: "markdown" }
 
 export interface Publishing {
   destinations(): DestinationView[];
@@ -992,7 +993,8 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       const rendered = renderArticle(context.template, context.profile.assembly!, language, block);
       if (!rendered.ok) throw new PublishingError(409, "not_ready", "Cet article ne peut pas encore être rendu.", { blockers: rendered.blockers });
       const { title, html, date, categories, parts } = rendered.article;
-      return { language, title, html, date, categories, parts };
+      const markup = context.profile.assembly!.markup;
+      return { language, title, html, date, categories, parts, ...(markup !== undefined && { markup }) };
     },
 
     request,

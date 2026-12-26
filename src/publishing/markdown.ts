@@ -1,0 +1,35 @@
+// Sous-ensemble fermé de Markdown rendu en HTML d'article. L'analyse est celle du navigateur, le même
+// fichier (web/assets/js/lib/markdown.js, module pur sans document) : ce que l'écran montre mis en forme
+// et ce qui part sur le site ont la même structure. Ici, l'arbre devient du HTML.
+//
+// Sûreté : le texte ne passe dans la sortie que par escapeText ; les seules balises écrites sont celles de
+// ce fichier, sans attribut. Aucune entrée n'est une erreur : un Markdown mal formé reste du texte.
+import { parseInline, parseMarkdown } from "../../web/assets/js/lib/markdown.js";
+import type { InlineNode } from "../../web/assets/js/lib/markdown.js";
+import { escapeText } from "./escape.ts";
+
+/**
+ * Niveaux des titres « # », « ## », « ### ». Le titre de l'article est le h1 de la page, l'intertitre du
+ * gabarit un h2 : les titres du texte viennent dessous, sans jamais se confondre avec lui.
+ */
+const HEADING_TAGS = ["h3", "h4", "h5"] as const;
+
+/** HTML d'une suite de nœuds. Itératif : la profondeur est bornée (italique dans gras, ou l'inverse). */
+const inlineHtml = (nodes: InlineNode[]): string =>
+  nodes.map((node) => (node.type === "text" ? escapeText(node.text) : `<${node.type}>${inlineHtml(node.children)}</${node.type}>`)).join("");
+
+/** Italique, gras et échappements d'une ligne ; le reste est échappé. Toute balise ouverte est fermée, dans l'ordre. */
+export const markdownInline = (line: string): string => inlineHtml(parseInline(line));
+
+/**
+ * Blocs HTML d'un texte, dans l'ordre : un titre, une citation (les lignes « > » qui se suivent, un
+ * paragraphe par ligne) ou un paragraphe par ligne non vide. Un texte sans marque rend exactement les
+ * paragraphes échappés d'avant.
+ */
+export function markdownBlocks(text: string): string[] {
+  return parseMarkdown(text).map((block) => {
+    if (block.type === "quote") return `<blockquote>${block.paragraphs.map((paragraph) => `<p>${inlineHtml(paragraph)}</p>`).join("")}</blockquote>`;
+    const tag = block.type === "heading" ? HEADING_TAGS[block.level - 1]! : "p";
+    return `<${tag}>${inlineHtml(block.children)}</${tag}>`;
+  });
+}

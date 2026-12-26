@@ -1,0 +1,167 @@
+// Sous-ensemble fermé de Markdown des textes d'un profil qui le déclare (« markup » de ses règles
+// d'assemblage). Module pur, sans document : le MÊME fichier sert au navigateur (affichage mis en forme) et
+// au service (HTML des articles, src/publishing/markdown.ts), pour que les deux lisent la même structure.
+//
+// Ce qui est reconnu, et rien d'autre :
+//   - en début de ligne : « # », « ## », « ### » suivis d'une espace (titres) ; « > » (citation, pour une
+//     remarque mise en avant) ;
+//   - dans une ligne : « *italique* », « **gras** », « ***les deux*** » ;
+//   - « \ » devant « * », « # », « > » ou « \ » : le caractère lui-même, tel qu'il est imprimé.
+// Tout le reste est du texte : une ligne non vide est un paragraphe, une liste garde ses marques imprimées
+// (« I. », « 1. », « а) »), il n'y a ni lien, ni image, ni tableau, ni code, ni HTML.
+//
+// L'analyse rend un arbre de données, jamais du HTML : c'est à l'appelant d'échapper (service) ou de poser
+// le texte par textContent (navigateur). Une marque sans sa paire reste un caractère : aucune entrée n'est
+// une erreur. Le parcours se fait caractère par caractère, sans expression rationnelle à retour arrière :
+// le temps est linéaire dans la longueur du texte.
+
+const MAX_HEADING = 3;
+const ESCAPABLE = "\\*#>";
+const KINDS = { 1: "em", 2: "strong" };
+const isSpace = (character) => character === undefined || /\s/.test(character);
+
+/** Lignes non vides d'un texte, sans leurs espaces de bord : une ligne, un bloc. */
+export const linesOf = (text) => String(text ?? "").split(/[\r\n]+/).map((line) => line.trim()).filter((line) => line !== "");
+
+/** Ajoute un nœud à une liste ; deux textes qui se suivent n'en font qu'un. */
+function push(nodes, node) {
+  const last = nodes[nodes.length - 1];
+  if (node.type === "text" && last?.type === "text") last.text += node.text;
+  else nodes.push(node);
+}
+
+/**
+ * Italique, gras et échappements d'une ligne : liste de nœuds `{ type: "text", text }` et
+ * `{ type: "em" | "strong", children }`, toujours bien imbriqués.
+ */
+export function parseInline(line) {
+  const root = [];
+  // Marques ouvertes, de l'extérieur vers l'intérieur : taille (1 : italique, 2 : gras) et contenu en cours.
+  const open = [];
+  let text = "";
+  const target = () => (open.length > 0 ? open[open.length - 1].children : root);
+  const flush = () => {
+    if (text !== "") push(target(), { type: "text", text });
+    text = "";
+  };
+  /** Une marque jamais fermée redevient ses astérisques, suivis de son contenu, dans ce qui l'entoure. */
+  const abandon = () => {
+    const frame = open.pop();
+    const into = target();
+    push(into, { type: "text", text: "*".repeat(frame.size) });
+    for (const node of frame.children) push(into, node);
+  };
+  /** Une marque : ferme la marque ouverte de sa taille, sinon en ouvre une, sinon reste un caractère. */
+  const mark = (size, canOpen, canClose) => {
+    const found = open.findLastIndex((frame) => frame.size === size);
+    if (found !== -1 && canClose) {
+      flush();
+      // Une marque ouverte après celle-ci et jamais fermée (croisement) reste littérale.
+      while (open.length > found + 1) abandon();
+      const frame = open.pop();
+      push(target(), { type: KINDS[size], children: frame.children });
+    } else if (found === -1 && canOpen) {
+      flush();
+      open.push({ size, children: [] });
+    } else text += "*".repeat(size);
+  };
+
+  let index = 0;
+  while (index < line.length) {
+    const character = line[index];
+    if (character === "\\" && index + 1 < line.length && ESCAPABLE.includes(line[index + 1])) {
+      text += line[index + 1];
+      index += 2;
+    } else if (character === "*") {
+      let end = index;
+      while (line[end] === "*") end += 1;
+      const run = end - index;
+      // Ouvrante : suivie d'un caractère visible ; fermante : précédée d'un caractère visible (« 2 * 3 » reste tel quel).
+      const canOpen = !isSpace(line[end]);
+      const canClose = index > 0 && !isSpace(line[index - 1]);
+      if (run === 1 || run === 2) mark(run, canOpen, canClose);
+      else if (run === 3) {
+        // Gras et italique ensemble : la marque intérieure se ferme la première.
+        const inner = open.length > 0 ? open[open.length - 1].size : 1;
+        const order = canClose && open.length > 0 ? [inner, inner === 1 ? 2 : 1] : [2, 1];
+        for (const size of order) mark(size, canOpen, canClose);
+      } else text += line.slice(index, end);
+      index = end;
+    } else {
+      text += character;
+      index += 1;
+    }
+  }
+  flush();
+  while (open.length > 0) abandon();
+  return root;
+}
+
+/** Niveau (1 à 3) et texte d'une ligne de titre ; null si la ligne n'en est pas une. */
+function headingOf(line) {
+  let level = 0;
+  while (line[level] === "#") level += 1;
+  if (level < 1 || level > MAX_HEADING || (line[level] !== " " && line[level] !== "\t")) return null;
+  const text = line.slice(level).trim();
+  return text === "" ? null : { level, text };
+}
+
+/**
+ * Blocs d'un texte, dans l'ordre : `{ type: "heading", level, children }`, `{ type: "quote", paragraphs }`
+ * (les lignes « > » qui se suivent, un paragraphe par ligne) ou `{ type: "paragraph", children }` par ligne
+ * non vide.
+ */
+export function parseMarkdown(text) {
+  const blocks = [];
+  let quote = null;
+  for (const line of linesOf(text)) {
+    if (line[0] === ">") {
+      const inside = line.slice(1).trim();
+      if (inside === "") continue;
+      if (!quote) blocks.push(quote = { type: "quote", paragraphs: [] });
+      quote.paragraphs.push(parseInline(inside));
+      continue;
+    }
+    quote = null;
+    const heading = headingOf(line);
+    blocks.push(heading ? { type: "heading", level: heading.level, children: parseInline(heading.text) } : { type: "paragraph", children: parseInline(line) });
+  }
+  return blocks;
+}
+
+/** Blocs d'un texte sans balisage : un paragraphe par ligne non vide, rien d'interprété. */
+export const plainBlocks = (text) => linesOf(text).map((line) => ({ type: "paragraph", children: [{ type: "text", text: line }] }));
+
+/**
+ * Champs de texte d'une page que le profil déclare en Markdown : le texte assemblé et les textes
+ * supplémentaires, quand ses règles d'assemblage portent « markup »: "markdown" ; aucun sinon.
+ */
+export function markdownFields(profile) {
+  const rules = profile?.assembly;
+  if (!rules || rules.markup !== "markdown") return [];
+  return [rules.textField, ...(Array.isArray(rules.extraTextFields) ? rules.extraTextFields : [])].filter((field) => typeof field === "string");
+}
+
+// Repère d'une partie dans le texte d'un bloc : un caractère à usage privé, que l'affichage remplace par le
+// lien vers la page. Un texte qui en contiendrait déjà un le perd (il ne s'imprime pas).
+export const PART_MARK = "\uE000";
+const BLOCK_PREFIX = /^(?:#{1,3}[ \t]+|>[ \t]*)/;
+
+/**
+ * Texte d'un bloc où chaque partie non vide est précédée de son repère, dans l'ordre : le n-ième repère
+ * rencontré désigne la n-ième partie rendue dans `marked`. Devant un titre ou une citation, le repère passe
+ * après la marque de ligne, qui doit rester en tête de ligne.
+ */
+export function markParts(parts) {
+  let text = "";
+  const marked = [];
+  for (const part of Array.isArray(parts) ? parts : []) {
+    const body = String(part?.text ?? "").replaceAll(PART_MARK, "");
+    if (body === "") continue;
+    const separator = String(part?.separator ?? "").replaceAll(PART_MARK, "");
+    const prefix = text === "" || /[\r\n]$/.test(text + separator) ? BLOCK_PREFIX.exec(body)?.[0] ?? "" : "";
+    text += separator + prefix + PART_MARK + body.slice(prefix.length);
+    marked.push(part);
+  }
+  return { text, marked };
+}

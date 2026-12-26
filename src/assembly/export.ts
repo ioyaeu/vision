@@ -11,6 +11,7 @@ const REASONS: Record<UncertaintyReason, string> = {
   continuation_with_heading: "le segment se dit « suite » et porte pourtant un en-tête",
   continuation_mismatch: "les deux pages se contredisent : l'une dit que le texte continue, l'autre que non",
   unfinished: "le dernier segment dit que le texte continue, et aucune page ne le suit",
+  heading_before_end: "un en-tête ouvre le bloc suivant alors que celui-ci n'a ni date ni lieu de fin",
   conflicting_key: "deux parties du bloc donnent des valeurs différentes pour un même champ ; la première est gardée",
 };
 const RULE = "=".repeat(60);
