@@ -106,7 +106,9 @@ describe("variantes de graphie", () => {
     assert.deepEqual(lines.map((line) => line.target), ["terme 0", "terme 29"]);
     assert.equal(matches.length, 2);
     console.log(`glossaire aux bornes : ${elapsed.toFixed(0)} ms, tas ${grown.toFixed(1)} Mo de plus`);
-    assert.ok(elapsed < 5000, `${elapsed} ms`);
+    // Garde contre un coût qui s'emballe ou un arrêt du processus, pas mesure de vitesse : la suite tourne en
+    // parallèle et ce premier passage prend de 2 à 6 s selon la charge de la machine.
+    assert.ok(elapsed < 30_000, `${elapsed} ms`);
     assert.ok(grown < 400, `${grown} Mo`);
   });
 
