@@ -448,13 +448,15 @@ elle a changé depuis, un bandeau le dit.
 | `POST /documents/:id/pages` | ajoute des pages à la suite : `{"pages": [...]}` ; une image déjà dans le document rend son travail existant (et garde sa préparation) |
 | `GET /documents/:id/blocks` | blocs assemblés du document, recalculés à chaque appel : `blocks` (identifiant, titre, texte, `sha256`, `parts` avec la page de provenance, `uncertain` avec le motif et la page en cause, `transforms` avec leur état ; `extraTexts` quand le profil assemble d'autres champs de texte), `transforms` (celles que déclare le profil, puis celles qu'il ne déclare plus mais dont un résultat est gardé, marquées `retired`), `extraTextFields` et `transformTargets` (par transformation, la cible résolue : `provider`, `model`, `local` ; `null` si aucun fournisseur ne convient) ; `404 no_assembly` si le profil ne déclare pas d'assemblage |
 | `GET /documents/:id/blocks.txt`, `GET /documents/:id/blocks.json` | export des blocs : texte lu et transformations qui ont un résultat, chacune marquée comme reconstruction, et comme périmée ou tirée d'un bloc incertain quand c'est le cas |
-| `POST /documents/:id/blocks/:blockId/transforms/:transformId` | met en file la transformation du bloc ; corps facultatif `{"provider"?, "model"?}` ; `202`, `409 conflict` si elle attend ou tourne déjà, `409 empty_block` si le bloc n'a pas de texte, `400 unsupported_provider` si le fournisseur ne transforme pas de texte |
+| `POST /documents/:id/blocks/:blockId/transforms/:transformId` | met en file la transformation du bloc ; corps facultatif `{"provider"?, "model"?, "replaceManual"?}` ; `202`, `409 conflict` si elle attend ou tourne déjà, `409 manual_correction` si le résultat a été corrigé à la main et que `replaceManual` n'est pas `true`, `409 empty_block` si le bloc n'a pas de texte, `400 unsupported_provider` si le fournisseur ne transforme pas de texte |
 | `POST /documents/:id/blocks/:blockId/transforms/:transformId/cancel` | annule une transformation en attente ou en cours |
+| `PUT /documents/:id/blocks/:blockId/transforms/:transformId/correction` | enregistre une correction manuelle du résultat gardé, à côté de lui : `{"outputs": {"title"?, "text", "signature"?}}`, un texte par sortie que le bloc demande (`{"text"}` pour une transformation à texte seul), 1 Mio au plus ; rien n'est transmis à un fournisseur ; `200`, `400 invalid_correction` (détails `{reason, field}`), `409 no_result` sans résultat à corriger, `409 conflict` si un calcul attend ou tourne |
+| `DELETE /documents/:id/blocks/:blockId/transforms/:transformId/correction` | retire la correction : le résultat du modèle est de nouveau lu ; `404` sans correction |
 | `DELETE /documents/:id/blocks/:blockId/transforms/:transformId` | efface le résultat gardé d'une transformation, déclarée ou retirée du profil ; `409 conflict` si elle attend ou tourne, `404` sans résultat |
 | `GET /destinations`, `POST /destinations` | destinations de publication ; corps `{"name", "baseUrl", "account", "sites": {"<langue>": {"path", "blogId", "categories"?}}}` ; `baseUrl` en HTTPS ; le jeton n'est jamais rendu (`token: {present, updatedAt?, unreadable?}`) |
 | `PUT /destinations/:id[?publications=forget]`, `DELETE /destinations/:id[?publications=forget]` | modifie ou supprime ; si l'origine de l'adresse ou le compte changent, le jeton est effacé et la réponse porte `tokenCleared: true` ; `409 destination_in_use` si des articles y sont rattachés et que la destination est supprimée ou que son adresse change, sauf `publications=forget` (les liens sont oubliés, rien n'est supprimé sur le site) ; un refus `400` nomme le champ (`details: {field, language?}`) |
 | `POST /destinations/discover`, `POST /destinations/:id/discover` | sites du réseau proposés : `{sites: [{language \| null, path, blogId, name, categories}]}` ; le premier prend `{"baseUrl", "account", "token"}` et n'enregistre rien ; `502 site_no_listing`, `502 site_auth` ; rien n'est écrit sur le site |
-| `POST /documents/:id/blocks/translations` | met en file les traductions manquantes, périmées ou en erreur : `{"blockIds"?, "includeUncertain"?}` ; sans `blockIds`, les blocs incertains ou incomplets sont laissés de côté (`skipped`) ; `202 {queued, skipped}`, `409 no_translation` |
+| `POST /documents/:id/blocks/translations` | met en file les traductions manquantes, périmées ou en erreur : `{"blockIds"?, "includeUncertain"?}` ; sans `blockIds`, les blocs incertains ou incomplets sont laissés de côté (`skipped`) ; une traduction corrigée à la main n'est jamais relancée par lot, elle est nommée (`manual`) ; `202 {queued, skipped, manual}`, `409 no_translation` |
 | `PUT /destinations/:id/token`, `DELETE /destinations/:id/token` | enregistre (`{"token": "…"}`) ou supprime le mot de passe d'application ; comme toute écriture d'une destination, depuis le poste du service seulement |
 | `POST /destinations/:id/test` | compte reconnu et rôles sur chaque site (`{ok, account, blogIds, sites: [{language, path, ok, blog, roles \| code, message}]}`) ; `blog` et `blogIds` : correspondance chemin ↔ identifiant de site `verified`, `unverified` ou `conflict` (`ok` est alors faux) ; rien n'est écrit sur le site |
 | `GET /documents/:id/publication[?destination=<id>]` | par bloc et par langue : `state`, titre qui serait envoyé, `blockers`, état de la traduction, article connu, dernière issue non aboutie ; `orphans`, `counts` ; n'appelle jamais le site ; `404 no_publish` si le profil ne publie pas |
@@ -824,7 +826,23 @@ signale s'ils sont incomplets. Une carte montre le titre qu'aura l'article dans 
 bloc, les langues manquantes, périmées ou en erreur ; « Traduire tous les ordres complets (n) », en
 tête de l'onglet, fait de même pour tous les blocs, en laissant de côté et en nommant les blocs
 incertains ou incomplets, qu'une case permet d'inclure (`POST /documents/:id/blocks/translations`,
-corps `{"blockIds"?, "includeUncertain"?}`, réponse `{queued, skipped}`).
+corps `{"blockIds"?, "includeUncertain"?}`, réponse `{queued, skipped, manual}`).
+
+**Corriger une traduction à la main.** Chaque carte qui a un résultat porte une bascule « Aperçu /
+Modifier ». « Modifier » montre une zone de saisie par sortie (titre, texte, signature quand le bloc
+les demande), en Markdown brut ; « Enregistrer » garde la correction à côté du résultat du modèle,
+qui n'est jamais écrasé. C'est la correction qui est ensuite affichée (« corrigée à la main le … »),
+exportée et publiée ; enregistrée après une publication, elle rend l'article à republier. « Revenir
+à la traduction du modèle » la retire. Les règles sont celles d'une réponse du modèle (aucune sortie
+vide ni inattendue), et un titre ou une signature tient sur une ligne de 300 caractères au plus. Si
+le texte, le titre ou le glossaire change ensuite, la correction est périmée comme l'aurait été le
+résultat du modèle : elle bloque la publication, reste visible et modifiable, et se réenregistre
+pour être déclarée à jour. « Refaire » sur une traduction corrigée demande confirmation — le nouveau
+résultat remplacera la correction — et une relance de lot ne touche jamais une correction : elle la
+saute et le dit. Une saisie non enregistrée survit à la bascule et aux rafraîchissements ; quitter
+l'onglet avec une saisie en cours demande confirmation. Version 12 de la base : quatre colonnes
+ajoutées à `block_transforms` (`manual`, `manual_outputs`, `manual_sha256`, `manual_at`), aucun
+résultat réécrit.
 
 **Sorties nommées.** Une transformation peut déclarer plusieurs sorties, rendues par UN SEUL appel
 au modèle : `"outputs": {"title": {"source": "title"}, "text": {}}`. Chaque sortie transforme le

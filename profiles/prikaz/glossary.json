@@ -2,6 +2,7 @@
   {"source": "скаут", "targets": {"fr": "scout", "en": "scout"}, "note": "à valider"},
   {"source": "разведчик", "targets": {"fr": "éclaireur", "en": "scout"}, "note": "à valider — au sens scout du mot"},
   {"source": "скаутмастер", "targets": {"fr": "scoutmestre", "en": "scoutmaster"}},
+  {"source": "скаутмастор", "targets": {"fr": "scoutmestre", "en": "scoutmaster"}},
   {"source": "Старший Русский Скаут", "targets": {"fr": "Grand Chef Scout russe", "en": "Chief Russian Scout"}, "note": "anglais à valider"},
   {"source": "дружина", "targets": {"fr": "groupe", "en": "group"}, "note": "anglais à valider — unité réunissant plusieurs troupes d'un même lieu, entre la troupe (отряд) et la section (отдел) ; ne pas l'appliquer au mot courant \"группа\""},
   {"source": "отряд", "targets": {"fr": "troupe", "en": "troop"}},

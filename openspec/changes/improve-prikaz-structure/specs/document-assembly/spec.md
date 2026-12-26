@@ -60,3 +60,102 @@ Le système SHALL garder avec un bloc sa signature et sa forme en orthographe d'
 #### Scenario: Signatures contradictoires
 - **WHEN** deux segments d'un même bloc portent des signatures différentes
 - **THEN** le bloc est marqué incertain et garde la première
+
+### Requirement: Correction manuelle d'un résultat de transformation
+Le système SHALL permettre d'enregistrer, pour un résultat de transformation gardé, une correction saisie à la main, gardée à côté du résultat du modèle sans le modifier. Elle SHALL être lue à sa place partout où il est lu (blocs, exports, article et son empreinte) et pouvoir être retirée. Rien n'est transmis à un fournisseur.
+
+#### Scenario: Correction enregistrée
+- **WHEN** une correction valide est enregistrée pour une traduction à jour
+- **THEN** le bloc rend le texte et les sorties corrigés, marqués comme corrigés à la main avec la date, et le résultat du modèle est toujours gardé
+
+#### Scenario: Retour au résultat du modèle
+- **WHEN** la correction est retirée
+- **THEN** le bloc rend de nouveau le résultat du modèle, sans marque de correction
+
+#### Scenario: Exports
+- **WHEN** un bloc corrigé est exporté en texte ou en JSON
+- **THEN** l'export porte le texte corrigé et dit qu'il a été corrigé à la main
+
+#### Scenario: Article déjà publié
+- **WHEN** une correction est enregistrée après la publication de l'article du bloc
+- **THEN** l'empreinte de l'article rendu diffère de celle envoyée, et l'article est à republier
+
+#### Scenario: Aucun résultat à corriger
+- **WHEN** une correction est demandée pour une transformation sans résultat gardé, ou pendant qu'un calcul attend ou tourne
+- **THEN** elle est refusée et rien n'est écrit
+
+#### Scenario: Identité du bloc changée
+- **WHEN** l'en-tête d'un bloc corrigé change
+- **THEN** le nouveau bloc n'hérite ni du résultat ni de la correction
+
+### Requirement: Validation d'une correction
+Le système SHALL appliquer à une correction les règles d'une réponse du modèle : ses clés sont exactement les sorties que le bloc demande, chacune un texte non vide. Une sortie tirée d'un champ du bloc (titre, signature) SHALL de plus tenir sur une ligne de 300 caractères au plus. Un refus SHALL dire son motif et nommer la sortie en cause.
+
+#### Scenario: Texte vide
+- **WHEN** une correction laisse vide une sortie demandée
+- **THEN** elle est refusée, la sortie est nommée, rien n'est écrit
+
+#### Scenario: Titre sur plusieurs lignes
+- **WHEN** une correction donne un titre qui contient un saut de ligne, ou de plus de 300 caractères
+- **THEN** elle est refusée et le titre est nommé
+
+#### Scenario: Sortie non demandée
+- **WHEN** une correction donne un titre pour un bloc sans titre propre
+- **THEN** elle est refusée
+
+#### Scenario: Transformation à texte seul
+- **WHEN** la transformation ne déclare pas de sorties nommées
+- **THEN** la correction est un texte, sous la clé « text »
+
+### Requirement: Péremption d'une correction
+Une correction SHALL se périmer selon la règle d'empreinte d'un résultat du modèle : texte du bloc, champ source d'une sortie, entrée appliquée du glossaire. Périmée, elle SHALL bloquer la publication comme un résultat périmé, rester gardée, lisible et modifiable. La réenregistrer SHALL la rattacher à l'empreinte courante.
+
+#### Scenario: La source change
+- **WHEN** le texte du bloc change après la correction
+- **THEN** la traduction est périmée, la correction est toujours rendue, et l'article ne peut pas être rendu
+
+#### Scenario: Déclarée à jour
+- **WHEN** la correction périmée est réenregistrée, modifiée ou non
+- **THEN** la traduction est à jour
+
+#### Scenario: Sortie apparue
+- **WHEN** le bloc reçoit un titre après la correction
+- **THEN** la correction est périmée, et la réenregistrer demande aussi le titre
+
+### Requirement: Relance du modèle sur un résultat corrigé
+Le système SHALL refuser de relancer une transformation dont le résultat porte une correction manuelle, sauf demande explicite (`replaceManual`). Sur demande explicite, la correction SHALL rester lue jusqu'à l'écriture du nouveau résultat, qui la remplace ; un calcul en échec ou annulé SHALL la laisser en place. Une relance de lot SHALL sauter les résultats corrigés et les nommer dans sa réponse.
+
+#### Scenario: Relance sans demande explicite
+- **WHEN** la transformation d'un bloc corrigé est relancée sans `replaceManual`
+- **THEN** la demande est refusée (409 `manual_correction`) et rien n'est mis en file
+
+#### Scenario: Relance explicite aboutie
+- **WHEN** elle est relancée avec `replaceManual` et que le modèle rend un résultat
+- **THEN** ce résultat est gardé et la correction n'existe plus
+
+#### Scenario: Relance explicite en échec
+- **WHEN** elle est relancée avec `replaceManual` et que le calcul échoue
+- **THEN** la correction est toujours rendue, et une nouvelle relance demande de nouveau `replaceManual`
+
+#### Scenario: Relance de lot
+- **WHEN** les traductions manquantes ou périmées d'un document sont mises en file et qu'une traduction périmée est corrigée à la main
+- **THEN** elle n'est pas mise en file, sa correction est gardée, et la réponse la nomme
+
+### Requirement: Routes de correction
+Le service SHALL offrir `PUT /documents/:id/blocks/:blockId/transforms/:transformId/correction` (corps `{"outputs": {…}}`, 1 Mio au plus) et `DELETE` à la même adresse, sous les mêmes contrôles que toute écriture : en-tête Host local, origine autorisée, `Sec-Fetch-Site`, corps borné.
+
+#### Scenario: Enregistrement par l'API
+- **WHEN** une correction valide est envoyée
+- **THEN** la réponse est 200 avec l'état de la transformation, correction comprise
+
+#### Scenario: Refus désigné
+- **WHEN** une sortie est refusée
+- **THEN** la réponse est 400 `invalid_correction` et ses détails portent le motif et le nom de la sortie
+
+#### Scenario: Requête d'une autre origine
+- **WHEN** l'écriture vient d'une origine non autorisée ou d'un autre site
+- **THEN** elle est refusée (403) et rien n'est écrit
+
+#### Scenario: Corps trop gros
+- **WHEN** le corps dépasse la borne
+- **THEN** la réponse est 413 et rien n'est écrit

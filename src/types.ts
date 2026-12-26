@@ -406,7 +406,17 @@ export interface TransformResult {
   stale: boolean;
   /** Le bloc était incertain quand il a été transformé. */
   uncertain: boolean;
+  /**
+   * Présent : `text` et `outputs` sont une correction saisie à la main, enregistrée à côté du résultat du
+   * modèle (jamais écrasé) ; `sourceSha256` et `stale` sont alors ceux de la correction. Fournisseur, modèle
+   * et date restent ceux du résultat du modèle qu'elle corrige.
+   */
+  manual?: { at: string };
 }
+/** Issue de l'enregistrement d'une correction ; « invalid » dit le motif (`reason`) et nomme la sortie en cause (`field`) quand il y en a une. */
+export type SaveCorrectionResult =
+  | { outcome: "saved" | "missing" | "busy" | "no_result" }
+  | { outcome: "invalid"; reason: string; field?: string; message: string };
 export interface BlockTransform {
   id: string;
   state: TransformState;
@@ -451,15 +461,28 @@ export interface DocumentBlocks {
 export interface BlockStore {
   /** Blocs recalculés à chaque appel (relecture d'abord) ; null : document inconnu. */
   list(documentId: number): DocumentBlocks | null;
-  /** Met en file ; « busy » : déjà en attente ou en cours ; « missing » : document, bloc ou transformation inconnus. */
-  request(documentId: number, blockId: string, transformId: string, target: { provider: string; model?: string }): "queued" | "busy" | "missing";
+  /**
+   * Met en file ; « busy » : déjà en attente ou en cours ; « missing » : document, bloc ou transformation
+   * inconnus ; « manual » : le résultat porte une correction manuelle et `replaceManual` n'est pas donné —
+   * rien n'est mis en file. Avec `replaceManual`, la correction reste lue jusqu'au nouveau résultat, qui la remplace.
+   */
+  request(documentId: number, blockId: string, transformId: string, target: { provider: string; model?: string }, options?: { replaceManual?: boolean }): "queued" | "busy" | "missing" | "manual";
   /** false si rien n'est en attente ni en cours ; interrompt l'appel en cours. */
   cancel(documentId: number, blockId: string, transformId: string): boolean;
   /**
    * Met en file, pour chaque bloc désigné (tous par défaut), les transformations désignées qui manquent,
-   * sont périmées ou en erreur. Rend ce qui a été mis en file ; un bloc sans rien à transformer est ignoré.
+   * sont périmées ou en erreur. Rend ce qui a été mis en file (`queued`) ; un bloc sans rien à transformer
+   * est ignoré. Un résultat corrigé à la main n'est jamais relancé par lot : il est sauté et nommé (`manual`).
    */
-  requestMany(documentId: number, options: { blockIds?: string[]; transformIds: string[]; target: (transformId: string) => { provider: string; model?: string } | null }): { blockId: string; transformId: string }[] | null;
+  requestMany(documentId: number, options: { blockIds?: string[]; transformIds: string[]; target: (transformId: string) => { provider: string; model?: string } | null }): Record<"queued" | "manual", { blockId: string; transformId: string }[]> | null;
+  /**
+   * Enregistre une correction manuelle des sorties que ce bloc demande aujourd'hui, à côté du résultat du
+   * modèle, et la rattache à l'empreinte courante de la source (elle est donc à jour). Rien ne part à un
+   * fournisseur. « no_result » : aucun résultat du modèle à corriger ; « busy » : un calcul attend ou tourne.
+   */
+  saveCorrection(documentId: number, blockId: string, transformId: string, outputs: unknown): SaveCorrectionResult;
+  /** Retire la correction : le résultat du modèle est de nouveau lu. « missing » : aucune correction. */
+  removeCorrection(documentId: number, blockId: string, transformId: string): "removed" | "busy" | "missing";
   /** Efface le résultat gardé (transformation déclarée ou retirée) ; « busy » : un calcul attend ou tourne ; « missing » : rien à effacer. */
   deleteResult(documentId: number, blockId: string, transformId: string): "deleted" | "busy" | "missing";
 }

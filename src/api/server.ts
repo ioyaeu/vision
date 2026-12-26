@@ -705,7 +705,9 @@ function presetReply(result: PresetResult, created: boolean): Result {
 
 const BLOCK_ID = /^j[1-9]\d{0,14}-s[1-9]\d{0,5}$/;
 const TRANSFORM_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const TRANSFORM_KEYS = ["provider", "model"];
+const TRANSFORM_KEYS = ["provider", "model", "replaceManual"];
+/** Corps d'une correction manuelle : les textes d'un bloc, titre et signature compris. */
+const MAX_CORRECTION_BYTES = 1024 * 1024;
 
 function blocksOf(deps: ApiDeps): BlockStore {
   if (!deps.store.blocks) throw notFound("Blocs indisponibles.");
@@ -793,10 +795,15 @@ const requestTransform: Handler = async (context) => {
   if (!isObject(body)) throw invalid("Un objet JSON est attendu.");
   const unknown = Object.keys(body).find((key) => !TRANSFORM_KEYS.includes(key));
   if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
-  const target = transformTarget(context.deps, view, transform, targetFields(body));
+  const { replaceManual = false, ...where } = body;
+  if (typeof replaceManual !== "boolean") throw invalid("« replaceManual » est un booléen.");
+  const target = transformTarget(context.deps, view, transform, targetFields(where));
   if (Object.keys(requestedSources(transform, block)).length === 0) throw new HttpError(409, "empty_block", "Ce bloc n'a pas de texte à transformer.");
-  const outcome = blocksOf(context.deps).request(view.documentId, block.id, transform.id, target);
+  const outcome = blocksOf(context.deps).request(view.documentId, block.id, transform.id, target, { replaceManual });
   if (outcome === "missing") throw notFound("Bloc introuvable : les pages ont peut-être changé depuis.");
+  if (outcome === "manual") {
+    throw new HttpError(409, "manual_correction", "Ce résultat a été corrigé à la main : la relance remplacerait la correction. Confirmez avec « replaceManual ».");
+  }
   if (outcome === "busy") throw new HttpError(409, "conflict", "Cette transformation est déjà en attente ou en cours pour ce bloc.");
   return [202, transformReply(context.deps, view.documentId, block.id, transform.id)];
 };
@@ -826,11 +833,42 @@ const requestTranslations: Handler = async (context) => {
   const doubtful = (block: DocumentBlock) => block.uncertain.length > 0 || Object.values(block.extraTexts ?? {}).some((extra) => !extra.complete);
   const chosen = view.blocks.filter((block) => (wanted ? wanted.includes(block.id) : includeUncertain || !doubtful(block)));
   const skipped = wanted || includeUncertain ? [] : view.blocks.filter(doubtful).map((block) => block.id);
-  const queued = chosen.length === 0 ? [] : blocksOf(context.deps).requestMany(view.documentId, {
+  const requested = chosen.length === 0 ? null : blocksOf(context.deps).requestMany(view.documentId, {
     blockIds: chosen.map((block) => block.id), transformIds: translations,
     target: (id) => transformTarget(context.deps, view, view.transforms.find((transform) => transform.id === id)!, {}),
-  }) ?? [];
-  return [202, { queued, skipped }];
+  });
+  // `manual` : traductions corrigées à la main, périmées ou en erreur, qu'un lot ne relance jamais.
+  return [202, { queued: requested?.queued ?? [], skipped, manual: requested?.manual ?? [] }];
+};
+
+/**
+ * Enregistre une correction manuelle des sorties d'une transformation pour un bloc, à côté du résultat du
+ * modèle. Rien n'est transmis à un fournisseur ; la correction est rattachée à la source telle qu'elle est.
+ */
+const saveCorrection: Handler = async (context) => {
+  const { view, block, transform } = findTransform(context);
+  const body = await readJson(context.req, MAX_CORRECTION_BYTES);
+  if (!isObject(body)) throw invalid("Un objet JSON est attendu.");
+  const unknown = Object.keys(body).find((key) => key !== "outputs");
+  if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
+  if (!isObject(body.outputs)) throw invalid("« outputs » est un objet : un texte par sortie.");
+  const result = blocksOf(context.deps).saveCorrection(view.documentId, block.id, transform.id, body.outputs);
+  if (result.outcome === "invalid") {
+    throw new HttpError(400, "invalid_correction", `Correction refusée : ${result.message}`, { reason: result.reason, ...(result.field !== undefined && { field: result.field }) });
+  }
+  if (result.outcome === "missing") throw notFound("Bloc introuvable : les pages ont peut-être changé depuis.");
+  if (result.outcome === "no_result") throw new HttpError(409, "no_result", "Aucun résultat à corriger pour ce bloc : lancez d'abord la transformation.");
+  if (result.outcome === "busy") throw new HttpError(409, "conflict", "Cette transformation attend ou tourne : annulez-la d'abord.");
+  return [200, transformReply(context.deps, view.documentId, block.id, transform.id)];
+};
+
+/** Retire la correction manuelle : le résultat du modèle, resté intact, est de nouveau lu. */
+const removeCorrection: Handler = (context) => {
+  const { view, block, transform } = findTransform(context);
+  const outcome = blocksOf(context.deps).removeCorrection(view.documentId, block.id, transform.id);
+  if (outcome === "missing") throw notFound("Aucune correction manuelle pour cette transformation.");
+  if (outcome === "busy") throw new HttpError(409, "conflict", "Cette transformation attend ou tourne : annulez-la d'abord.");
+  return [200, transformReply(context.deps, view.documentId, block.id, transform.id)];
 };
 
 /** Titre qu'aurait chaque bloc dans chaque langue du gabarit de publication, et d'où il vient ; absent sans gabarit. */
@@ -1005,6 +1043,7 @@ const routes: [RegExp, Record<string, Handler>][] = [
   [/^\/documents\/([^/]+)\/blocks\.(txt|json)$/, { GET: exportBlocks }],
   [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)$/, { POST: requestTransform, DELETE: deleteTransformResult }],
   [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)\/cancel$/, { POST: cancelTransform }],
+  [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)\/correction$/, { PUT: saveCorrection, DELETE: removeCorrection }],
   [/^\/destinations$/, {
     GET: ({ deps }) => [200, { destinations: publishingOf(deps).destinations() }],
     POST: destinationWrite((publishing, _context, body) => [201, publishing.createDestination(body)]),

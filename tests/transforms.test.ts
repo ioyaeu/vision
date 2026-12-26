@@ -396,7 +396,7 @@ test("redémarrage : une transformation restée « en cours » repart ; la migra
   // Arrêt brutal simulé : la ligne reste « en cours » dans la base.
   const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
   db.exec("UPDATE block_transforms SET state = 'running'");
-  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 11);
+  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 12);
   db.close();
 
   store = open();
@@ -447,7 +447,7 @@ function legacyBase(change: string): void {
 function migrated(change: string, kept = false) {
   legacyBase(change);
   let store = open();
-  assert.equal(userVersion(), 11);
+  assert.equal(userVersion(), 12);
   // Les trois apports sont là : essais, transformations et suppression.
   assert.deepEqual(store.listJobs().map((job) => [job.id, job.retainedAttemptId, job.state, job.reviews]),
     [[21, 21, "done", 0], [22, 22, "done", 1], [23, 23, "done", 0]]);
@@ -463,7 +463,7 @@ function migrated(change: string, kept = false) {
   assert.equal(store.deleteDocument(3).ok, true);
   store.close();
   open().close();
-  assert.equal(userVersion(), 11);
+  assert.equal(userVersion(), 12);
   const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
   db.close();

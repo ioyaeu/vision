@@ -71,7 +71,28 @@ Les nœuds sont créés un à un et leur texte posé tel quel : jamais de HTML i
 À la relecture d'une page, chaque champ en Markdown a une bascule à deux boutons (« Aperçu », « Modifier », `aria-pressed`). L'aperçu est l'état par défaut. La zone de saisie reste dans la page dans les deux états et porte seule la valeur : enregistrer depuis l'aperçu envoie ce qui a été saisi, la marque « modifié » reste visible, une erreur de validation repasse en saisie. L'état vaut pour le champ le temps de l'écran ; rien n'est mémorisé. La logique d'état est une fonction pure (`lib/preview-toggle.js`).
 Alternative écartée : un aperçu permanent à côté de la saisie. Il double la hauteur de chaque champ sur des pages longues, et l'utilisateur a demandé une bascule.
 
+### 7. Correction manuelle : des colonnes sur la ligne du résultat, lues à sa place
+
+Une correction est rangée sur la ligne `block_transforms` du résultat qu'elle corrige, dans quatre colonnes ajoutées (version 12 de la base) : `manual` et `manual_outputs` (le texte principal et les sorties, à l'image de `result` et `result_outputs`), `manual_sha256` (empreinte de la source à l'enregistrement) et `manual_at`. Les colonnes du résultat du modèle ne sont jamais réécrites par une correction : la retirer suffit à y revenir.
+
+Alternative écartée : une table dédiée. Il faudrait y recopier l'identité du bloc (`block_key`) et la tenir en phase avec la ligne du résultat à chaque suppression de page, de document ou de résultat ; sur la même ligne, la correction suit d'elle-même tout ce qui arrive déjà au résultat, et un bloc dont l'identité change n'en hérite pas, sans une ligne de code de plus. Le prix : une seule correction par résultat, sans historique.
+
+La lecture se fait en un seul endroit, là où la ligne devient le résultat rendu (`toBlockTransform`) : quand une correction existe, `text`, `outputs`, l'empreinte et la péremption sont les siens, et `manual: { at }` le dit. Affichage, exports, gabarit et empreinte de l'article lisent tous ce résultat : aucun n'a de cas particulier, et une correction faite après publication change l'empreinte de l'article, donc le rend « à republier ».
+
+Péremption : la règle d'empreinte existante, appliquée à `manual_sha256`. Une correction périmée bloque la publication comme un résultat périmé ; elle n'est pas effacée. La réenregistrer la rattache à l'empreinte courante : c'est l'acte par lequel l'utilisateur la déclare à jour. Les sorties attendues sont celles que le bloc demande à cet instant : un titre apparu depuis devient un champ à remplir.
+
+Validation : `checkOutputs`, extraite de la lecture de la réponse du modèle et partagée avec elle (clés exactement celles demandées, textes non vides), puis, pour une sortie tirée d'un champ du bloc (titre, signature), une ligne de 300 caractères au plus — la borne et la mise sur une ligne que le gabarit applique de toute façon. Le refus porte un motif et le nom de la sortie, que l'écran place sous le champ.
+
+Relance : `request` rend « manual » tant que `replaceManual` n'est pas donné (409 `manual_correction` côté service) ; avec lui, la correction reste lue pendant le calcul et n'est effacée qu'à l'écriture du nouveau résultat — un calcul qui échoue ou qu'on annule ne coûte donc rien. La relance de lot n'a pas ce paramètre : elle saute les corrections périmées ou en erreur et les nomme (`manual`) dans sa réponse.
+
+Rien n'est transmis : l'enregistrement est une écriture locale, sous les mêmes contrôles que les autres (hôte, origine, `Sec-Fetch-Site`, corps borné à 1 Mio).
+
+À l'écran, la saisie non enregistrée vit dans un brouillon par carte, hors de l'arbre affiché : l'onglet se redessine en entier à chaque rafraîchissement, et le brouillon y est reposé (avec le curseur). Quitter l'écran ou l'onglet avec un brouillon modifié suit la règle de la relecture (`canLeave`, même confirmation).
+
 ## Risks / Trade-offs
+
+- [« Supprimer le résultat » d'une transformation retirée efface la ligne, correction comprise] → une correction ne se saisit que sur une transformation déclarée ; le cas demande de retirer la transformation du profil après avoir corrigé, et la suppression est déjà confirmée.
+- [Une correction réenregistrée sans relecture après un changement de source est déclarée à jour à tort] → c'est un geste explicite, précédé de la mention « périmée » ; le bouton n'est actif sans modification que dans ce cas.
 
 - [Un ordre dont ni la date, ni le lieu, ni la signature n'ont été lus absorbe les textes sans en-tête qui le suivent] → il est signalé dès qu'un en-tête arrive ; corriger un champ de fin à la relecture le clôt.
 - [Un ordre daté sous son en-tête, dont le segment d'ouverture n'annonce pas de suite alors qu'il continue] → il est clos dès son ouverture, et ses pages suivantes ne s'y rattachent que déclarées « suite » ; cocher « continue à la page suivante » à la relecture le rouvre.
@@ -86,7 +107,7 @@ Alternative écartée : un aperçu permanent à côté de la saisie. Il double l
 
 ## Migration Plan
 
-Aucune migration de base. Au premier affichage, les blocs se recomposent. Les articles déjà en ligne gardent l'ancienne forme jusqu'à leur prochaine publication ; l'utilisateur les reprend à la main.
+Une migration de base, version 12 : quatre colonnes ajoutées à `block_transforms` si elles manquent, sans réécrire aucune ligne ; idempotente, rejouée sans effet sur une base à jour dont le numéro de version aurait été perdu. Au premier affichage, les blocs se recomposent. Les articles déjà en ligne gardent l'ancienne forme jusqu'à leur prochaine publication ; l'utilisateur les reprend à la main.
 
 ## Open Questions
 

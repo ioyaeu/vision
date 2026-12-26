@@ -83,7 +83,7 @@ describe("migration", () => {
     const { documentId } = document([segments(["1", "Texte."])]);
     store.close();
     const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 11);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 12);
     // Base revenue à la version 8, sans les tables : la réouverture les recrée sans toucher au reste.
     db.exec("DROP TABLE publications; DROP TABLE publish_jobs; DROP TABLE destinations; DROP TABLE publish_intents; PRAGMA user_version = 8");
     db.close();

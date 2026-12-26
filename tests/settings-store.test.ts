@@ -48,7 +48,7 @@ describe("migration", () => {
     const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name);
     assert.ok(tables.includes("provider_keys") && tables.includes("presets"), tables.join());
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 11);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 12);
     db.close();
   });
 

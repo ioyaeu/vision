@@ -102,7 +102,12 @@ export const api = {
   submission: (token) => get(`submissions/${segment(token)}`),
   // Blocs assemblés d'un document et transformations d'un bloc.
   blocks: (id, signal) => get(`documents/${id}/blocks`, undefined, signal),
-  startTransform: (id, blockId, transformId) => post(`documents/${id}/blocks/${segment(blockId)}/transforms/${segment(transformId)}`),
+  /** `body` : `{ replaceManual: true }` pour relancer un résultat corrigé à la main (la correction sera remplacée). */
+  startTransform: (id, blockId, transformId, body) => post(`documents/${id}/blocks/${segment(blockId)}/transforms/${segment(transformId)}`, body),
+  /** Correction manuelle d'un résultat, gardée à côté de lui : `outputs`, un texte par sortie. Rien ne part à un fournisseur. */
+  saveCorrection: (id, blockId, transformId, outputs) => put(`documents/${id}/blocks/${segment(blockId)}/transforms/${segment(transformId)}/correction`, { outputs }),
+  /** Retire la correction manuelle : le résultat du modèle est de nouveau lu. */
+  removeCorrection: (id, blockId, transformId) => remove(`documents/${id}/blocks/${segment(blockId)}/transforms/${segment(transformId)}/correction`),
   /** Met en file les traductions manquantes ou périmées : `{ blockIds }` pour des blocs désignés, sinon tous les blocs complets (`includeUncertain` : les autres aussi). */
   translateBlocks: (id, body) => post(`documents/${id}/blocks/translations`, body),
   cancelTransform: (id, blockId, transformId) => post(`documents/${id}/blocks/${segment(blockId)}/transforms/${segment(transformId)}/cancel`),

@@ -52,3 +52,49 @@ L'interface SHALL montrer la signature d'un bloc à la fin de son texte lu, de s
 #### Scenario: Ordre non signé
 - **WHEN** un ordre sans signature est affiché
 - **THEN** aucun texte n'est suivi d'une ligne de signature
+
+### Requirement: Mode édition d'une traduction
+Sur la carte d'une traduction gardée, l'interface SHALL offrir la bascule « Aperçu / Modifier » : en saisie, une zone par sortie que le bloc demande, en Markdown brut, avec « Enregistrer » et « Annuler ». Une saisie non enregistrée SHALL survivre à la bascule et aux rafraîchissements, et quitter l'écran ou l'onglet avec elle SHALL demander confirmation.
+
+#### Scenario: Par défaut
+- **WHEN** l'onglet des blocs s'ouvre
+- **THEN** chaque traduction est en aperçu, mise en forme
+
+#### Scenario: Modifier
+- **WHEN** l'utilisateur choisit « Modifier » sur une traduction qui a un titre et une signature
+- **THEN** trois zones de saisie portent le titre, le texte en Markdown brut et la signature
+
+#### Scenario: Saisie gardée
+- **WHEN** l'utilisateur saisit, revient à l'aperçu, et que l'écran se rafraîchit
+- **THEN** l'aperçu rend la saisie, « Enregistrer » reste proposé et la saisie est intacte
+
+#### Scenario: Enregistrer
+- **WHEN** l'utilisateur enregistre
+- **THEN** toutes les sorties sont envoyées, la carte revient à l'aperçu et dit « corrigée à la main » avec la date
+
+#### Scenario: Refus sur un champ
+- **WHEN** le service refuse une sortie
+- **THEN** la carte repasse en saisie, le message est sous le champ désigné, qui reçoit le focus, et la saisie n'est pas perdue
+
+#### Scenario: Quitter avec une saisie
+- **WHEN** l'utilisateur change d'onglet ou d'écran avec une saisie non enregistrée et refuse la confirmation
+- **THEN** l'onglet et la saisie restent
+
+### Requirement: Correction manuelle visible et protégée à l'écran
+L'interface SHALL marquer une traduction corrigée à la main, proposer « Revenir à la traduction du modèle » après confirmation, et demander une confirmation explicite avant de relancer le modèle sur elle (« la correction manuelle sera remplacée »). Une correction périmée SHALL rester visible et modifiable, marquée périmée, et pouvoir être réenregistrée telle quelle. Après une relance de lot, l'écran SHALL dire combien de traductions corrigées n'ont pas été relancées.
+
+#### Scenario: Revenir au modèle
+- **WHEN** l'utilisateur confirme « Revenir à la traduction du modèle »
+- **THEN** la correction est retirée et la carte montre le résultat du modèle
+
+#### Scenario: Refaire une traduction corrigée
+- **WHEN** l'utilisateur choisit « Refaire » sur une traduction corrigée et confirme
+- **THEN** la relance part avec la demande explicite ; sans confirmation, rien ne part
+
+#### Scenario: Correction périmée
+- **WHEN** la source a changé depuis la correction
+- **THEN** la carte la dit périmée, la montre toujours, et « Enregistrer » est actif sans modification
+
+#### Scenario: Relance de lot
+- **WHEN** un lot a sauté des traductions corrigées
+- **THEN** leur nombre est annoncé, et le compte du bouton de lot ne les inclut pas

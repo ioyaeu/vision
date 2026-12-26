@@ -9,13 +9,14 @@ import type { AssemblyPage } from "../assembly/index.ts";
 import { isIdentity, parsePreparation, prepare } from "../images/index.ts";
 import { applicableGlossary, renderGlossary, unsetGlossary } from "../profiles/glossary.ts";
 import { isObject } from "../shared/guards.ts";
-import { mainOutput, requestedSources, sourceCanon } from "../profiles/outputs.ts";
+import { checkCorrection, mainOutput, requestedSources, sourceCanon } from "../profiles/outputs.ts";
+import { MAX_TITLE } from "../publishing/template.ts";
 import { pageContext, validateData } from "../profiles/index.ts";
 import type {
   Attempt, AttemptRequest, AttemptSummary, BlockStore, BlockTransform, DeleteAttemptResult, DeleteManyResult, DeleteOptions, DeleteResult, Deleted,
   DocumentBlock, DocumentBlocks, DocumentDetail, GlossaryLine, DocumentSummary, Extraction, ExtractionContext, Job, JobContext,
   JobError, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
-  NewPage, NewPreset, PagePreparation, Preset, PresetResult, PresetStore, Profile, ProfileTransform, PromptContext, PublicationStore, PublishOutcome, QueueStatus,
+  NewPage, NewPreset, PagePreparation, Preset, PresetResult, PresetStore, Profile, ProfileTransform, PromptContext, PublicationStore, PublishOutcome, QueueStatus, SaveCorrectionResult,
   SecretStore, Store, Submission,
 } from "../types.ts";
 import { removeImageFiles, removeStalePrepared, storedHashes } from "./cleanup.ts";
@@ -278,6 +279,12 @@ const INTENTS_VERSION = 10;
 // appel). « result_outputs » : les sorties du résultat gardé, en JSON ; nul pour un résultat d'avant, qui
 // reste un texte seul dans « result ». « error_raw » : réponse du modèle refusée, gardée avec l'erreur.
 const OUTPUTS_VERSION = 11;
+// Version 12 : correction manuelle d'un résultat de transformation, gardée à côté de lui sur la même ligne
+// (donc rattachée à la même identité de bloc) ; le résultat du modèle n'est jamais réécrit. « manual » et
+// « manual_outputs » : texte principal et sorties corrigés, comme « result » et « result_outputs » ;
+// « manual_sha256 » : empreinte de la source à l'enregistrement ; « manual_at » : sa date. Nuls sans correction.
+const CORRECTIONS_VERSION = 12;
+const CORRECTION_COLUMNS: [string, string, string][] = ["manual", "manual_outputs", "manual_sha256", "manual_at"].map((column) => ["block_transforms", column, "TEXT"]);
 /** Longueur gardée d'une réponse refusée : de quoi comprendre, sans garder un texte en boucle. */
 const MAX_ERROR_RAW = 20_000;
 /** Identité d'une ligne dont le bloc n'a pas pu être établi : elle ne correspond à aucun bloc. */
@@ -660,6 +667,14 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       // Colonnes ajoutées si elles manquent : aucun résultat gardé n'est réécrit.
       addColumns([["block_transforms", "result_outputs", "TEXT"], ["block_transforms", "error_raw", "TEXT"]]);
       db.exec(`PRAGMA user_version = ${OUTPUTS_VERSION}`);
+    });
+  }
+  if (version() < CORRECTIONS_VERSION) {
+    transaction(() => {
+      if (version() >= CORRECTIONS_VERSION) return;
+      // Colonnes ajoutées si elles manquent : aucun résultat gardé, aucune correction déjà là n'est réécrit.
+      addColumns(CORRECTION_COLUMNS);
+      db.exec(`PRAGMA user_version = ${CORRECTIONS_VERSION}`);
     });
   }
   // Une déclaration de suppression ne survit jamais à sa transaction ; une ligne posée à la main est retirée.
@@ -1304,6 +1319,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     result: string | null; result_sha256: string | null; result_provider: string | null; result_model: string | null;
     result_duration_ms: number | null; result_at: string | null; result_uncertain: number;
     result_outputs: string | null; error_raw: string | null;
+    manual: string | null; manual_outputs: string | null; manual_sha256: string | null; manual_at: string | null;
   }
   const activeTransforms = new Map<number, { controller: AbortController; model?: string }>();
 
@@ -1330,25 +1346,29 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   }
 
   /** Sorties gardées d'un résultat ; un résultat d'avant les sorties nommées (texte seul) vaut sa sortie principale. */
-  function outputsOf(row: TransformRow, main: string): Record<string, string> {
-    if (row.result_outputs !== null) {
+  function outputsOf(kept: { text: string | null; outputs: string | null }, main: string): Record<string, string> {
+    if (kept.outputs !== null) {
       try {
-        const parsed: unknown = JSON.parse(row.result_outputs);
+        const parsed: unknown = JSON.parse(kept.outputs);
         if (isObject(parsed)) return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
       } catch { /* colonne illisible : le texte gardé parle */ }
     }
-    return row.result ? { [main]: row.result } : {};
+    return kept.text ? { [main]: kept.text } : {};
   }
 
   /** `requested` : sorties que le bloc demande aujourd'hui ; un résultat auquel l'une d'elles manque est périmé (titre jamais traduit). */
   function toBlockTransform(id: string, row: TransformRow | undefined, blockSha256: string, declared?: Pick<ProfileTransform, "source" | "outputs">, requested: string[] = []): BlockTransform {
     if (!row) return { id, state: "absent" };
     const main = mainOutput(declared);
-    const outputs = main === undefined || row.result === null ? undefined : outputsOf(row, main);
+    // Une correction manuelle, quand il y en a une, est ce qui est lu : texte, sorties et empreinte sont les siens.
+    const corrected = row.result !== null && row.manual !== null && row.manual_sha256 !== null;
+    const kept = corrected ? { text: row.manual, outputs: row.manual_outputs, sha256: row.manual_sha256! } : { text: row.result, outputs: row.result_outputs, sha256: row.result_sha256! };
+    const outputs = main === undefined || row.result === null ? undefined : outputsOf(kept, main);
     const result = row.result === null ? undefined : {
-      text: outputs ? outputs[main!] ?? "" : row.result, ...(outputs && { outputs }), sourceSha256: row.result_sha256!, provider: row.result_provider!, model: row.result_model!,
+      text: outputs ? outputs[main!] ?? "" : kept.text!, ...(outputs && { outputs }), sourceSha256: kept.sha256, provider: row.result_provider!, model: row.result_model!,
       durationMs: row.result_duration_ms!, createdAt: row.result_at!,
-      stale: row.result_sha256 !== blockSha256 || (outputs !== undefined && requested.some((name) => !Object.hasOwn(outputs, name))), uncertain: row.result_uncertain === 1,
+      stale: kept.sha256 !== blockSha256 || (outputs !== undefined && requested.some((name) => !Object.hasOwn(outputs, name))), uncertain: row.result_uncertain === 1,
+      ...(corrected && { manual: { at: row.manual_at ?? "" } }),
     };
     // Annulée, ou terminée : c'est le résultat gardé qui parle.
     const settled = result ? (result.stale ? "stale" : "done") : "absent";
@@ -1480,16 +1500,18 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
 
   const blockStore: BlockStore = {
     list: documentBlocks,
-    request(documentId, blockId, transformId, target) {
+    request(documentId, blockId, transformId, target, options = {}) {
       const queued = transaction(() => {
         // Sous le verrou : l'identité est celle du bloc tel qu'il est à l'instant de la demande.
         const view = documentBlocks(documentId);
         const key = view?.transforms.some((transform) => transform.id === transformId && !transform.retired) ? blockKeyOf(view, blockId) : undefined;
         if (key === undefined) return null;
-        const row = get<{ state: string }>(
-          "SELECT state FROM block_transforms WHERE document_id = ? AND block_key = ? AND transform_id = ?",
+        const row = get<{ state: string; manual: string | null }>(
+          "SELECT state, manual FROM block_transforms WHERE document_id = ? AND block_key = ? AND transform_id = ?",
           documentId, key, transformId);
         if (row?.state === "pending" || row?.state === "running") return false;
+        // Une correction manuelle n'est remplacée que sur demande explicite.
+        if (row && row.manual !== null && !options.replaceManual) return "manual" as const;
         // Le dernier résultat reste en place jusqu'à ce que le nouveau le remplace.
         run(`INSERT INTO block_transforms (document_id, block_id, block_key, transform_id, state, provider, model, requested_at)
              VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)
@@ -1500,6 +1522,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         return true;
       });
       if (queued === null) return "missing";
+      if (queued === "manual") return "manual";
       if (queued) notify();
       return queued ? "queued" : "busy";
     },
@@ -1510,13 +1533,20 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         const profile = deps.profiles.get(view.profileId);
         const keys = blockKeys(view.blocks);
         const done: { blockId: string; transformId: string }[] = [];
+        const manual: { blockId: string; transformId: string }[] = [];
         view.blocks.forEach((block, index) => {
           if (blockIds && !blockIds.includes(block.id)) return;
           for (const transform of view.transforms) {
             if (transform.retired || !transformIds.includes(transform.id)) continue;
-            const state = block.transforms.find((candidate) => candidate.id === transform.id)?.state ?? "absent";
+            const found = block.transforms.find((candidate) => candidate.id === transform.id);
+            const state = found?.state ?? "absent";
             // À jour, en attente ou en cours : rien à refaire. Sans rien à transformer : rien à demander.
             if (state === "done" || state === "pending" || state === "running" || demandOf(profile, transform, block).text === "") continue;
+            // Corrigé à la main (périmé, ou resté en erreur après une relance) : un lot ne l'écrase jamais.
+            if (found?.result?.manual) {
+              manual.push({ blockId: block.id, transformId: transform.id });
+              continue;
+            }
             const where = target(transform.id);
             if (!where) continue;
             run(`INSERT INTO block_transforms (document_id, block_id, block_key, transform_id, state, provider, model, requested_at)
@@ -1528,9 +1558,9 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
             done.push({ blockId: block.id, transformId: transform.id });
           }
         });
-        return done;
+        return { queued: done, manual };
       });
-      if (queued && queued.length > 0) notify();
+      if (queued && queued.queued.length > 0) notify();
       return queued;
     },
     cancel(documentId, blockId, transformId) {
@@ -1555,6 +1585,42 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         if (row.state === "pending" || row.state === "running") return "busy";
         run("DELETE FROM block_transforms WHERE id = ?", row.id);
         return "deleted";
+      });
+    },
+    saveCorrection(documentId, blockId, transformId, outputs) {
+      return transaction((): SaveCorrectionResult => {
+        // Sous le verrou : la correction vaut pour le bloc et sa source tels qu'ils sont à cet instant.
+        const view = documentBlocks(documentId);
+        const block = view?.blocks.find((candidate) => candidate.id === blockId);
+        const transform = view?.transforms.find((candidate) => candidate.id === transformId && !candidate.retired);
+        const key = view && block && transform ? blockKeyOf(view, blockId) : undefined;
+        if (!view || !block || !transform || key === undefined) return { outcome: "missing" };
+        const row = get<{ id: number; state: string; result: string | null }>(
+          "SELECT id, state, result FROM block_transforms WHERE document_id = ? AND block_key = ? AND transform_id = ?", documentId, key, transformId);
+        if (!row || row.result === null) return { outcome: "no_result" };
+        if (row.state === "pending" || row.state === "running") return { outcome: "busy" };
+        const demand = demandOf(deps.profiles.get(view.profileId), transform, block);
+        const checked = checkCorrection(outputs, Object.keys(demand.sources), transform, MAX_TITLE);
+        if ("refusal" in checked) return { outcome: "invalid", ...checked.refusal };
+        const main = mainOutput(transform);
+        // Une relance restée en erreur ou annulée est close : c'est la correction qui parle.
+        run(`UPDATE block_transforms SET manual = ?, manual_outputs = ?, manual_sha256 = ?, manual_at = ?, state = 'done',
+               error_code = NULL, error_message = NULL, error_at = NULL, error_raw = NULL WHERE id = ?`,
+          main === undefined ? checked.outputs.text ?? "" : checked.outputs[main] ?? "", main === undefined ? null : JSON.stringify(checked.outputs),
+          demand.sha256, now(), row.id);
+        return { outcome: "saved" };
+      });
+    },
+    removeCorrection(documentId, blockId, transformId) {
+      return transaction(() => {
+        const view = documentBlocks(documentId);
+        const key = view && blockKeyOf(view, blockId);
+        const row = key ? get<{ id: number; state: string }>(
+          "SELECT id, state FROM block_transforms WHERE document_id = ? AND block_key = ? AND transform_id = ? AND manual IS NOT NULL", documentId, key, transformId) : undefined;
+        if (!row) return "missing";
+        if (row.state === "pending" || row.state === "running") return "busy";
+        run("UPDATE block_transforms SET manual = NULL, manual_outputs = NULL, manual_sha256 = NULL, manual_at = NULL WHERE id = ?", row.id);
+        return "removed";
       });
     },
   };
@@ -1710,6 +1776,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     completeTransform(id, result) {
       run(`UPDATE block_transforms SET state = 'done', result = ?, result_sha256 = ?, result_provider = ?, result_model = ?,
              result_duration_ms = ?, result_at = ?, result_uncertain = ?, result_outputs = ?,
+             manual = NULL, manual_outputs = NULL, manual_sha256 = NULL, manual_at = NULL,
              error_code = NULL, error_message = NULL, error_at = NULL, error_raw = NULL
            WHERE id = ? AND state = 'running'`,
         result.text, result.sourceSha256, result.provider, result.model, result.durationMs, now(), result.uncertain ? 1 : 0,

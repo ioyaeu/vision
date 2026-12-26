@@ -205,7 +205,9 @@ describe("glossaire de départ du profil prikaz", () => {
     assert.deepEqual(entry("птенчики").targets, { fr: "petites ailes" });
     for (const source of ["герль-гайд", "герл-гайд"]) assert.deepEqual(entry(source), { source, targets: { fr: "guides", en: "girl-guides" } });
     assert.deepEqual(applicableGlossary(glossary, "fr", "Герль-гайды и герл-гайдов.").map((line) => line.target), ["guides", "guides"]);
-    const decided = ["скаутмастер", "герль-гайд", "герл-гайд", "звено", "отряд", "патруль"];
+    // Le recueil écrit aussi « скаутмастор » : la variante porte les mêmes équivalents, sinon le terme n'est pas joint.
+    assert.deepEqual(applicableGlossary(glossary, "fr", "Старые скауты и скаутмасторы.").map((line) => line.target), ["scout", "scoutmestre"]);
+    const decided = ["скаутмастер", "скаутмастор", "герль-гайд", "герл-гайд", "звено", "отряд", "патруль"];
     for (const item of glossary) {
       if (!decided.includes(item.source)) assert.match(item.note ?? "", /à valider|à décider/, item.source);
       for (const target of Object.values(item.targets)) assert.ok(target.trim() !== "", item.source);

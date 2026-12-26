@@ -36,6 +36,16 @@
 - [x] 6.5 Tests en échec puis code : règle `endFields`, ligne de fin dans l'onglet des ordres, les cartes de traduction et l'aperçu de publication
 - [ ] 6.6 Vérifier sur un brouillon réel que le thème rend la classe d'alignement
 
+## 7. Correction manuelle d'une traduction
+
+- [x] 7.1 Tests en échec puis code : validation partagée (`checkOutputs`, `checkCorrection`), colonnes de la version 12 et migration depuis la version 11
+- [x] 7.2 Tests en échec puis code : enregistrement et retrait dans la base, lecture à la place du résultat du modèle (blocs, exports, article et son empreinte), péremption et réenregistrement, identité de bloc
+- [x] 7.3 Tests en échec puis code : relance refusée sans `replaceManual`, correction remplacée par le nouveau résultat seulement, relance de lot qui saute et nomme
+- [x] 7.4 Tests en échec puis code : routes `PUT` et `DELETE …/correction`, refus (forme, champ désigné, 409, taille, origine)
+- [x] 7.5 Tests en échec puis code : champs et brouillons (logique pure), puis l'onglet des blocs sur le faux document (bascule, enregistrement, refus, retour au modèle, relances, quitter l'onglet)
+- [x] 7.6 Styles, libellés français et anglais, README
+- [ ] 7.7 Vérifier dans un navigateur : saisie longue, curseur gardé pendant un rafraîchissement, focus, lecteur d'écran (non fait : seules les fonctions pures et le faux document sont testés)
+
 ## 5. Vérification
 
 - [x] 5.0 Corrections après relecture du lot, tests en échec d'abord : intertitre replié omis quand aucun modèle ne s'applique ; champ de fin sans effet sur un segment qui annonce une suite
