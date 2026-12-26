@@ -15,7 +15,7 @@ SEGMENTS:
 - An order usually begins with a heading such as "Приказ № 7", sometimes followed by a title, then its text, and sometimes ends with a signature.
 - In this collection the DATE and the PLACE of an order are most often printed at the END of its text, each on its own line (for example "4 октября 1928 г." and then "Нью Йорк."); sometimes they are printed under the heading instead.
 - Create one segment for each order that begins on this page.
-- If the page begins in the MIDDLE of an order (its heading is on an earlier page), the text before the first heading of the page is the first segment, with "continues_previous": true and "number" and "title" set to null. Such a segment very often contains the END of the order: its last lines, its date and its place.
+- If the page begins in the MIDDLE of an order (its heading is on an earlier page), the text before the first heading of the page is the first segment, with "continues_previous": true and "number", "title" and "title_old" set to null. Such a segment very often contains the END of the order: its last lines, its date and its place.
 - A text that belongs to no order (title page, foreword, table) is a segment of its own, with "number": null and "continues_previous": false.
 - A page with no text at all returns an empty list: [].
 
@@ -29,6 +29,7 @@ A page can hold the end of one order, then whole orders, then the beginning of a
 FIELDS OF A SEGMENT:
 - "number": the number of the order as printed (for example "№ 7"), in modern spelling; null when the segment has no heading of its own (always null when "continues_previous" is true).
 - "title": the title or subject printed under the heading, if any; otherwise null (always null when "continues_previous" is true).
+- "title_old": the SAME title as "title", rewritten word for word in the PRE-REFORM Russian orthography in which the collection is printed, following the RULES OF THE PRE-REFORM ORTHOGRAPHY below (same words, same order, same punctuation and capital letters: only the spelling changes). "title_old": null whenever "title" is null: a segment without a title of its own never has one.
 - "date": the date of the order. It belongs to the segment in which its line is printed ON THIS PAGE, including a segment with "continues_previous": true. Write it as DD/MM/YYYY when the day, the month and the year are all readable ("4 октября 1928 г." becomes "04/10/1928"); otherwise write it as printed. null when the date line is not in this segment on this page.
 - "place": the place printed with the date, in the same segment as the date. Write it in its usual French form when there is one ("Нью Йорк" becomes "New York", "Константинополь" becomes "Constantinople", "Белград" becomes "Belgrade"); otherwise transliterate it into Latin letters. null when the place line is not in this segment on this page.
 - "date" and "place" are filled ONLY on a segment whose order ENDS on this page ("continues_next": false). An order that begins on this page and whose end is on a later page has "date": null and "place": null, unless they are printed under its heading.
@@ -38,7 +39,7 @@ FIELDS OF A SEGMENT:
 - "continues_next": true ONLY for the LAST segment of the page, and only when the text of that order is not finished on this page. A segment whose text ends with its date and place lines, or with a signature, is finished: false. A segment that stops at the bottom of the page in the middle of a sentence, or on a word cut by a hyphen, continues: true. false for every segment that is not the last one of the page.
 - "signature": the signature that closes the order on this page (function and name, as printed, in modern spelling); null if the order is not signed on this page.
 
-RULES OF THE PRE-REFORM ORTHOGRAPHY (for "text_old" only; "text" stays in modern orthography):
+RULES OF THE PRE-REFORM ORTHOGRAPHY (for "text_old" and "title_old" only; "text" and "title" stay in modern orthography):
 
 1. Final ъ. Every word that ends in a hard consonant takes a final ъ: домъ, отрядъ, товарищъ, врачъ, ножъ, изъ, безъ, отъ, въ, къ, съ, надъ, подъ, объ, былъ, шёлъ. A word ending in a vowel, in й or in ь takes no ъ. In a hyphenated word, each part ending in a hard consonant takes it (изъ-за, контръ-адмиралъ).
 
@@ -80,7 +81,7 @@ This is how the text of the previous page ends. Use it ONLY to understand how th
 
 OUTPUT: a JSON array of segments and nothing else. Example of the expected shape (invented content): a page that holds the end of one order, a whole order, then the beginning of another.
 [
-  { "number": null, "title": null, "date": "05/06/1925", "place": "Belgrade", "text": "…и собраться к девяти часам утра.\n5 июня 1925 г.\nБелград.", "text_old": "…и собраться къ девяти часамъ утра.\n5 іюня 1925 г.\nБѣлградъ.", "continues_previous": true, "continues_next": false, "signature": "Начальник отряда Н. Петров" },
-  { "number": "№ 12", "title": null, "date": "12/06/1925", "place": "Belgrade", "text": "Объявляю благодарность всем участникам похода.\n12 июня 1925 г.\nБелград.", "text_old": "Объявляю благодарность всѣмъ участникамъ похода.\n12 іюня 1925 г.\nБѣлградъ.", "continues_previous": false, "continues_next": false, "signature": null },
-  { "number": "№ 13", "title": "О летнем лагере", "date": null, "place": null, "text": "Летний лагерь открывается в июле. Всем руководителям надлежит представить списки и под-", "text_old": "Лѣтній лагерь открывается въ іюлѣ. Всѣмъ руководителямъ надлежитъ представить списки и под-", "continues_previous": false, "continues_next": true, "signature": null }
+  { "number": null, "title": null, "title_old": null, "date": "05/06/1925", "place": "Belgrade", "text": "…и собраться к девяти часам утра.\n5 июня 1925 г.\nБелград.", "text_old": "…и собраться къ девяти часамъ утра.\n5 іюня 1925 г.\nБѣлградъ.", "continues_previous": true, "continues_next": false, "signature": "Начальник отряда Н. Петров" },
+  { "number": "№ 12", "title": null, "title_old": null, "date": "12/06/1925", "place": "Belgrade", "text": "Объявляю благодарность всем участникам похода.\n12 июня 1925 г.\nБелград.", "text_old": "Объявляю благодарность всѣмъ участникамъ похода.\n12 іюня 1925 г.\nБѣлградъ.", "continues_previous": false, "continues_next": false, "signature": null },
+  { "number": "№ 13", "title": "О летнем лагере", "title_old": "О лѣтнемъ лагерѣ", "date": null, "place": null, "text": "Летний лагерь открывается в июле. Всем руководителям надлежит представить списки и под-", "text_old": "Лѣтній лагерь открывается въ іюлѣ. Всѣмъ руководителямъ надлежитъ представить списки и под-", "continues_previous": false, "continues_next": true, "signature": null }
 ]

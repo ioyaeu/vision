@@ -1,0 +1,271 @@
+// Gabarit de publication : validation à la lecture du profil et rendu d'un bloc en article.
+// Module pur : ni base, ni réseau, ni champ propre à un profil. Le corps est du HTML élémentaire
+// (paragraphes, ligne horizontale, intertitre) ; tout texte venu d'un document ou d'un modèle est
+// échappé, crochets compris : un code entre crochets laissé tel quel serait exécuté par le site.
+import { createHash } from "node:crypto";
+import { isObject } from "../shared/guards.ts";
+import type { AssemblyRules, BlockTransform, ProfileTransform, PublishCategory, PublishLanguage, PublishPart, PublishTemplate } from "../types.ts";
+
+const ESCAPES: Record<string, string> = {
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;", "[": "&#91;", "]": "&#93;",
+};
+
+/** Texte prêt à être placé dans le HTML d'un article : rien n'y est interprété, ni balise, ni entité, ni code entre crochets. */
+export const escapeText = (text: string): string => text.replace(/[&<>"'[\]]/g, (character) => ESCAPES[character]!);
+
+/** Un paragraphe par ligne non vide du texte. */
+export const paragraphsOf = (text: string): string[] => text.split(/[\r\n]+/).map((line) => line.trim()).filter((line) => line !== "");
+
+/** « JJ/MM/AAAA » → date ISO à midi, sans fuseau (heure du site) ; null si la date manque ou ne se lit pas ainsi. */
+export function parseBlockDate(value: string | null | undefined): string | null {
+  const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec((value ?? "").trim());
+  if (!match) return null;
+  const [day, month, year] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  // Un jour qui n'existe pas (31 février) glisserait au mois suivant : il est refusé.
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return `${match[3]}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}T12:00:00`;
+}
+
+/** Numéro porté par un titre (« Приказъ № 86. », « Prikaz n° 86 », « Prikaz No. 86 ») ; null s'il n'en a pas. */
+export function titleNumber(title: string): string | null {
+  const marked = /(?:№|n[°ºo]\.?|#)\s*(\d+)/iu.exec(title);
+  return marked?.[1] ?? /\d+/.exec(title)?.[0] ?? null;
+}
+
+// --- Validation du gabarit, à la lecture du profil ---
+
+const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
+const PLACEHOLDER = /\{([^{}]*)\}/g;
+const FIELD_PLACEHOLDER = /^([A-Za-z_][A-Za-z0-9_]*)(?:\|([a-z]+))?$/;
+const TRANSFORM_PLACEHOLDER = /^transform:([a-z0-9][a-z0-9-]{0,63})$/;
+const MAX_TEMPLATE = 200;
+
+export interface PublishContext {
+  assembly: AssemblyRules | undefined;
+  transforms: Pick<ProfileTransform, "id" | "source">[];
+}
+
+/** Champs gardés avec un bloc : ses champs clés et ses champs supplémentaires. */
+export const blockFields = (rules: AssemblyRules): string[] => [...rules.keyFields, ...(rules.extraKeyFields ?? [])];
+
+function templateErrors(templates: unknown, where: string, fields: string[], transforms: string[]): string[] {
+  if (!Array.isArray(templates) || templates.length === 0) return [`${where} : une liste d'au moins un modèle est attendue`];
+  return templates.flatMap((template, index) => {
+    if (typeof template !== "string" || template.trim() === "" || template.length > MAX_TEMPLATE) return [`${where}/${index} : un texte non vide de ${MAX_TEMPLATE} caractères au plus est attendu`];
+    const errors: string[] = [];
+    for (const [, inside] of template.matchAll(PLACEHOLDER)) {
+      const transform = TRANSFORM_PLACEHOLDER.exec(inside!);
+      const field = FIELD_PLACEHOLDER.exec(inside!);
+      if (transform) {
+        if (!transforms.includes(transform[1]!)) errors.push(`${where}/${index} : transformation inconnue « ${transform[1]} »`);
+      } else if (!field) errors.push(`${where}/${index} : « {${inside}} » n'est ni un champ ni une transformation`);
+      else if (!fields.includes(field[1]!)) errors.push(`${where}/${index} : « ${field[1]} » n'est pas un champ gardé avec le bloc (keyFields, extraKeyFields)`);
+      else if (field[2] !== undefined && field[2] !== "digits") errors.push(`${where}/${index} : filtre inconnu « ${field[2]} » (seul « digits » existe)`);
+    }
+    if (template.replace(PLACEHOLDER, "").includes("{") || template.replace(PLACEHOLDER, "").includes("}")) errors.push(`${where}/${index} : accolade non fermée`);
+    return errors;
+  });
+}
+
+function partErrors(part: unknown, where: string, rules: AssemblyRules, fields: string[], transforms: string[]): string[] {
+  if (!isObject(part)) return [`${where} : un objet est attendu`];
+  const keys = Object.keys(part).filter((key) => key !== "type").sort().join(",");
+  if (part.type === "separator") return keys === "" ? [] : [`${where} : un séparateur ne porte aucun autre champ`];
+  if (part.type === "text") {
+    const texts = [rules.textField, ...(rules.extraTextFields ?? [])];
+    if (keys === "field") return typeof part.field === "string" && texts.includes(part.field) ? [] : [`${where} : « ${String(part.field)} » n'est pas un texte du bloc (textField, extraTextFields)`];
+    if (keys === "transform") return typeof part.transform === "string" && transforms.includes(part.transform) ? [] : [`${where} : transformation inconnue « ${String(part.transform)} »`];
+    return [`${where} : un texte nomme « field » ou « transform », l'un ou l'autre`];
+  }
+  if (part.type === "heading") {
+    if (keys === "sameAsTitle") return part.sameAsTitle === true ? [] : [`${where} : « sameAsTitle » vaut true`];
+    if (keys === "templates") return templateErrors(part.templates, `${where}/templates`, fields, transforms);
+    return [`${where} : un intertitre porte « templates » ou « sameAsTitle », l'un ou l'autre`];
+  }
+  return [`${where} : type inconnu (attendu : text, separator, heading)`];
+}
+
+function categoryErrors(categories: unknown, where: string): string[] {
+  if (!Array.isArray(categories)) return [`${where} : une liste est attendue`];
+  const names: string[] = [];
+  return categories.flatMap((category, index) => {
+    const valid = (value: unknown) => typeof value === "string" && value.trim() !== "" && value.length <= MAX_TEMPLATE && !/\p{Cc}/u.test(value);
+    if (!isObject(category) || !valid(category.name) || Object.keys(category).some((key) => key !== "name" && key !== "parent")) {
+      return [`${where}/${index} : une rubrique porte un nom (« name ») et, au besoin, celui de sa rubrique mère (« parent »)`];
+    }
+    const errors = category.parent !== undefined && !names.includes(category.parent as string)
+      ? [`${where}/${index} : la rubrique mère « ${String(category.parent)} » doit être nommée avant elle dans la liste`] : [];
+    names.push(category.name as string);
+    return errors;
+  });
+}
+
+/** Erreurs d'un gabarit de publication, chemin en tête ; liste vide : le gabarit est valide. */
+export function publishErrors(publish: unknown, { assembly, transforms }: PublishContext): string[] {
+  const where = "/publish";
+  if (!isObject(publish)) return [`${where} : un objet est attendu`];
+  if (!assembly) return [`${where} : un gabarit publie des blocs et demande « assembly »`];
+  const unknown = Object.keys(publish).find((key) => !["source", "dateField", "languages"].includes(key));
+  if (unknown !== undefined) return [`${where} : champ inconnu « ${unknown} »`];
+  const fields = blockFields(assembly);
+  const ids = transforms.map((transform) => transform.id);
+  const errors: string[] = [];
+  if (!isObject(publish.languages) || Object.keys(publish.languages).length === 0) return [`${where}/languages : au moins une langue est attendue`];
+  const languages = Object.keys(publish.languages);
+  const badLanguage = languages.find((language) => !LANGUAGE.test(language));
+  if (badLanguage !== undefined) errors.push(`${where}/languages : « ${badLanguage} » n'est pas un code de langue (« ru », « fr », « en »)`);
+  if (typeof publish.source !== "string" || !languages.includes(publish.source)) errors.push(`${where}/source : la langue source doit être l'une des langues du gabarit`);
+  if (typeof publish.dateField !== "string" || !fields.includes(publish.dateField)) errors.push(`${where}/dateField : le champ de date doit être gardé avec le bloc (keyFields, extraKeyFields)`);
+  for (const [language, declared] of Object.entries(publish.languages)) {
+    const at = `${where}/languages/${language}`;
+    if (!isObject(declared) || Object.keys(declared).some((key) => !["title", "body", "categories"].includes(key))) {
+      errors.push(`${at} : « title », « body » et « categories » sont attendus, rien d'autre`);
+      continue;
+    }
+    errors.push(...templateErrors(declared.title, `${at}/title`, fields, ids));
+    if (!Array.isArray(declared.body) || !declared.body.some((part) => isObject(part) && part.type === "text")) errors.push(`${at}/body : au moins un texte est attendu`);
+    else errors.push(...declared.body.flatMap((part, index) => partErrors(part, `${at}/body/${index}`, assembly, fields, ids)));
+    errors.push(...categoryErrors(declared.categories, `${at}/categories`));
+  }
+  return errors;
+}
+
+// --- Rendu ---
+
+/** Ce que le rendu lit d'un bloc assemblé. */
+export interface ArticleSource {
+  key: Record<string, string | null>;
+  text: string;
+  extraTexts?: Record<string, { text: string; complete: boolean; missing?: unknown[] }>;
+  transforms: BlockTransform[];
+}
+
+export type RenderBlockerCode =
+  | "unknown_language" | "missing_text" | "incomplete_text"
+  | "translation_absent" | "translation_pending" | "translation_error" | "translation_stale"
+  | "no_title" | "no_heading" | "no_date" | "bad_date";
+/** Ce qui empêche de rendre l'article d'une langue ; `detail` : champ, transformation ou langue en cause. */
+export interface RenderBlocker { code: RenderBlockerCode; detail: string }
+
+/** Parties de l'article telles qu'un écran peut les montrer, en texte seul. */
+export type ArticlePart = { type: "text"; paragraphs: string[] } | { type: "separator" } | { type: "heading"; text: string };
+
+export interface Article {
+  /** Titre en texte seul (affichage) et tel qu'il est envoyé (échappé). */
+  title: string;
+  titleHtml: string;
+  html: string;
+  /** Date de publication, ISO sans fuseau, à midi. */
+  date: string;
+  categories: PublishCategory[];
+  parts: ArticlePart[];
+  /** Empreinte de ce qui est envoyé : titre, contenu, date et rubriques. */
+  sha256: string;
+}
+
+export type RenderResult = { ok: true; article: Article } | { ok: false; blockers: RenderBlocker[] };
+
+type Resolved = { text: string } | { blocker: RenderBlocker } | null;
+
+/** Texte d'une transformation, s'il est à jour ; sinon ce qui manque. */
+function transformText(source: ArticleSource, id: string): { text: string } | { blocker: RenderBlocker } {
+  const transform = source.transforms.find((candidate) => candidate.id === id);
+  const state = transform?.state ?? "absent";
+  if (state === "pending" || state === "running") return { blocker: { code: "translation_pending", detail: id } };
+  if (state === "error") return { blocker: { code: "translation_error", detail: id } };
+  if (state === "stale" || transform?.result?.stale) return { blocker: { code: "translation_stale", detail: id } };
+  const text = state === "done" ? transform?.result?.text.trim() ?? "" : "";
+  return text === "" ? { blocker: { code: "translation_absent", detail: id } } : { text };
+}
+
+/**
+ * Premier modèle dont tous les champs ont une valeur. Un modèle dont seul manque le résultat d'une
+ * transformation est celui qui s'applique : c'est elle qui est signalée. null : aucun modèle ne convient.
+ */
+function resolveTemplates(templates: string[], source: ArticleSource): Resolved {
+  for (const template of templates) {
+    let missing = false;
+    let blocker: RenderBlocker | undefined;
+    const text = template.replace(PLACEHOLDER, (_whole, inside: string) => {
+      const transform = TRANSFORM_PLACEHOLDER.exec(inside);
+      if (transform) {
+        const found = transformText(source, transform[1]!);
+        if ("blocker" in found) {
+          blocker ??= found.blocker;
+          return "";
+        }
+        // Un titre tient sur une ligne.
+        return found.text.replace(/\s+/g, " ");
+      }
+      const [, field, filter] = FIELD_PLACEHOLDER.exec(inside) ?? [];
+      const raw = (field === undefined ? "" : source.key[field] ?? "").trim();
+      const value = filter === "digits" ? /\d+/.exec(raw)?.[0] ?? "" : raw.replace(/\s+/g, " ");
+      if (value === "") missing = true;
+      return value;
+    });
+    if (missing) continue;
+    if (blocker) return { blocker };
+    if (text.trim() !== "") return { text: text.trim() };
+  }
+  return null;
+}
+
+function partText(part: Extract<PublishPart, { type: "text" }>, rules: AssemblyRules, source: ArticleSource): { text: string } | { blocker: RenderBlocker } {
+  if ("transform" in part) return transformText(source, part.transform);
+  if (part.field === rules.textField) return source.text.trim() === "" ? { blocker: { code: "missing_text", detail: part.field } } : { text: source.text };
+  const extra = source.extraTexts?.[part.field];
+  if (!extra || extra.text.trim() === "") return { blocker: { code: "missing_text", detail: part.field } };
+  // Une partie du bloc n'a pas ce texte (page lue avant qu'il existe) : un article troué ne part pas.
+  if (!extra.complete) return { blocker: { code: "incomplete_text", detail: part.field } };
+  return { text: extra.text };
+}
+
+/** Article d'un bloc dans une langue du gabarit, ou tout ce qui empêche de le rendre. Rien n'est inventé. */
+export function renderArticle(template: PublishTemplate, rules: AssemblyRules, language: string, source: ArticleSource): RenderResult {
+  const declared: PublishLanguage | undefined = Object.hasOwn(template.languages, language) ? template.languages[language] : undefined;
+  if (!declared) return { ok: false, blockers: [{ code: "unknown_language", detail: language }] };
+  const blockers: RenderBlocker[] = [];
+  const title = resolveTemplates(declared.title, source);
+  if (title === null) blockers.push({ code: "no_title", detail: language });
+  else if ("blocker" in title) blockers.push(title.blocker);
+
+  const parts: ArticlePart[] = [];
+  const html: string[] = [];
+  for (const part of declared.body) {
+    if (part.type === "separator") {
+      parts.push({ type: "separator" });
+      html.push("<hr />");
+    } else if (part.type === "heading") {
+      const heading = "sameAsTitle" in part ? title : resolveTemplates(part.templates, source);
+      // Intertitre identique au titre : ce qui manque au titre est déjà signalé.
+      if (heading === null) {
+        if (!("sameAsTitle" in part)) blockers.push({ code: "no_heading", detail: language });
+      } else if ("blocker" in heading) {
+        if (!("sameAsTitle" in part)) blockers.push(heading.blocker);
+      } else {
+        parts.push({ type: "heading", text: heading.text });
+        html.push(`<h2>${escapeText(heading.text)}</h2>`);
+      }
+    } else {
+      const found = partText(part, rules, source);
+      if ("blocker" in found) blockers.push(found.blocker);
+      else {
+        const paragraphs = paragraphsOf(found.text);
+        parts.push({ type: "text", paragraphs });
+        html.push(...paragraphs.map((paragraph) => `<p>${escapeText(paragraph)}</p>`));
+      }
+    }
+  }
+
+  const raw = source.key[template.dateField] ?? null;
+  const date = parseBlockDate(raw);
+  if (date === null) blockers.push({ code: raw === null || raw.trim() === "" ? "no_date" : "bad_date", detail: template.dateField });
+
+  const unique = blockers.filter((blocker, index) => blockers.findIndex((other) => other.code === blocker.code && other.detail === blocker.detail) === index);
+  if (unique.length > 0 || title === null || "blocker" in title || date === null) return { ok: false, blockers: unique };
+  const content = html.join("\n");
+  const titleHtml = escapeText(title.text);
+  const sha256 = createHash("sha256").update(JSON.stringify([titleHtml, content, date, declared.categories])).digest("hex");
+  return { ok: true, article: { title: title.text, titleHtml, html: content, date, categories: declared.categories, parts, sha256 } };
+}

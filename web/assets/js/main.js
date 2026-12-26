@@ -2,7 +2,7 @@
 import { api } from "./api.js";
 import { clear, h, storage } from "./dom.js";
 import { createTranslator, pickLocale, SUPPORTED } from "./lib/messages.js";
-import * as blocks from "./screens/blocks.js";
+import * as documentScreen from "./screens/document.js";
 import * as queue from "./screens/queue.js";
 import * as review from "./screens/review.js";
 import * as settings from "./screens/settings.js";
@@ -72,7 +72,8 @@ function parse(hash) {
 function screenFor({ parts }) {
   if (parts[0] === "travaux" && parts.length === 1) return queue;
   if (parts[0] === "travaux" && parts.length === 2 && /^[1-9]\d{0,14}$/.test(parts[1])) return review;
-  if (parts[0] === "documents" && parts.length === 3 && /^[1-9]\d{0,14}$/.test(parts[1]) && parts[2] === "blocs") return blocks;
+  // Écran d'un document : ses pages, ses blocs (« /blocs ») et sa publication (« /publication »), en onglets.
+  if (parts[0] === "documents" && /^[1-9]\d{0,14}$/.test(parts[1] ?? "") && (parts.length === 2 || (parts.length === 3 && ["blocs", "publication"].includes(parts[2])))) return documentScreen;
   if (parts[0] === "soumettre" && parts.length === 1) return submit;
   if (parts[0] === "reglages" && parts.length === 1) return settings;
   return null;

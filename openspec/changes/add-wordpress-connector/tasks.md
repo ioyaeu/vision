@@ -5,19 +5,22 @@
 
 ## 2. Destination
 
-- [ ] 2.1 Tests en échec puis code : destination, jeton chiffré, test de connexion, refus sans HTTPS
-- [ ] 2.2 Écran des réglages : destination, test
+- [x] 2.1 Tests en échec puis code : destination, jeton chiffré, test de connexion, refus sans HTTPS
+- [x] 2.2 Écran des réglages : destination, test
 
 ## 3. Gabarit et rendu
 
-- [ ] 3.1 Tests en échec puis code : gabarit par langue, échappement, date, rubriques
-- [ ] 3.2 Profil prikaz : titre en orthographe ancienne, traductions française et anglaise, gabarit
+- [x] 3.1 Tests en échec puis code : gabarit par langue, échappement, date, rubriques
+- [x] 3.2 Profil prikaz : titre en orthographe ancienne, traductions française et anglaise, gabarit
 
 ## 4. Publication
 
-- [ ] 4.1 Tests en échec sur faux site : brouillon, mise à jour, article déjà en ligne, article modifié sur le site
-- [ ] 4.2 Liaison des langues selon le résultat de 1.2
-- [ ] 4.3 Écran du document à onglets (Pages, Blocs, Publication) selon le profil ; tableau par bloc et par langue ; publier, rattacher, lien vers l'article ; compteur dans la file
+- [x] 4.1 Tests en échec sur faux site : brouillon, mise à jour, article déjà en ligne, article modifié sur le site
+- [x] 4.2 Liaison des langues selon le résultat de 1.2
+- [x] 4.3 Écran du document à onglets (Pages, Blocs, Publication) selon le profil ; tableau par bloc et par langue ; publier, rattacher, lien vers l'article ; compteur dans la file
+
+- [x] 4.4 Glossaire du profil joint aux traductions (fichier `glossary.json`, termes présents dans le texte, péremption) ; glossaire de départ de `prikaz`
+- [x] 4.5 Écran des blocs : transformation retirée sans colonne (volet replié, suppression d'un résultat), pages manquantes relançables ; cadre appliqué une page sur deux
 
 ## 5. Vérification
 

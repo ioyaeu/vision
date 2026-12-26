@@ -1,0 +1,209 @@
+// Glossaire d'un profil : validation au chargement, choix des termes utiles à un texte, section jointe à
+// la consigne d'une traduction, péremption quand une entrée appliquée change. Données fictives.
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { applicableGlossary, renderGlossary, unsetGlossary } from "../src/profiles/glossary.ts";
+import { loadProfiles, renderTransformPrompt } from "../src/profiles/index.ts";
+import { createFence } from "../src/shared/fence.ts";
+import { openStore } from "../src/store/index.ts";
+import type { GlossaryEntry, Profile } from "../src/types.ts";
+
+const GLOSSARY: GlossaryEntry[] = [
+  { source: "отряд", targets: { fr: "troupe", en: "troop" } },
+  { source: "волчата", targets: { fr: "louveteaux", en: "wolf cubs" }, note: "branche cadette" },
+  { source: "Старший Русский Скаут", targets: { en: "Chief Russian Scout" } },
+  { source: "будь готов", targets: { fr: "Sois prêt", en: "Be Prepared" } },
+  { source: "дружина", targets: {} },
+];
+
+describe("termes utiles à un texte", () => {
+  const sources = (language: string, text: string) => applicableGlossary(GLOSSARY, language, text).map((line) => line.source);
+
+  test("seuls les termes présents dans le texte, sans tenir compte de la casse, avec leurs formes fléchies simples", () => {
+    assert.deepEqual(sources("fr", "Начальникам ОТРЯДОВ собрать волчат к девяти часам."), ["отряд", "волчата"]);
+    assert.deepEqual(sources("fr", "В отряде, с отрядами, об отряде."), ["отряд"]);
+    assert.deepEqual(sources("en", "Приказ Старшего Русского Скаута: будьте готовы!"), ["Старший Русский Скаут", "будь готов"]);
+    assert.deepEqual(sources("fr", "Текст без терминов."), []);
+  });
+
+  test("un mot plus long qui commence de même n'est pas le terme ; un terme au milieu d'un mot non plus", () => {
+    assert.deepEqual(sources("fr", "Отрядообразование и подотряд."), []);
+    assert.deepEqual(sources("en", "Старший брат русского скаута."), [], "les mots d'un terme composé se suivent");
+  });
+
+  test("terme présent sans équivalent fixé dans la langue : signalé à part, jamais joint à la consigne", () => {
+    assert.deepEqual(unsetGlossary(GLOSSARY, "fr", "Старший Русский Скаут и дружина в отряде."), ["Старший Русский Скаут", "дружина"]);
+    assert.deepEqual(unsetGlossary(GLOSSARY, "en", "Старший Русский Скаут и дружина."), ["дружина"]);
+    assert.deepEqual(unsetGlossary(GLOSSARY, "fr", "Отряд."), []);
+    assert.deepEqual(unsetGlossary(undefined, "fr", "Дружина."), []);
+  });
+
+  test("une entrée sans cible pour la langue n'est pas jointe", () => {
+    assert.deepEqual(sources("fr", "Старший Русский Скаут и дружина."), []);
+    assert.deepEqual(applicableGlossary(GLOSSARY, "en", "Старший Русский Скаут и дружина."), [{ source: "Старший Русский Скаут", target: "Chief Russian Scout" }]);
+    assert.deepEqual(applicableGlossary(GLOSSARY, "fr", "Волчата."), [{ source: "волчата", target: "louveteaux", note: "branche cadette" }]);
+    assert.deepEqual(applicableGlossary(undefined, "fr", "Отряд."), []);
+  });
+});
+
+describe("section jointe à la consigne", () => {
+  const lines = applicableGlossary(GLOSSARY, "fr", "Отряд и волчата.");
+
+  test("une ligne par terme : source → cible, note éventuelle ; l'instruction d'emploi", () => {
+    const section = renderGlossary(lines);
+    assert.match(section, /^GLOSSARY/);
+    assert.match(section, /whenever the source term appears/i);
+    assert.match(section, /number and gender/i);
+    assert.match(section, /homonym/i);
+    assert.deepEqual(section.split("\n").slice(-2), ["- отряд → troupe", "- волчата → louveteaux (branche cadette)"]);
+    assert.equal(renderGlossary([]), "", "aucun terme : la section est omise");
+  });
+
+  test("placée là où la consigne la demande, sinon avant le texte ; le texte reste encadré", () => {
+    const fence = () => createFence(() => "<<<DATA-test>>>");
+    const placed = renderTransformPrompt({ prompt: "Traduis.\n{{glossary}}\nTEXTE :\n{{text}}" }, "Отряд.", { fence: fence(), glossary: lines });
+    assert.ok(placed.indexOf("GLOSSARY") < placed.indexOf("TEXTE :"));
+    assert.ok(placed.indexOf("- отряд → troupe") < placed.indexOf("<<<DATA-test>>>"));
+    const appended = renderTransformPrompt({ prompt: "Traduis.\n{{text}}" }, "Отряд.", { fence: fence(), glossary: lines });
+    assert.ok(appended.indexOf("- отряд → troupe") < appended.indexOf("<<<DATA-test>>>"), "le glossaire est une consigne, pas une donnée du document");
+    assert.equal(renderTransformPrompt({ prompt: "Traduis.\n{{glossary}}\n{{text}}" }, "Отряд.", {}).includes("{{glossary}}"), false, "sans terme, la balise disparaît");
+    assert.equal(renderTransformPrompt({ prompt: "Traduis.\n{{text}}" }, "Отряд.", {}), "Traduis.\nОтряд.");
+  });
+
+  test("un texte de document qui contient la balise du glossaire ne la déclenche pas", () => {
+    const prompt = renderTransformPrompt({ prompt: "Traduis.\n{{glossary}}\n{{text}}" }, "Ordre {{glossary}} et {{text}}.", { glossary: lines });
+    assert.equal(prompt.split("GLOSSARY").length, 2);
+    assert.ok(prompt.endsWith("Ordre {{glossary}} et {{text}}."));
+  });
+});
+
+describe("glossaire déclaré par le profil", () => {
+  const root = mkdtempSync(join(tmpdir(), "vision-glossaire-"));
+  after(() => rmSync(root, { recursive: true, force: true }));
+  let count = 0;
+  function load(glossary: unknown, transform: Record<string, unknown> = { glossary: true, language: "fr" }) {
+    const dir = join(root, `p${++count}`);
+    mkdirSync(join(dir, "essai"), { recursive: true });
+    writeFileSync(join(dir, "essai", "schema.json"), JSON.stringify({ type: "array", items: { type: "object", properties: { n: { type: ["string", "null"] }, t: { type: "string" }, s: { type: "boolean" } } } }));
+    writeFileSync(join(dir, "essai", "prompt.md"), "Lis.");
+    writeFileSync(join(dir, "essai", "fr.md"), "Traduis.\n{{text}}");
+    if (glossary !== undefined) writeFileSync(join(dir, "essai", "glossary.json"), typeof glossary === "string" ? glossary : JSON.stringify(glossary));
+    writeFileSync(join(dir, "essai", "profile.json"), JSON.stringify({
+      version: "1", assembly: { textField: "t", continuesField: "s", keyFields: ["n"] },
+      transforms: [{ id: "fr", label: { fr: "Français" }, prompt: "fr.md", ...transform }],
+    }));
+    return loadProfiles(dir).get("essai")!;
+  }
+
+  test("fichier facultatif ; entrées gardées telles quelles ; la transformation dit sa langue", () => {
+    assert.deepEqual(load(GLOSSARY).glossary, GLOSSARY);
+    assert.equal(load(undefined).glossary, undefined);
+    assert.deepEqual([load(GLOSSARY).transforms![0]!.glossary, load(GLOSSARY).transforms![0]!.language], [true, "fr"]);
+  });
+
+  test("glossaire invalide : erreur qui nomme le profil et le fichier", () => {
+    const cases: unknown[] = [
+      "{ pas du json", { source: "x" }, [{ targets: { fr: "x" } }], [{ source: "", targets: {} }], [{ source: "x" }], [{ source: "x", targets: [] }],
+      [{ source: "x", targets: { "Français !": "y" } }], [{ source: "x", targets: { fr: "" } }], [{ source: "x", targets: { fr: 5 } }],
+      [{ source: "x", targets: {}, note: 5 }], [{ source: "x", targets: {}, autre: 1 }],
+      // Une valeur ne peut pas casser le gabarit de la consigne.
+      [{ source: "{{text}}", targets: {} }], [{ source: "x", targets: { fr: "a}b" } }], [{ source: "x", targets: {}, note: "ligne\nsuivante" }],
+      [{ source: "отряд", targets: {} }, { source: "Отряд", targets: {} }],
+    ];
+    for (const glossary of cases) {
+      assert.throws(() => load(glossary), (error: Error) => /Profil « essai » : glossary\.json/.test(error.message), JSON.stringify(glossary));
+    }
+  });
+
+  test("une transformation qui emploie le glossaire déclare sa langue cible", () => {
+    assert.throws(() => load(GLOSSARY, { glossary: true }), /Profil « essai ».*\/transforms.*language/);
+    assert.throws(() => load(GLOSSARY, { glossary: true, language: "Français !" }), /Profil « essai »/);
+  });
+});
+
+describe("traduction et glossaire dans la base", () => {
+  const root = mkdtempSync(join(tmpdir(), "vision-glossaire-base-"));
+  after(() => rmSync(root, { recursive: true, force: true }));
+  const profile = (glossary: GlossaryEntry[]): Profile => ({
+    id: "ordres", version: "1", prompt: "Lis.", settings: {},
+    schema: { type: "array", items: { type: "object", properties: { n: { type: ["string", "null"] }, t: { type: "string" }, s: { type: "boolean" } } } },
+    assembly: { textField: "t", continuesField: "s", keyFields: ["n"] },
+    transforms: [
+      { id: "fr", label: { fr: "Français" }, prompt: "Traduis.\n{{text}}", glossary: true, language: "fr" },
+      { id: "en", label: { fr: "Anglais" }, prompt: "Translate.\n{{text}}", glossary: true, language: "en" },
+      { id: "nu", label: { fr: "Sans glossaire" }, prompt: "Copie.\n{{text}}" },
+    ],
+    glossary,
+  });
+  const open = (glossary: GlossaryEntry[]) => openStore(join(root, "data"), { profiles: new Map([["ordres", profile(glossary)]]) });
+
+  test("la demande emporte les termes utiles ; modifier une entrée appliquée périme la traduction de cette langue seulement", () => {
+    let store = open(GLOSSARY);
+    const { documentId } = store.submit({ profileId: "ordres", profileVersion: "1", provider: "faux", author: "essai", pages: [{ name: "a.png", bytes: Buffer.from("a"), mime: "image/png" }] });
+    const page = store.queue.claim()!;
+    store.queue.complete(page.attemptId, { data: [{ n: "1", t: "Отряду собрать волчат.", s: false }], raw: "[]", provider: "faux", model: "m", profileId: "ordres", profileVersion: "1", durationMs: 1 });
+    for (const id of ["fr", "en", "nu"]) {
+      assert.equal(store.blocks.request(documentId, "j1-s1", id, { provider: "faux" }), "queued");
+      const task = store.queue.claimTransform()!;
+      assert.deepEqual(task.glossary?.map((line) => line.target), id === "fr" ? ["troupe", "louveteaux"] : id === "en" ? ["troop", "wolf cubs"] : undefined, id);
+      store.queue.completeTransform(task.id, { text: `résultat ${id}`, provider: "faux", model: "m", durationMs: 1, sourceSha256: task.sourceSha256, uncertain: false });
+    }
+    const transforms = () => Object.fromEntries(store.blocks.list(documentId)!.blocks[0]!.transforms.map((transform) => [transform.id, transform]));
+    assert.deepEqual(Object.values(transforms()).map((transform) => transform.state), ["done", "done", "done"]);
+    // Les termes joints à la traduction sont rendus avec elle, pour le relecteur.
+    assert.deepEqual(transforms().fr!.glossary, [{ source: "отряд", target: "troupe" }, { source: "волчата", target: "louveteaux", note: "branche cadette" }]);
+    assert.equal(transforms().nu!.glossary, undefined);
+    assert.equal(transforms().fr!.glossaryUnset, undefined);
+    store.close();
+
+    // Une entrée absente du texte change : rien ne périme.
+    store = open(GLOSSARY.map((entry) => (entry.source === "будь готов" ? { ...entry, targets: { fr: "Toujours prêt", en: "Be Prepared" } } : entry)));
+    assert.deepEqual(Object.values(transforms()).map((transform) => transform.state), ["done", "done", "done"]);
+    store.close();
+
+    // Une entrée appliquée change en français : seule la traduction française périme.
+    store = open(GLOSSARY.map((entry) => (entry.source === "отряд" ? { ...entry, targets: { fr: "détachement", en: "troop" } } : entry)));
+    assert.deepEqual(Object.values(transforms()).map((transform) => transform.state), ["stale", "done", "done"]);
+    assert.equal(transforms().fr!.glossary, undefined, "périmée : les termes montrés ne seraient plus ceux de ce résultat");
+    store.close();
+  });
+});
+
+describe("glossaire de départ du profil prikaz", () => {
+  const prikaz = () => loadProfiles(join(import.meta.dirname, "..", "profiles")).get("prikaz")!;
+
+  test("court ; les termes tranchés par l'utilisateur tels quels, les autres à valider ; aucune cible vide", () => {
+    const { glossary, transforms } = prikaz();
+    assert.ok(glossary && glossary.length >= 10 && glossary.length <= 25, String(glossary?.length));
+    const entry = (source: string) => glossary.find((candidate) => candidate.source === source)!;
+    assert.deepEqual(entry("скаутмастер"), { source: "скаутмастер", targets: { fr: "scoutmestre", en: "scoutmaster" } });
+    assert.deepEqual(entry("Старший Русский Скаут"), { source: "Старший Русский Скаут", targets: { fr: "Grand Chef Scout russe", en: "Chief Russian Scout" }, note: "anglais à valider" });
+    // Unités : le découpage suit « Scouting for Boys ».
+    assert.deepEqual(entry("звено"), { source: "звено", targets: { fr: "patrouille", en: "patrol" } });
+    assert.deepEqual(entry("отряд"), { source: "отряд", targets: { fr: "troupe", en: "troop" } });
+    assert.deepEqual(entry("отдел").targets, { fr: "section", en: "section" });
+    assert.match(entry("отдел").note!, /à valider.*branche territoriale.*pas une branche d'âge/);
+    assert.deepEqual(entry("дружина").targets, { fr: "groupe", en: "group" });
+    assert.match(entry("дружина").note!, /anglais à valider.*plusieurs troupes.*группа/);
+    assert.deepEqual(entry("волчата"), { source: "волчата", targets: { fr: "louveteaux", en: "wolf cubs" }, note: "anglais à valider" });
+    assert.deepEqual(entry("птенчики").targets, { fr: "petites ailes" });
+    for (const source of ["герль-гайд", "герл-гайд"]) assert.deepEqual(entry(source), { source, targets: { fr: "guides", en: "girl-guides" } });
+    assert.deepEqual(applicableGlossary(glossary, "fr", "Герль-гайды и герл-гайдов.").map((line) => line.target), ["guides", "guides"]);
+    const decided = ["скаутмастер", "герль-гайд", "герл-гайд", "звено", "отряд", "патруль"];
+    for (const item of glossary) {
+      if (!decided.includes(item.source)) assert.match(item.note ?? "", /à valider|à décider/, item.source);
+      for (const target of Object.values(item.targets)) assert.ok(target.trim() !== "", item.source);
+    }
+    // Hiérarchie : отдел (section) → дружины (groupes) → отряды (troupes) → патрули ou звенья (patrouilles).
+    assert.deepEqual(entry("патруль"), { source: "патруль", targets: { fr: "patrouille", en: "patrol" }, note: "synonyme de звено dans ce recueil" });
+    for (const source of ["скаут", "скаутмастер", "волчата", "отряд", "звено", "будь готов"]) assert.ok(glossary.some((entry) => entry.source === source), source);
+    assert.deepEqual(transforms!.map((transform) => [transform.id, transform.glossary ?? false, transform.language]),
+      [["fr", true, "fr"], ["en", true, "en"], ["title-fr", true, "fr"], ["title-en", true, "en"]]);
+    const lines = applicableGlossary(glossary, "en", "Приказ Старшего Русского Скаута. Будь готов!");
+    for (const target of ["scout", "Chief Russian Scout", "Be Prepared"]) assert.ok(lines.some((line) => line.target === target), target);
+    for (const transform of transforms!) assert.match(transform.prompt, /\{\{glossary\}\}/, transform.id);
+  });
+});

@@ -26,7 +26,38 @@ export interface Profile {
   assembly?: AssemblyRules;
   /** Transformations du texte d'un bloc par un modèle ; ne valent qu'avec `assembly`. */
   transforms?: ProfileTransform[];
+  /** Gabarit de publication des blocs vers un site ; absent : le profil ne publie rien. Ne vaut qu'avec `assembly`. */
+  publish?: PublishTemplate;
+  /** Glossaire du profil (profiles/<id>/glossary.json, facultatif) : équivalents imposés aux traductions. */
+  glossary?: GlossaryEntry[];
 }
+/** Terme du fonds et ses équivalents par langue ; une langue sans équivalent sûr est simplement absente. */
+export interface GlossaryEntry { source: string; targets: Record<string, string>; note?: string }
+/** Entrée du glossaire jointe à une traduction : le terme source et son équivalent dans la langue visée. */
+export interface GlossaryLine { source: string; target: string; note?: string }
+/**
+ * Gabarit de publication (src/publishing) : pour chaque langue de destination, le titre, les parties du
+ * corps dans l'ordre et les rubriques. Un titre ou un intertitre est une liste de modèles essayés dans
+ * l'ordre : le premier dont tous les champs ont une valeur est retenu. Un modèle cite un champ gardé
+ * avec le bloc (« {number} »), ses seuls chiffres (« {number|digits} ») ou le résultat d'une
+ * transformation (« {transform:title-fr} »). `source` : langue dont l'article est créé d'abord, et d'où
+ * partent les autres ; `dateField` : champ du bloc qui porte la date de publication (JJ/MM/AAAA).
+ */
+export interface PublishTemplate {
+  source: string;
+  dateField: string;
+  languages: Record<string, PublishLanguage>;
+}
+export interface PublishLanguage { title: string[]; body: PublishPart[]; categories: PublishCategory[] }
+export type PublishPart =
+  /** Texte du bloc : le texte assemblé ou un texte supplémentaire (`field`), ou le résultat d'une transformation. */
+  | { type: "text"; field: string }
+  | { type: "text"; transform: string }
+  | { type: "separator" }
+  | { type: "heading"; templates: string[] }
+  | { type: "heading"; sameAsTitle: true };
+/** Rubrique désignée par son nom ; `parent` : nom de sa rubrique mère, nommée avant elle dans la liste. */
+export interface PublishCategory { name: string; parent?: string }
 /**
  * Assemblage (src/assembly) : `textField` porte le texte d'un segment ; `continuesField` (booléen) dit
  * que le premier segment d'une page poursuit la page précédente ; `continuesNextField` (booléen,
@@ -35,7 +66,9 @@ export interface Profile {
  * premier champ clé) : un segment « suite » sans en-tête prolonge le bloc, quels que soient ses autres
  * champs ; `extraTextFields` : autres textes du segment assemblés de la même façon (réécriture produite
  * à la lecture) ; `closingFields` : champs dont la présence dit que le texte s'achève dans ce segment (date et
- * lieu en fin d'ordre) ; `joiner` sépare deux pages (une espace par défaut).
+ * lieu en fin d'ordre) ; `joiner` sépare deux pages (une espace par défaut) ; `extraKeyFields` : champs
+ * gardés avec le bloc comme les champs clés (première valeur non vide), sans entrer dans son titre ;
+ * `blockLabel` : nom d'un bloc dans l'interface, par langue, au singulier et au pluriel (« ordre », « ordres »).
  */
 export interface AssemblyRules {
   textField: string;
@@ -46,13 +79,23 @@ export interface AssemblyRules {
   closingFields?: string[];
   /** Autres champs de texte assemblés en parallèle du texte principal, avec la même jointure. */
   extraTextFields?: string[];
+  extraKeyFields?: string[];
+  blockLabel?: Record<string, { one: string; other: string }>;
   joiner?: string;
 }
-/** `prompt` : contenu du fichier de consigne ; `{{text}}` y reçoit le texte du bloc, ajouté à la fin sinon. */
+/**
+ * `prompt` : contenu du fichier de consigne ; `{{text}}` y reçoit le texte du bloc, ajouté à la fin sinon.
+ * `source` : champ gardé avec le bloc (titre) dont la valeur est transformée à la place du texte assemblé.
+ */
 export interface ProfileTransform {
   id: string;
   label: Record<string, string>;
   prompt: string;
+  source?: string;
+  /** Vrai : la consigne reçoit les termes du glossaire du profil présents dans le texte, pour la langue `language`. */
+  glossary?: boolean;
+  /** Langue cible de la transformation (« fr », « en ») ; requise avec `glossary`. */
+  language?: string;
   provider?: string;
   model?: string;
 }
@@ -300,6 +343,11 @@ export interface QueueStatus {
     pending: number;
     current: { documentId: number; blockId: string; transformId: string; provider: string; model?: string; startedAt: string } | null;
   };
+  /** Publications de blocs en attente ou en cours ; absent quand il n'y en a aucune. */
+  publications?: {
+    pending: number;
+    current: { documentId: number; blockId: string; startedAt: string } | null;
+  };
 }
 // --- Blocs assemblés et transformations (src/assembly, tables de la base) ---
 /**
@@ -324,6 +372,10 @@ export interface TransformResult {
 export interface BlockTransform {
   id: string;
   state: TransformState;
+  /** Termes du glossaire joints à la consigne du résultat gardé ; absents s'il n'y en avait pas ou si le résultat est périmé. */
+  glossary?: GlossaryLine[];
+  /** Termes du glossaire présents dans le texte, sans équivalent fixé pour la langue : traduits librement. */
+  glossaryUnset?: string[];
   error?: { code: string; message: string; at: string };
   result?: TransformResult;
 }
@@ -359,6 +411,8 @@ export interface BlockStore {
   request(documentId: number, blockId: string, transformId: string, target: { provider: string; model?: string }): "queued" | "busy" | "missing";
   /** false si rien n'est en attente ni en cours ; interrompt l'appel en cours. */
   cancel(documentId: number, blockId: string, transformId: string): boolean;
+  /** Efface le résultat gardé (transformation déclarée ou retirée) ; « busy » : un calcul attend ou tourne ; « missing » : rien à effacer. */
+  deleteResult(documentId: number, blockId: string, transformId: string): "deleted" | "busy" | "missing";
 }
 export interface Store {
   submit(document: NewDocument): { documentId: number; jobIds: number[] };
@@ -415,6 +469,124 @@ export interface Store {
   /** Une seule page (par son travail) ; les suivantes sont resserrées, un document vidé est supprimé. */
   deletePage(jobId: number, options?: DeleteOptions): DeleteResult;
   close(): void;
+}
+// --- Destinations et publication (src/publishing, tables de la base) ---
+/** Site d'un réseau WordPress pour une langue : son chemin sous l'adresse de base (« /ru », vide pour le site principal) et son identifiant dans le réseau. */
+export interface DestinationSite {
+  path: string;
+  blogId: number;
+  /** Rubriques ajoutées à celles du gabarit pour ce site (sous-rubrique propre au site). */
+  categories?: PublishCategory[];
+}
+export interface NewDestination {
+  name: string;
+  /** Adresse de base, en HTTPS. */
+  baseUrl: string;
+  /** Identifiant du compte qui publie. */
+  account: string;
+  /** Correspondance langue → site. */
+  sites: Record<string, DestinationSite>;
+}
+/** Destination telle que la base la garde : le jeton n'y est jamais en clair. */
+export interface StoredDestination extends NewDestination {
+  id: number;
+  token: { sealed: string; updatedAt: string } | null;
+  updatedAt: string;
+}
+export type DestinationResult = { ok: true; destination: StoredDestination } | { ok: false; reason: "name_taken" | "missing" };
+export interface DestinationStore {
+  list(): StoredDestination[];
+  get(id: number): StoredDestination | null;
+  create(destination: NewDestination): DestinationResult;
+  update(id: number, destination: NewDestination): DestinationResult;
+  /** Supprime la destination et son jeton ; les liens vers ses articles doivent avoir été oubliés avant. */
+  delete(id: number): boolean;
+  /** null : destination inconnue. */
+  setToken(id: number, sealed: string): { updatedAt: string } | null;
+  /** false s'il n'y avait pas de jeton. */
+  deleteToken(id: number): boolean;
+}
+/** Article distant d'un bloc dans une langue : ce que l'application en sait, jamais son contenu. */
+export interface Publication {
+  documentId: number;
+  /** Identité stable du bloc (voir blockKeys), la même que pour les transformations. */
+  blockKey: string;
+  blockId: string;
+  language: string;
+  destinationId: number;
+  sitePath: string;
+  blogId: number;
+  postId: number;
+  link?: string;
+  /** Statut distant connu (« draft », « publish »…). */
+  remoteStatus?: string;
+  /** Date de modification relevée sur le site après le dernier envoi ou au rattachement. */
+  remoteModified?: string;
+  /** Dernière date de modification vue sur le site ; différente de `remoteModified` : l'article y a été modifié depuis. */
+  seenModified?: string;
+  /** Empreinte du contenu envoyé ; absente tant que rien n'a été envoyé (article rattaché, brouillon provisoire). */
+  sentSha256?: string;
+  sentAt?: string;
+  /** Article qui existait sur le site et a été rattaché : il n'a pas été créé par l'application. */
+  attached: boolean;
+  /** Brouillon créé par le module de langues, pas encore mis à jour : à reprendre, jamais à recréer. */
+  provisional: boolean;
+  /** Liaison avec l'article de la langue source : faite, à faire à la main, ou sans objet (null). */
+  linked: boolean | null;
+}
+/** Confirmations explicites passées avec une demande de publication. */
+export interface PublishConfirm { uncertain?: boolean; unreviewed?: boolean; overwrite?: boolean; createCategories?: boolean; attach?: boolean }
+export type PublishOutcomeResult = "created" | "updated" | "unchanged" | "attached" | "blocked" | "failed";
+/** Issue de la publication d'un bloc dans une langue. `reason` : code du blocage ou de l'erreur. */
+export interface PublishOutcome {
+  language: string;
+  result: PublishOutcomeResult;
+  reason?: string;
+  /** Champ, transformation ou confirmation en cause. */
+  detail?: string;
+  message?: string;
+  /** Rubriques absentes du site (blocage « categories_missing »). */
+  categories?: string[];
+  /** Articles équivalents trouvés sur le site (blocage « equivalent_found »). */
+  candidates?: { postId: number; title: string; status: string; link?: string }[];
+  /** La liaison avec l'article source n'a pas pu être faite : elle reste à faire à la main. */
+  unlinked?: true;
+}
+export interface PublishRequest { destinationId: number; languages: string[]; confirm: PublishConfirm }
+/** Dernière demande de publication d'un bloc. */
+export interface PublishJob extends PublishRequest {
+  id: number;
+  documentId: number;
+  blockKey: string;
+  blockId: string;
+  state: JobState;
+  requestedAt: string;
+  finishedAt?: string;
+  error?: { code: string; message: string; at: string };
+  /** Une issue par langue demandée, quand la demande a été traitée. */
+  outcomes?: PublishOutcome[];
+}
+export interface PublicationStore {
+  destinations: DestinationStore;
+  /** Articles connus des blocs d'un document. */
+  records(documentId: number): Publication[];
+  /** Crée ou remplace l'article connu du bloc dans cette langue. */
+  saveRecord(record: Publication): void;
+  /** Oublie le lien, sans rien toucher sur le site ; false s'il n'y en avait pas. */
+  forget(documentId: number, blockKey: string, language: string): boolean;
+  /** Nombre d'articles connus rattachés à une destination, et leur oubli en bloc. */
+  countForDestination(destinationId: number): number;
+  forgetDestination(destinationId: number): number;
+  /** Dernière demande de chaque bloc d'un document. */
+  jobs(documentId: number): PublishJob[];
+  /** Met en file ; « busy » : une demande attend ou tourne déjà pour ce bloc ; « missing » : document ou bloc inconnu. */
+  request(documentId: number, blockId: string, request: PublishRequest): "queued" | "busy" | "missing";
+  /** false si rien n'attend ni ne tourne pour ce bloc ; interrompt l'appel en cours. */
+  cancel(documentId: number, blockId: string): boolean;
+  /** Travaux (pages) du document qui portent au moins une relecture. */
+  reviewedJobs(documentId: number): Set<number>;
+  /** Par document : nombre de blocs ayant au moins un article sur un site. */
+  publishedBlocks(documentId: number): number;
 }
 // --- Réglages : clés chiffrées et montages (tables de la base) ---
 /** Chiffrés du coffre, un par nom ; la base ne voit jamais une clé en clair. */

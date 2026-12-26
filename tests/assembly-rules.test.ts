@@ -154,21 +154,22 @@ describe("règles au chargement du profil", () => {
   });
 });
 
-describe("profil prikaz 1.1.0", () => {
+describe("profil prikaz 1.2.0", () => {
   const prikaz = () => loadProfiles(join(import.meta.dirname, "..", "profiles")).get("prikaz")!;
-  const FIELDS = ["number", "title", "date", "place", "text", "text_old", "continues_previous", "continues_next", "signature"];
+  const FIELDS = ["number", "title", "title_old", "date", "place", "text", "text_old", "continues_previous", "continues_next", "signature"];
   const old = { number: null, title: null, date: null, place: null, text: "Текст вымышленного приказа.", continues_previous: true, signature: null };
 
-  test("version, schéma à neuf champs requis, règles d'assemblage", () => {
+  test("version, schéma à dix champs requis, règles d'assemblage", () => {
     const profile = prikaz();
     const schema = profile.schema as { items: { properties: Record<string, { type: unknown }>; required: string[] } };
-    assert.equal(profile.version, "1.1.0");
+    assert.equal(profile.version, "1.2.0");
     assert.deepEqual(Object.keys(schema.items.properties), FIELDS);
     assert.deepEqual(schema.items.required, FIELDS);
     assert.equal(schema.items.properties.continues_next!.type, "boolean");
     assert.deepEqual(profile.assembly, {
       textField: "text", continuesField: "continues_previous", continuesNextField: "continues_next",
       keyFields: ["number", "date", "place"], headingFields: ["number"], closingFields: ["date", "place"], extraTextFields: ["text_old"],
+      extraKeyFields: ["title", "title_old"], blockLabel: { fr: { one: "ordre", other: "ordres" }, en: { one: "order", other: "orders" } },
     });
   });
 
@@ -188,7 +189,7 @@ describe("profil prikaz 1.1.0", () => {
     assert.ok(example[2].date === null && example[2].place === null, "un ordre qui ne finit pas sur la page n'a ni date ni lieu");
   });
 
-  test("libellés des neuf champs dans les deux langues", () => {
+  test("libellés des dix champs dans les deux langues", () => {
     const labels = prikaz().labels ?? {};
     for (const language of ["fr", "en"]) {
       assert.deepEqual(Object.keys(labels[language] ?? {}), FIELDS, language);
@@ -212,7 +213,7 @@ describe("profil prikaz 1.1.0", () => {
     assert.equal(state.modifiedCount(), 0);
     assert.equal(state.isDirty(), false);
     // Enregistrable : le formulaire fournit le champ, la validation l'exige et l'accepte.
-    assert.deepEqual(state.toData(), [{ ...old, text_old: null, continues_next: false }]);
+    assert.deepEqual(state.toData(), [{ ...old, title_old: null, text_old: null, continues_next: false }]);
     assert.equal(validateData(profile, state.toData()).ok, true);
     assert.equal(validateData(profile, [old]).ok, false, "à l'enregistrement, le champ est exigé");
   });
@@ -266,16 +267,16 @@ describe("texte réécrit à la lecture, assemblé en parallèle", () => {
   });
 });
 
-describe("profil prikaz 1.1.0 : réécriture dans le même appel", () => {
+describe("profil prikaz 1.2.0 : réécriture dans le même appel", () => {
   const prikaz = () => loadProfiles(join(import.meta.dirname, "..", "profiles")).get("prikaz")!;
 
-  test("text_old suit text dans le schéma ; le profil ne déclare plus de transformation", () => {
+  test("text_old suit text dans le schéma ; la réécriture n'est plus une transformation du profil", () => {
     const profile = prikaz();
     const schema = profile.schema as { items: { properties: Record<string, { type: unknown }>; required: string[] } };
     const names = Object.keys(schema.items.properties);
     assert.equal(names.indexOf("text_old"), names.indexOf("text") + 1);
     assert.ok(schema.items.required.includes("text_old"));
-    assert.equal(profile.transforms, undefined);
+    assert.deepEqual(profile.transforms!.map((transform) => transform.id), ["fr", "en", "title-fr", "title-en"], "des traductions, plus de réécriture");
     assert.deepEqual(profile.assembly!.extraTextFields, ["text_old"]);
     assert.equal(profile.settings.textField, "text", "le rappel de fin de page reste sur le texte moderne");
   });

@@ -200,7 +200,7 @@ describe("stockage", () => {
       const columns = db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name);
       assert.deepEqual(columns.filter((name) => name === "rotation" || name === "crop"), ["rotation", "crop"], table);
     }
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 8);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 9);
     db.close();
   });
 

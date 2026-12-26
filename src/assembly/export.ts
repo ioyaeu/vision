@@ -20,13 +20,15 @@ const describe = (uncertainty: Uncertainty) =>
 /** Pages du bloc, sans doublon, dans l'ordre. */
 const pagesOf = (block: DocumentBlock) =>
   [...new Map(block.parts.map((part) => [part.jobId, { pageIndex: part.pageIndex, name: part.name, jobId: part.jobId }])).values()];
-/** Transformations qui ont un résultat, à jour ou périmé. */
-const resultsOf = (view: DocumentBlocks, block: DocumentBlock) => block.transforms.flatMap((transform) => {
+/** `retired` : reprendre aussi les résultats de transformations que le profil ne déclare plus (non, par défaut). */
+export interface ExportOptions { retired?: boolean }
+/** Transformations qui ont un résultat, à jour ou périmé ; celles d'une ancienne version du profil seulement sur demande. */
+const resultsOf = (view: DocumentBlocks, block: DocumentBlock, options: ExportOptions) => block.transforms.flatMap((transform) => {
   const declared = view.transforms.find((candidate) => candidate.id === transform.id);
-  return transform.result && declared ? [{ declared, result: transform.result }] : [];
+  return transform.result && declared && (!declared.retired || options.retired) ? [{ declared, result: transform.result }] : [];
 });
 
-export function exportText(view: DocumentBlocks): string {
+export function exportText(view: DocumentBlocks, options: ExportOptions = {}): string {
   const uncertain = view.blocks.filter((block) => block.uncertain.length > 0).length;
   const lines = [
     `${view.name} — blocs assemblés`,
@@ -48,7 +50,7 @@ export function exportText(view: DocumentBlocks): string {
       if (!extra.complete) lines.push(`[INCOMPLET : ce texte manque pour ${extra.missing.map((page) => page.name).join(", ")} ; « […] » marque le trou]`);
       lines.push(extra.text, "");
     }
-    for (const { declared, result } of resultsOf(view, block)) {
+    for (const { declared, result } of resultsOf(view, block, options)) {
       const origin = [result.provider, result.model, result.createdAt.slice(0, 10)].join(", ");
       lines.push(`[${declared.label.fr} — RECONSTRUCTION par un modèle (${origin}) : ce n'est pas le texte lu, l'image reste la référence]`);
       if (declared.retired) lines.push("[Transformation d'une ancienne version du profil : elle n'est plus déclarée]");
@@ -60,7 +62,7 @@ export function exportText(view: DocumentBlocks): string {
   return `${lines.join("\n")}\n`;
 }
 
-export function exportJson(view: DocumentBlocks): unknown {
+export function exportJson(view: DocumentBlocks, options: ExportOptions = {}): unknown {
   return {
     document: {
       id: view.documentId, name: view.name, ...(view.reference !== undefined && { reference: view.reference }),
@@ -78,7 +80,7 @@ export function exportJson(view: DocumentBlocks): unknown {
           return extra ? [{ field, label, text: extra.text, reconstructed: true, complete: extra.complete, missingPages: extra.missing }] : [];
         }),
       }),
-      transforms: resultsOf(view, block).map(({ declared, result }) => ({
+      transforms: resultsOf(view, block, options).map(({ declared, result }) => ({
         id: declared.id, label: declared.label, text: result.text, ...(declared.retired && { retired: true }),
         // Toujours vrai : un résultat de transformation n'est jamais le texte lu.
         reconstructed: true, stale: result.stale, uncertain: result.uncertain,

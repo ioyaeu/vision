@@ -137,6 +137,17 @@ export function samePreparation(a, b) {
 
 // --- Série de pages (un dossier) : chaque page garde sa propre préparation, toujours modifiable ---
 
+/**
+ * Pages concernées par une application depuis la page de rang `index` : toutes (« all »), ou une sur deux
+ * (« alternate ») — les pages du même côté d'un livre numérisé, de même parité que la page affichée dans
+ * l'ordre du dossier, avant comme après elle. Une page non modifiable (déjà envoyée) n'est jamais
+ * touchée et garde son rang : elle ne décale pas la parité des suivantes.
+ */
+export function applyScope(editable, index, scope) {
+  const inside = Number.isInteger(index) && index >= 0 && index < editable.length;
+  return editable.map((allowed, rank) => inside && Boolean(allowed) && (scope === "all" || (scope === "alternate" && (rank - index) % 2 === 0)));
+}
+
 /** Le même cadre pour toutes les pages modifiables (`editable[i]`) ; `null` ou l'image entière retire le cadre. */
 export function applyCrop(preparations, crop, editable) {
   return preparations.map((page, index) => (editable[index]

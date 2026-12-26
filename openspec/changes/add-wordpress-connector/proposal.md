@@ -21,7 +21,7 @@ Hors périmètre : la publication directe sans brouillon, les images et leurs l�
 
 ### Modified Capabilities
 
-- `document-assembly` : champ de titre en orthographe ancienne ; transformations de traduction.
+- `document-assembly` : champ de titre en orthographe ancienne ; transformations de traduction, glossaire du profil ; transformation retirée sans colonne (ces scénarios sont portés par la spec de `add-document-assembly`, pas encore archivée).
 
 ## Impact
 

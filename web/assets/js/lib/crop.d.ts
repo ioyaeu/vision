@@ -26,3 +26,4 @@ export function samePreparation(a: Partial<PreparationLike> | null | undefined, 
 export function applyCrop<T extends Partial<PreparationLike>>(preparations: readonly T[], crop: BoxLike | null, editable: readonly boolean[]): (T | PreparationLike)[];
 export function applyRotation<T extends Partial<PreparationLike>>(preparations: readonly T[], rotation: number, editable: readonly boolean[]): (T | PreparationLike)[];
 export function countPrepared(preparations: readonly (Partial<PreparationLike> | null | undefined)[]): { cropped: number; rotated: number };
+export function applyScope(editable: readonly boolean[], index: number, scope: string): boolean[];

@@ -1,0 +1,325 @@
+// Destinations, articles connus et demandes de publication : tables de la version 9 et leurs accès.
+// La base ne voit jamais un jeton en clair : seul son chiffré y est écrit (voir secrets/vault.ts).
+import { blockKeys } from "../assembly/index.ts";
+import type {
+  DestinationResult, DestinationSite, DestinationStore, DocumentBlocks, JobState, NewDestination, Publication, PublicationStore, PublishConfirm,
+  PublishJob, PublishOutcome, QueueStatus, StoredDestination,
+} from "../types.ts";
+
+// Version 9. « destinations » : AUTOINCREMENT, pour qu'un identifiant supprimé ne soit jamais réattribué.
+// « publications » : un article distant par (document, identité de bloc, langue). « publish_jobs » : la
+// dernière demande de publication de chaque bloc, traitée par la file après les pages et les transformations.
+export const PUBLICATION_TABLES = `
+CREATE TABLE IF NOT EXISTS destinations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  name_key TEXT NOT NULL UNIQUE,
+  base_url TEXT NOT NULL,
+  account TEXT NOT NULL,
+  sites TEXT NOT NULL,
+  token_sealed TEXT,
+  token_updated_at TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS publications (
+  id INTEGER PRIMARY KEY,
+  document_id INTEGER NOT NULL REFERENCES documents(id),
+  block_key TEXT NOT NULL,
+  block_id TEXT NOT NULL,
+  language TEXT NOT NULL,
+  destination_id INTEGER NOT NULL,
+  site_path TEXT NOT NULL,
+  blog_id INTEGER NOT NULL,
+  post_id INTEGER NOT NULL,
+  link TEXT,
+  remote_status TEXT,
+  remote_modified TEXT,
+  seen_modified TEXT,
+  sent_sha256 TEXT,
+  sent_at TEXT,
+  attached INTEGER NOT NULL DEFAULT 0,
+  provisional INTEGER NOT NULL DEFAULT 0,
+  linked INTEGER,
+  UNIQUE (document_id, block_key, language)
+);
+CREATE INDEX IF NOT EXISTS publications_destination ON publications (destination_id);
+CREATE TABLE IF NOT EXISTS publish_jobs (
+  id INTEGER PRIMARY KEY,
+  document_id INTEGER NOT NULL REFERENCES documents(id),
+  block_key TEXT NOT NULL,
+  block_id TEXT NOT NULL,
+  destination_id INTEGER NOT NULL,
+  languages TEXT NOT NULL,
+  confirm TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('pending', 'running', 'done', 'error', 'cancelled')),
+  requested_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT,
+  error_code TEXT,
+  error_message TEXT,
+  error_at TEXT,
+  outcomes TEXT,
+  UNIQUE (document_id, block_key)
+);
+CREATE INDEX IF NOT EXISTS publish_jobs_state ON publish_jobs (state, requested_at, id);
+`;
+
+/** Publication prise dans la file : le bloc est retrouvé par son identité au moment du traitement. */
+export interface PublishTask {
+  id: number;
+  documentId: number;
+  blockId: string;
+  blockKey: string;
+  destinationId: number;
+  languages: string[];
+  confirm: PublishConfirm;
+}
+
+/** Opérations de la file réservées au traitement (voir runner.ts). */
+export interface PublicationQueue {
+  recover(): void;
+  hasPending(): boolean;
+  /** Demande en attente la plus ancienne ; null s'il n'y en a pas, si la file est en pause, ou si une page ou une transformation attend. */
+  claim(): PublishTask | null;
+  track(id: number, controller: AbortController): void;
+  release(id: number): void;
+  // Sans effet si la demande n'est plus « en cours » (annulée entre-temps).
+  complete(id: number, outcomes: PublishOutcome[]): void;
+  fail(id: number, error: { code: string; message: string }): void;
+  requeue(id: number): void;
+  status(): QueueStatus["publications"];
+  /** Efface ce qui tient à un document ; rend les demandes qui étaient en cours, à interrompre après la transaction. */
+  eraseDocument(documentId: number): number[];
+  /** Page supprimée : les demandes du document sont annulées, les liens des blocs que la page ouvrait sont effacés. */
+  pageDeleted(documentId: number, jobId: number): number[];
+  abort(ids: number[]): void;
+}
+
+type Param = string | number | null;
+export interface PublicationContext {
+  run(sql: string, ...params: Param[]): { changes: number | bigint; lastInsertRowid: number | bigint };
+  get<T>(sql: string, ...params: Param[]): T | undefined;
+  all<T>(sql: string, ...params: Param[]): T[];
+  transaction<T>(work: () => T): T;
+  now(): string;
+  notify(): void;
+  fold(text: unknown): string;
+  documentBlocks(documentId: number): DocumentBlocks | null;
+  isPaused(): boolean;
+  /** Une page ou une transformation attend : elle passe avant toute publication. */
+  hasEarlierWork(): boolean;
+}
+
+interface DestinationRow {
+  id: number; name: string; base_url: string; account: string; sites: string; token_sealed: string | null; token_updated_at: string | null; updated_at: string;
+}
+interface PublicationRow {
+  document_id: number; block_key: string; block_id: string; language: string; destination_id: number; site_path: string; blog_id: number; post_id: number;
+  link: string | null; remote_status: string | null; remote_modified: string | null; seen_modified: string | null; sent_sha256: string | null; sent_at: string | null;
+  attached: number; provisional: number; linked: number | null;
+}
+interface JobRow {
+  id: number; document_id: number; block_key: string; block_id: string; destination_id: number; languages: string; confirm: string; state: JobState;
+  requested_at: string; started_at: string | null; finished_at: string | null; error_code: string | null; error_message: string | null; error_at: string | null; outcomes: string | null;
+}
+
+/** JSON lu de la base ; une valeur abîmée à la main vaut la valeur de repli. */
+function parse<T>(text: string | null, fallback: T): T {
+  try {
+    return text === null ? fallback : JSON.parse(text) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function createPublicationStore(ctx: PublicationContext): { publications: PublicationStore; queue: PublicationQueue } {
+  const { run, get, all, transaction, now } = ctx;
+  const active = new Map<number, AbortController>();
+
+  const toDestination = (row: DestinationRow): StoredDestination => ({
+    id: row.id, name: row.name, baseUrl: row.base_url, account: row.account, sites: parse<Record<string, DestinationSite>>(row.sites, {}),
+    token: row.token_sealed !== null ? { sealed: row.token_sealed, updatedAt: row.token_updated_at ?? row.updated_at } : null,
+    updatedAt: row.updated_at,
+  });
+  const destinationRow = (id: number) => get<DestinationRow>("SELECT * FROM destinations WHERE id = ?", id);
+  // La contrainte d'unicité porte sur le nom sans casse : son refus (code SQLite 19) est un nom déjà pris.
+  function writeDestination(write: () => number | null): DestinationResult {
+    try {
+      const id = write();
+      const row = id === null ? undefined : destinationRow(id);
+      return row ? { ok: true, destination: toDestination(row) } : { ok: false, reason: "missing" };
+    } catch (error) {
+      if (((error as { errcode?: number }).errcode ?? 0) % 256 === 19) return { ok: false, reason: "name_taken" };
+      throw error;
+    }
+  }
+  const columns = (destination: NewDestination): Param[] =>
+    [destination.name, ctx.fold(destination.name), destination.baseUrl, destination.account, JSON.stringify(destination.sites), now()];
+
+  const destinations: DestinationStore = {
+    list: () => all<DestinationRow>("SELECT * FROM destinations ORDER BY name_key, id").map(toDestination),
+    get(id) {
+      const row = destinationRow(id);
+      return row ? toDestination(row) : null;
+    },
+    create: (destination) => writeDestination(() => Number(run(
+      "INSERT INTO destinations (name, name_key, base_url, account, sites, updated_at) VALUES (?, ?, ?, ?, ?, ?)", ...columns(destination)).lastInsertRowid)),
+    update: (id, destination) => writeDestination(() => (Number(run(
+      "UPDATE destinations SET name = ?, name_key = ?, base_url = ?, account = ?, sites = ?, updated_at = ? WHERE id = ?", ...columns(destination), id).changes) > 0 ? id : null)),
+    delete: (id) => Number(run("DELETE FROM destinations WHERE id = ?", id).changes) > 0,
+    setToken(id, sealed) {
+      const updatedAt = now();
+      return Number(run("UPDATE destinations SET token_sealed = ?, token_updated_at = ? WHERE id = ?", sealed, updatedAt, id).changes) > 0 ? { updatedAt } : null;
+    },
+    deleteToken: (id) => Number(run("UPDATE destinations SET token_sealed = NULL, token_updated_at = NULL WHERE id = ? AND token_sealed IS NOT NULL", id).changes) > 0,
+  };
+
+  const toRecord = (row: PublicationRow): Publication => ({
+    documentId: row.document_id, blockKey: row.block_key, blockId: row.block_id, language: row.language, destinationId: row.destination_id,
+    sitePath: row.site_path, blogId: row.blog_id, postId: row.post_id,
+    ...(row.link !== null && { link: row.link }),
+    ...(row.remote_status !== null && { remoteStatus: row.remote_status }),
+    ...(row.remote_modified !== null && { remoteModified: row.remote_modified }),
+    ...(row.seen_modified !== null && { seenModified: row.seen_modified }),
+    ...(row.sent_sha256 !== null && { sentSha256: row.sent_sha256 }),
+    ...(row.sent_at !== null && { sentAt: row.sent_at }),
+    attached: row.attached === 1, provisional: row.provisional === 1, linked: row.linked === null ? null : row.linked === 1,
+  });
+
+  const toJob = (row: JobRow): PublishJob => {
+    const outcomes = parse<PublishOutcome[] | null>(row.outcomes, null);
+    return {
+      id: row.id, documentId: row.document_id, blockKey: row.block_key, blockId: row.block_id, destinationId: row.destination_id,
+      languages: parse<string[]>(row.languages, []), confirm: parse<PublishConfirm>(row.confirm, {}), state: row.state, requestedAt: row.requested_at,
+      ...(row.finished_at !== null && { finishedAt: row.finished_at }),
+      ...(row.state === "error" && { error: { code: row.error_code ?? "internal", message: row.error_message ?? "", at: row.error_at ?? "" } }),
+      ...(row.state === "done" && outcomes && { outcomes }),
+    };
+  };
+
+  /** Identité du bloc désigné par son identifiant, parmi les blocs du document tels qu'ils sont à l'instant. */
+  function keyOf(documentId: number, blockId: string): string | undefined {
+    const view = ctx.documentBlocks(documentId);
+    const index = view ? view.blocks.findIndex((block) => block.id === blockId) : -1;
+    return index === -1 ? undefined : blockKeys(view!.blocks)[index];
+  }
+
+  const hasPending = () => get("SELECT 1 FROM publish_jobs WHERE state = 'pending' LIMIT 1") !== undefined;
+  const fail = (id: number, error: { code: string; message: string }) => void run(
+    "UPDATE publish_jobs SET state = 'error', error_code = ?, error_message = ?, error_at = ?, finished_at = ? WHERE id = ? AND state = 'running'",
+    error.code, error.message, now(), now(), id);
+
+  const publications: PublicationStore = {
+    destinations,
+    records: (documentId) => all<PublicationRow>("SELECT * FROM publications WHERE document_id = ? ORDER BY id", documentId).map(toRecord),
+    saveRecord(record) {
+      run(`INSERT INTO publications (document_id, block_key, block_id, language, destination_id, site_path, blog_id, post_id, link, remote_status,
+             remote_modified, seen_modified, sent_sha256, sent_at, attached, provisional, linked)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (document_id, block_key, language) DO UPDATE SET
+             block_id = excluded.block_id, destination_id = excluded.destination_id, site_path = excluded.site_path, blog_id = excluded.blog_id,
+             post_id = excluded.post_id, link = excluded.link, remote_status = excluded.remote_status, remote_modified = excluded.remote_modified, seen_modified = excluded.seen_modified,
+             sent_sha256 = excluded.sent_sha256, sent_at = excluded.sent_at, attached = excluded.attached, provisional = excluded.provisional, linked = excluded.linked`,
+        record.documentId, record.blockKey, record.blockId, record.language, record.destinationId, record.sitePath, record.blogId, record.postId,
+        record.link ?? null, record.remoteStatus ?? null, record.remoteModified ?? null, record.seenModified ?? null, record.sentSha256 ?? null, record.sentAt ?? null,
+        record.attached ? 1 : 0, record.provisional ? 1 : 0, record.linked === null ? null : record.linked ? 1 : 0);
+    },
+    forget: (documentId, blockKey, language) =>
+      Number(run("DELETE FROM publications WHERE document_id = ? AND block_key = ? AND language = ?", documentId, blockKey, language).changes) > 0,
+    countForDestination: (destinationId) => get<{ n: number }>("SELECT COUNT(*) AS n FROM publications WHERE destination_id = ?", destinationId)!.n,
+    forgetDestination: (destinationId) => Number(run("DELETE FROM publications WHERE destination_id = ?", destinationId).changes),
+    jobs: (documentId) => all<JobRow>("SELECT * FROM publish_jobs WHERE document_id = ? ORDER BY id", documentId).map(toJob),
+    request(documentId, blockId, request) {
+      const queued = transaction(() => {
+        // Sous le verrou : l'identité est celle du bloc tel qu'il est à l'instant de la demande.
+        const key = keyOf(documentId, blockId);
+        if (key === undefined) return null;
+        const row = get<{ state: string }>("SELECT state FROM publish_jobs WHERE document_id = ? AND block_key = ?", documentId, key);
+        if (row?.state === "pending" || row?.state === "running") return false;
+        run(`INSERT INTO publish_jobs (document_id, block_key, block_id, destination_id, languages, confirm, state, requested_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+             ON CONFLICT (document_id, block_key) DO UPDATE SET
+               block_id = excluded.block_id, destination_id = excluded.destination_id, languages = excluded.languages, confirm = excluded.confirm,
+               state = 'pending', requested_at = excluded.requested_at, started_at = NULL, finished_at = NULL,
+               error_code = NULL, error_message = NULL, error_at = NULL, outcomes = NULL`,
+          documentId, key, blockId, request.destinationId, JSON.stringify(request.languages), JSON.stringify(request.confirm), now());
+        return true;
+      });
+      if (queued === null) return "missing";
+      if (queued) ctx.notify();
+      return queued ? "queued" : "busy";
+    },
+    cancel(documentId, blockId) {
+      const key = keyOf(documentId, blockId);
+      if (!key) return false;
+      const row = get<{ id: number }>(
+        `UPDATE publish_jobs SET state = 'cancelled', finished_at = ? WHERE document_id = ? AND block_key = ? AND state IN ('pending', 'running') RETURNING id`,
+        now(), documentId, key);
+      if (!row) return false;
+      active.get(row.id)?.abort();
+      return true;
+    },
+    reviewedJobs: (documentId) => new Set(all<{ id: number }>(
+      `SELECT j.id FROM pages p JOIN jobs j ON j.page_id = p.id
+       WHERE p.document_id = ? AND EXISTS (SELECT 1 FROM reviews r WHERE r.job_id = j.id) ORDER BY p.page_index`, documentId).map((row) => row.id)),
+    publishedBlocks: (documentId) =>
+      get<{ n: number }>("SELECT COUNT(DISTINCT block_key) AS n FROM publications WHERE document_id = ? AND provisional = 0", documentId)!.n,
+  };
+
+  const queue: PublicationQueue = {
+    recover: () => void run("UPDATE publish_jobs SET state = 'pending' WHERE state = 'running'"),
+    hasPending,
+    claim() {
+      for (;;) {
+        if (!hasPending() || ctx.isPaused() || ctx.hasEarlierWork()) return null;
+        const row = get<JobRow>(
+          `UPDATE publish_jobs SET state = 'running', started_at = ?
+           WHERE id = (SELECT id FROM publish_jobs WHERE state = 'pending' ORDER BY requested_at, id LIMIT 1) RETURNING *`, now());
+        if (!row) return null;
+        // Le bloc est retrouvé par son identité : une relecture faite depuis la demande est prise en compte.
+        const view = ctx.documentBlocks(row.document_id);
+        const block = view ? view.blocks[blockKeys(view.blocks).indexOf(row.block_key)] : undefined;
+        if (!block) {
+          fail(row.id, { code: "block_missing", message: "Ce bloc n'existe plus : les pages ont changé depuis la demande." });
+          continue;
+        }
+        if (block.id !== row.block_id) run("UPDATE publish_jobs SET block_id = ? WHERE id = ?", block.id, row.id);
+        return {
+          id: row.id, documentId: row.document_id, blockId: block.id, blockKey: row.block_key, destinationId: row.destination_id,
+          languages: parse<string[]>(row.languages, []), confirm: parse<PublishConfirm>(row.confirm, {}),
+        };
+      }
+    },
+    track: (id, controller) => void active.set(id, controller),
+    release: (id) => void active.delete(id),
+    complete: (id, outcomes) => void run(
+      `UPDATE publish_jobs SET state = 'done', outcomes = ?, finished_at = ?, error_code = NULL, error_message = NULL, error_at = NULL
+       WHERE id = ? AND state = 'running'`, JSON.stringify(outcomes), now(), id),
+    fail,
+    requeue: (id) => void run("UPDATE publish_jobs SET state = 'pending' WHERE id = ? AND state = 'running'", id),
+    status() {
+      const pending = get<{ pending: number }>("SELECT COUNT(*) AS pending FROM publish_jobs WHERE state = 'pending'")!.pending;
+      const row = get<JobRow>("SELECT * FROM publish_jobs WHERE state = 'running' ORDER BY id LIMIT 1");
+      if (pending === 0 && !row) return undefined;
+      return { pending, current: row ? { documentId: row.document_id, blockId: row.block_id, startedAt: row.started_at ?? now() } : null };
+    },
+    eraseDocument(documentId) {
+      const running = all<{ id: number }>("SELECT id FROM publish_jobs WHERE document_id = ? AND state = 'running'", documentId).map((row) => row.id);
+      run("DELETE FROM publish_jobs WHERE document_id = ?", documentId);
+      run("DELETE FROM publications WHERE document_id = ?", documentId);
+      return running;
+    },
+    pageDeleted(documentId, jobId) {
+      const running = all<{ id: number }>("SELECT id FROM publish_jobs WHERE document_id = ? AND state = 'running'", documentId).map((row) => row.id);
+      run("UPDATE publish_jobs SET state = 'cancelled', finished_at = ? WHERE document_id = ? AND state IN ('pending', 'running')", now(), documentId);
+      run("DELETE FROM publish_jobs WHERE document_id = ? AND block_key LIKE ?", documentId, `j${jobId}:%`);
+      run("DELETE FROM publications WHERE document_id = ? AND block_key LIKE ?", documentId, `j${jobId}:%`);
+      return running;
+    },
+    abort(ids) {
+      for (const id of ids) active.get(id)?.abort();
+    },
+  };
+
+  return { publications, queue };
+}

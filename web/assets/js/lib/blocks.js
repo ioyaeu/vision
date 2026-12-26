@@ -80,3 +80,39 @@ export function targetView(view, transformId, consents) {
     needsConsent: remote && !consents?.has?.(target.provider),
   };
 }
+
+/** Valeur que transforme une transformation pour un bloc : le texte assemblé, ou le champ du bloc qu'elle déclare comme source. */
+export function sourceText(block, transform) {
+  if (typeof transform?.source !== "string") return typeof block?.text === "string" ? block.text : "";
+  const value = block?.key?.[transform.source];
+  return typeof value === "string" ? value : "";
+}
+
+/**
+ * Transformations qui ont une colonne sur ce bloc : celles que le profil déclare, jamais une
+ * transformation retirée. Celle qui porte sur un champ du bloc (un titre) n'a de colonne que si ce champ
+ * a une valeur ou si un résultat en est gardé.
+ */
+export function columnsOf(view, block) {
+  return (Array.isArray(view?.transforms) ? view.transforms : []).filter((transform) => {
+    if (transform.retired) return false;
+    if (typeof transform.source !== "string") return true;
+    const kept = (block?.transforms ?? []).find((candidate) => candidate.id === transform.id)?.result;
+    return sourceText(block, transform) !== "" || Boolean(kept);
+  });
+}
+
+/** Résultats gardés par ce bloc pour des transformations que le profil ne déclare plus. */
+export function retiredResults(view, block) {
+  return (Array.isArray(view?.transforms) ? view.transforms : []).filter((transform) => transform.retired).flatMap((transform) => {
+    const result = (block?.transforms ?? []).find((candidate) => candidate.id === transform.id)?.result;
+    return result ? [{ id: transform.id, label: transform.label, result }] : [];
+  });
+}
+
+/** Titre de l'écran d'un document : son nom et, si elle existe, sa référence. */
+export function documentTitle(found) {
+  const name = typeof found?.name === "string" ? found.name : "";
+  const reference = typeof found?.reference === "string" ? found.reference.trim() : "";
+  return reference !== "" ? `${name} — ${reference}` : name;
+}

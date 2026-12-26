@@ -12,7 +12,7 @@ comptes et interface de relecture. Le noyau actuel s'utilise seul sur un poste.
 
 1. **Noyau, API locale, évaluation** (itération en cours).
 2. Interface web (relecture, fournisseurs et clés, éditeur de profils, comparaison et mesures), puis authentification et image Docker pour NAS derrière son proxy HTTPS.
-3. Profil et connecteur WordPress.
+3. Profil et connecteur WordPress (en cours : destinations, gabarit de publication, brouillons dans trois langues).
 4. Branchement de l'extension Chrome, positions Apple Vision, Geneanet, PDF en entrée.
 
 Le détail est dans `openspec/changes/add-extraction-core/`.
@@ -139,7 +139,13 @@ avec une politique de sécurité de contenu qui interdit scripts et styles en li
 ressource externe.
 
 Trois écrans : la file des travaux (`#/travaux`), la soumission d'un dossier (`#/soumettre`) et
-les réglages (`#/reglages`).
+les réglages (`#/reglages`). Depuis la file, chaque document s'ouvre dans son propre écran
+(`#/documents/<id>`), à onglets selon ce que déclare son profil : « Pages » toujours, ses blocs
+assemblés sous le nom que leur donne le profil (« Ordres », `#/documents/<id>/blocs`) s'il assemble,
+« Publication » (`#/documents/<id>/publication`) s'il publie. Un profil qui ne publie pas ne montre
+aucun élément de publication. L'en-tête donne le nom du document, sa référence, et le nombre de
+pages, de blocs et de publiés ; la file porte le même compteur (« 5 ordres, 2 publiés ») sur la
+ligne d'un document dont le profil publie.
 
 La file affiche d'abord les 100 travaux les plus récents ; la suite se charge d'elle-même quand
 la fin de la liste approche (un bouton « Afficher 100 de plus » reste là pour le clavier), et le
@@ -244,6 +250,66 @@ envoyées (tout sélectionner, tout désélectionner, inverser, plage par Maj+cl
 déjà traitées, reconnues par l'empreinte de leur image, sont encadrées, décochées par défaut,
 et renvoient vers leur travail.
 
+### Destinations
+
+Sous les fournisseurs, l'écran des réglages liste les **destinations** : les sites WordPress où
+les blocs assemblés sont publiés. Une destination porte un nom, l'adresse du site (**HTTPS
+exigé**), l'identifiant d'un compte dédié (rôle Éditeur sur chaque site) et, pour chaque langue,
+le site du réseau qui la reçoit : son chemin (vide pour le site principal, `/ru`…), son
+identifiant de site, et au besoin des rubriques propres à ce site (« Mère > Fille »).
+
+Le mot de passe d'application du compte se saisit à part. Il est chiffré par le même coffre que
+les clés d'API (AES-256-GCM, clé maître de `VISION_SECRET_KEY` ou de `secret.key`) ; il n'est
+jamais rendu par l'API, jamais journalisé, et ne quitte le service que vers l'hôte de sa
+destination, en en-tête d'authentification. Tant qu'il n'y a pas de comptes, une destination et
+son jeton ne se règlent que depuis le poste qui héberge le service. « Tester la connexion »
+interroge chaque site (`users/me`) et affiche le compte reconnu et ses rôles, ou la cause de
+l'échec ; rien n'est écrit sur le site. Supprimer une destination à laquelle des articles sont
+rattachés demande une seconde confirmation : seuls les liens gardés par l'application sont
+oubliés, rien n'est supprimé sur le site.
+
+### Publication
+
+L'onglet « Publication » d'un document montre un tableau : une ligne par bloc, une colonne
+« relecture » (relu, pages à relire, incertain), puis une colonne par langue du gabarit. Chaque
+case dit l'état en toutes lettres : à traduire, traduction en cours, traduction à relire (périmée :
+le texte ou le glossaire a changé), prête, brouillon sur le site, en ligne, modifiée sur le site,
+rattachée, bloquée avec sa raison. Une case ouvre le bloc dans cette langue, présenté comme sur le
+site (titre, texte commun, séparateur, intertitre, texte de la langue), avec « Traduire » ou
+« Refaire la traduction », « Publier en brouillon », « Voir sur le site », « Rattacher à un
+article existant » et « Oublier le lien ». « Publier en brouillon tous les blocs prêts » liste
+d'abord ce qui partira et ce qui est bloqué. Garde-fous :
+
+- **toujours en brouillon** : l'application ne met jamais un article en ligne ; une mise à jour ne
+  touche pas au statut ; commentaires et rétroliens sont fermés ;
+- **texte inoffensif** : tout texte venu d'un document ou d'un modèle est échappé avant d'entrer
+  dans l'article, crochets compris (`&#91;`, `&#93;`) : un code de thème ou de module écrit entre
+  crochets serait sinon exécuté par le site. Le corps n'est fait que de `<p>`, `<hr />` et `<h2>` ;
+- **sans doublon** : republier met l'article à jour. Avant une première création, le site est
+  interrogé : un article de même numéro et de même jour dans la rubrique est proposé au
+  rattachement, rien n'est créé à sa place. Un article rattaché n'est modifié qu'après une
+  confirmation distincte ;
+- **rien n'est écrasé en silence** : avant une mise à jour, l'article est relu sur le site ; s'il y
+  a été modifié depuis le dernier envoi, il faut le confirmer ;
+- **date de l'ordre** : `JJ/MM/AAAA` devient la date de publication, à midi. Absente ou illisible,
+  la publication est refusée : aucune date n'est inventée ;
+- **confirmations explicites** : bloc incertain, page non relue, rubrique à créer sur le site,
+  écrasement — chacune est une case à cocher, le bouton par défaut est « Annuler », et le premier
+  envoi de l'écran se fait par un bouton qui nomme la destination (« Envoyer à … ») ;
+- **langues reliées** : l'article de la langue source est créé d'abord ; les autres sont créés à
+  partir de lui par le module Multisite Language Switcher, puis mis à jour. Tant que l'article
+  source n'existe pas, les autres langues attendent. Si le module manque ou refuse, l'article est
+  créé quand même et la liaison est signalée « à faire à la main » ;
+- **reprise** : l'état est enregistré à chaque étape. Après un échec ou un arrêt du service, la
+  demande reprend là où elle en était ; un brouillon provisoire est repris, jamais recréé.
+
+Les publications passent par la file, après les essais de pages et les transformations, une à la
+fois ; la pause les retient, elles s'annulent, un arrêt les remet en attente. Lire l'état d'un
+document n'appelle jamais le site : « Actualiser depuis le site » le fait, sur demande, pour
+relever le statut des articles et voir ceux qui ont été modifiés ou supprimés. Supprimer un
+document ou une page oublie les liens correspondants, sans rien supprimer sur le site ; un
+article dont le bloc n'existe plus (en-tête corrigé) est listé à part.
+
 ### Préparer les images : rotation et cadre
 
 Moins de pixels inutiles, c'est une lecture plus rapide par le modèle. Chaque page peut être
@@ -252,8 +318,12 @@ tournée par quarts de tour et recadrée **avant l'envoi** :
 - un clic sur une vignette (ou Entrée) ouvre la page en grand : quarts de tour, cadre à tirer
   par ses poignées ou à déplacer aux flèches du clavier (avec Maj : à grands pas), « Détecter
   la page », « Réinitialiser », page précédente et suivante ;
-- « Appliquer ce cadre à toutes les pages » et « Appliquer cette rotation à toutes les pages »
-  traitent une série de captures identiques ; chaque page reste modifiable ;
+- le cadre et la rotation de la page affichée s'étendent au dossier de deux façons : « Appliquer à
+  toutes les pages » (une série de captures identiques), ou « Appliquer une page sur deux, à partir
+  de celle-ci » — les pages du même côté d'un livre numérisé, dont la marge n'est pas celle des
+  pages d'en face. La parité se compte dans l'ordre du dossier, avant comme après la page
+  affichée ; une page déjà envoyée n'est pas touchée et ne décale pas les suivantes. Chaque page
+  reste modifiable ;
 - « Détecter la page sur chaque image » propose un cadre pour tout le dossier, avec avancement
   et annulation ; une page sans cadre sûr reste entière ;
 - la vignette dit ce qui est fait (« Recadrée : 41 % gardés », « Tournée de 90° »).
@@ -298,6 +368,18 @@ elle a changé depuis, un bandeau le dit.
 | `GET /documents/:id/blocks.txt`, `GET /documents/:id/blocks.json` | export des blocs : texte lu et transformations qui ont un résultat, chacune marquée comme reconstruction, et comme périmée ou tirée d'un bloc incertain quand c'est le cas |
 | `POST /documents/:id/blocks/:blockId/transforms/:transformId` | met en file la transformation du bloc ; corps facultatif `{"provider"?, "model"?}` ; `202`, `409 conflict` si elle attend ou tourne déjà, `409 empty_block` si le bloc n'a pas de texte, `400 unsupported_provider` si le fournisseur ne transforme pas de texte |
 | `POST /documents/:id/blocks/:blockId/transforms/:transformId/cancel` | annule une transformation en attente ou en cours |
+| `DELETE /documents/:id/blocks/:blockId/transforms/:transformId` | efface le résultat gardé d'une transformation, déclarée ou retirée du profil ; `409 conflict` si elle attend ou tourne, `404` sans résultat |
+| `GET /destinations`, `POST /destinations` | destinations de publication ; corps `{"name", "baseUrl", "account", "sites": {"<langue>": {"path", "blogId", "categories"?}}}` ; `baseUrl` en HTTPS ; le jeton n'est jamais rendu (`token: {present, updatedAt?, unreadable?}`) |
+| `PUT /destinations/:id`, `DELETE /destinations/:id[?publications=forget]` | modifie ou supprime ; `409 destination_in_use` si des articles y sont rattachés, sauf `publications=forget` (les liens sont oubliés, rien n'est supprimé sur le site) |
+| `PUT /destinations/:id/token`, `DELETE /destinations/:id/token` | enregistre (`{"token": "…"}`) ou supprime le mot de passe d'application ; comme toute écriture d'une destination, depuis le poste du service seulement |
+| `POST /destinations/:id/test` | compte reconnu et rôles sur chaque site (`{ok, account, sites: [{language, path, ok, roles \| code, message}]}`) ; rien n'est écrit sur le site |
+| `GET /documents/:id/publication[?destination=<id>]` | par bloc et par langue : `state`, titre qui serait envoyé, `blockers`, état de la traduction, article connu, dernière issue non aboutie ; `orphans`, `counts` ; n'appelle jamais le site ; `404 no_publish` si le profil ne publie pas |
+| `POST /documents/:id/publication/refresh` | `{"destinationId"}` : relève sur le site le statut et la date de modification des articles connus, puis rend le même état |
+| `GET /documents/:id/blocks/:blockId/publication/:lang/preview` | le titre, le HTML, la date et les rubriques qui seraient envoyés, et `parts` (les mêmes parties en texte seul) ; `409 not_ready` avec les raisons |
+| `POST /documents/:id/blocks/:blockId/publish` | met en file : `{"destinationId", "languages"?, "confirm"?: {"uncertain"?, "unreviewed"?, "overwrite"?, "createCategories"?, "attach"?}}` ; `202`, `409 confirmation_required` (bloc incertain, page non relue), `409 nothing_to_publish`, `409 no_token` ; `…/publish/cancel` annule |
+| `POST /documents/:id/publish` | tous les blocs prêts, tout ou rien par bloc : `{queued, skipped}` avec les raisons ; `202` si quelque chose part, `200` sinon |
+| `POST /documents/:id/blocks/:blockId/publication/:lang/attach` | `{"destinationId", "postId"}` : rattache un article existant, sans le modifier |
+| `DELETE /documents/:id/blocks/:blockId/publication/:lang` | oublie le lien côté application ; rien n'est supprimé sur le site |
 | `POST /pages/lookup` | `{"sha256": [...]}` (1000 au plus) : pages déjà connues par l'empreinte de leur image, avec leur document, son profil et sa cible, sans donnée extraite |
 | `GET /jobs` | résumé des travaux et `total` ; filtres `state`, `reviewed=true\|false`, `document=<id>`, `q=<texte>` ; `limit` (1 à 1000) et `offset` facultatifs |
 | `GET /jobs/:id` | la page et son essai retenu : état, avancement, extraction, relectures, différence ; `attempts` : résumé de tous ses essais, sans données (identifiant, cible, état, erreurs, durée, date, `retained`) ; `retainedAttemptId` ; `preparation` de la page et, dans `extraction`, celle avec laquelle elle a été lue et `context`, la provenance du contexte de la page précédente (`{"data": "review" \| "extraction" \| null, "tail": "review" \| "extraction" \| "transcription" \| null}`, sans aucune donnée) |
@@ -467,7 +549,8 @@ Variables d'environnement, ou fichier `.env` à la racine (modèle : `.env.examp
 Tout est sous `VISION_DATA` (`data/` par défaut). S'il n'existe pas, le dossier est créé lisible
 du seul propriétaire (mode 700) ; les droits d'un dossier existant ne sont pas modifiés.
 
-- `vision.sqlite` : documents, travaux, essais, propositions des modèles, relectures, montages et clés d'API chiffrées ;
+- `vision.sqlite` : documents, travaux, essais, propositions des modèles, relectures, montages, clés d'API chiffrées,
+  destinations de publication (jeton chiffré) et articles connus des blocs (identifiant distant, empreinte du contenu envoyé, jamais le contenu) ;
 - `vision-avant-essais.sqlite` : copie complète de la base, faite une fois, juste avant sa conversion aux
   essais multiples (voir ci-dessous). **Elle n'est jamais mise à jour : elle contient encore les
   documents, les propositions et les relectures supprimés depuis.** Une fois la nouvelle version
@@ -642,8 +725,11 @@ transformation en cours. Supprimer une page annule les transformations du docume
 ou tournent (le texte des blocs voisins change) et efface les résultats des blocs qu'elle ouvrait :
 l'export ne sort jamais le texte d'une page supprimée ; supprimer un document les emporte. Avant
 tout lancement, l'écran dit où part le texte (fournisseur, modèle, local ou distant). Une
-transformation que le profil ne déclare plus garde ses résultats consultables, marqués comme d'une
-ancienne version du profil ; elle ne se relance pas. Le fournisseur et le modèle sont ceux de la demande, sinon ceux que déclare la
+transformation que le profil ne déclare plus n'a plus de colonne : ses résultats gardés se lisent dans un
+volet replié au bas des blocs qui en ont (« Résultats d'une ancienne version du profil »), d'où ils
+se suppriment un à un ; elle ne se relance pas, et les exports ne les reprennent que sur demande
+(`?retired=1`). Une transformation peut porter sur un champ gardé avec le bloc plutôt que sur son
+texte (`"source": "title"` : traduire un titre) ; elle ne périme alors que si ce champ change. Le fournisseur et le modèle sont ceux de la demande, sinon ceux que déclare la
 transformation, sinon ceux du document (en double passe : le fournisseur doublé et l'interprète).
 `ollama`, `gemini`, `openai` et `mistral` (hors modèles d'OCR) transforment du texte ; `ollama-ocr`
 non. Les garde-fous sont ceux de l'extraction : délai du profil, refus des modèles « cloud »
@@ -651,7 +737,71 @@ d'Ollama, clé résolue par le service, arrêt sur boucle de répétition, et un
 proportionné à la longueur du texte (deux jetons par caractère). Avec un modèle local, un bloc
 trop long pour le contexte est refusé plutôt que tronqué.
 
-Le profil `prikaz` (version 1.1.0) lit un recueil d'ordres imprimé en orthographe russe d'avant
+#### Glossaire
+
+Un profil peut porter un glossaire, `profiles/<id>/glossary.json`, que l'utilisateur tient
+lui-même : les équivalents à employer pour le vocabulaire propre au fonds.
+
+```json
+[
+  { "source": "отряд", "targets": { "fr": "troupe", "en": "troop" } },
+  { "source": "волчата", "targets": { "fr": "louveteaux", "en": "wolf cubs" }, "note": "anglais à valider" }
+]
+```
+
+Une transformation qui déclare `"glossary": true` et sa langue cible (`"language": "fr"`) reçoit
+dans sa consigne, à l'endroit de `{{glossary}}` (sinon juste avant le texte), les entrées dont le
+terme source figure dans le texte à traduire et qui ont un équivalent dans cette langue : une
+ligne par terme (source → cible, note éventuelle), avec la consigne de les employer en accordant
+le nombre et le genre, sans les appliquer à un homonyme. La comparaison ignore la casse et accepte
+les formes fléchies simples (« отрядов », « Старшего Русского Скаута »). Sans terme utile, la
+section est omise. Une langue absente de `targets` veut dire : pas de consigne pour ce terme dans
+cette langue, le modèle traduit librement. Le fichier est validé au chargement (erreur nommant le
+profil) ; ses valeurs ne peuvent contenir ni accolade ni saut de ligne.
+
+L'empreinte d'une traduction tient compte des termes qui lui ont été joints : **modifier une
+entrée appliquée à un bloc périme sa traduction dans la langue concernée**, et elle seule ; une
+entrée absente du texte ne périme rien. L'écran des blocs montre, sous chaque traduction à jour,
+un volet « Glossaire appliqué (n termes) » : les équivalents joints, et les termes présents
+« sans équivalent fixé ». Pas d'éditeur dans l'interface pour l'instant : le fichier se modifie à
+la main, et le service le relit à son démarrage.
+
+#### Gabarit de publication
+
+`publish`, dans `profile.json`, décrit l'article de chaque langue de destination ; aucun champ
+propre à un profil n'est dans le code.
+
+```json
+"publish": {
+  "source": "ru", "dateField": "date",
+  "languages": {
+    "fr": {
+      "title": ["Prikaz n° {number|digits}", "{transform:title-fr}"],
+      "body": [
+        { "type": "text", "field": "text_old" }, { "type": "separator" },
+        { "type": "heading", "sameAsTitle": true }, { "type": "text", "transform": "fr" }
+      ],
+      "categories": [{ "name": "Prikazy" }]
+    }
+  }
+}
+```
+
+Un titre ou un intertitre est une liste de modèles essayés dans l'ordre : le premier dont tous
+les champs ont une valeur est retenu. Un modèle cite un champ gardé avec le bloc (`{number}`), ses
+seuls chiffres (`{number|digits}`) ou le résultat d'une transformation (`{transform:title-fr}`).
+Les parties du corps sont, dans l'ordre : un texte du bloc (`field` : le texte assemblé ou un texte
+de `extraTextFields`) ou d'une transformation (`transform`), un séparateur, un intertitre.
+`source` est la langue créée d'abord ; `dateField` le champ qui porte la date ; les rubriques sont
+désignées par leur nom (`parent` : le nom de leur rubrique mère). Le gabarit est validé au
+chargement : un champ, une transformation ou une forme inconnus empêchent le service de démarrer,
+avec une erreur qui nomme le profil et le point en cause. Une langue dont un texte manque, est
+incomplet, ou dont la traduction est absente, en erreur ou périmée, n'est pas publiée, et la
+raison est donnée. Deux règles d'assemblage accompagnent le gabarit : `extraKeyFields` (champs
+gardés avec le bloc comme les champs clés, sans entrer dans son titre affiché) et `blockLabel` (le
+nom d'un bloc dans l'interface, par langue : `{"fr": {"one": "ordre", "other": "ordres"}}`).
+
+Le profil `prikaz` (version 1.2.0) lit un recueil d'ordres imprimé en orthographe russe d'avant
 la réforme. Les modèles lisent bien ces pages mais rendent du russe moderne : la consigne leur
 demande donc le texte lu en russe moderne (`text`), puis, **dans le même appel**, sa réécriture mot
 pour mot en orthographe ancienne (`text_old`). La réécriture se relit ainsi face à l'image de la
@@ -666,6 +816,19 @@ dans le texte, et sont recopiés dans `date` (JJ/MM/AAAA quand elle se lit en en
 (`continues_next`, dernier segment seulement) : ordre entier, début, milieu ou fin. Les pages lues
 avec la version 1.0.0, sans `continues_next` ni `text_old`, restent lisibles, assemblables et
 relisibles : la case est proposée décochée, le texte ancien du bloc est dit incomplet pour ces pages.
+
+Depuis la version 1.2.0, chaque segment porte aussi `title_old` (son titre en orthographe
+ancienne, vide sans titre propre), et le profil déclare la publication dans trois langues. Site
+russe : titre « Приказъ № 86. » (le titre ancien pour un texte sans numéro), texte ancien, ligne,
+intertitre « Приказ № 86 », texte moderne. Sites français et anglais : « Prikaz n° 86 » et
+« Prikaz No. 86 » (le titre traduit pour un texte sans numéro), texte ancien, ligne, le même
+intertitre, puis la traduction. Rubriques : « Приказы » en russe (une sous-rubrique propre au
+site s'ajoute dans la destination), « Prikazy » en français et en anglais ; date de publication :
+celle de l'ordre. Les traductions (`fr`, `en`, et `title-fr`, `title-en` pour les titres) sont des
+transformations du bloc assemblé : un ordre entier, texte russe moderne en entrée, fidèle, sans
+résumé ni ajout, noms propres translittérés à l'usage de la langue, « Prikaz » gardé pour
+« Приказ », avec le glossaire du profil. Les pages lues en 1.1.0, sans `title_old`, restent
+lisibles, relisibles et assemblables.
 
 ### Exemple : texte suivi sur plusieurs pages
 

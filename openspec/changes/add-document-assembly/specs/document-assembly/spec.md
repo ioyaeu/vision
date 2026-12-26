@@ -19,6 +19,10 @@ Le système SHALL réunir en un bloc les segments de pages successives d'un mêm
 - **WHEN** un ordre commence sur une page avec son numéro et se termine sur la suivante dans un segment « suite » qui porte une date et un lieu, suivi d'un nouvel ordre
 - **THEN** deux blocs sont formés, et le premier est titré avec son numéro, sa date et son lieu
 
+#### Scenario: Champs gardés sans titrer
+- **WHEN** le profil déclare des champs gardés avec le bloc hors de ses champs clés
+- **THEN** le bloc garde leur première valeur non vide, et son titre affiché ne change pas
+
 #### Scenario: Valeurs contradictoires
 - **WHEN** deux parties d'un même bloc donnent des valeurs différentes pour un même champ clé
 - **THEN** le bloc est marqué incertain et garde la première valeur
@@ -122,7 +126,15 @@ Un profil SHALL pouvoir déclarer une transformation du texte assemblé par un m
 
 #### Scenario: Transformation retirée du profil
 - **WHEN** le profil ne déclare plus une transformation dont un résultat est gardé
-- **THEN** ce résultat reste consultable, marqué comme d'une ancienne version du profil, et la transformation ne peut plus être lancée
+- **THEN** elle n'a plus de colonne ; le résultat reste consultable dans un volet replié du bloc qui le garde, marqué comme d'une ancienne version du profil ; il peut être supprimé, la transformation ne peut plus être lancée, et les exports ne le reprennent que sur demande
+
+#### Scenario: Profil sans transformation active
+- **WHEN** le profil ne déclare aucune transformation et que seuls des résultats de transformations retirées sont gardés
+- **THEN** l'écran des blocs ne montre aucune colonne de transformation
+
+#### Scenario: Transformation d'un champ du bloc
+- **WHEN** une transformation déclare pour source un champ gardé avec le bloc
+- **THEN** elle transforme la valeur de ce champ, et n'est signalée périmée que si ce champ change
 
 #### Scenario: Cible annoncée
 - **WHEN** l'écran des blocs propose une transformation

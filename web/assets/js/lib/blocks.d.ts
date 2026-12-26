@@ -25,3 +25,7 @@ export function declaresAssembly(profiles: { id: string; assembly?: unknown }[] 
 export function labelOf(transform: { id?: string; label?: Record<string, string> }, locale: string): string;
 export interface TargetView { known: boolean; provider: string; model: string; remote: boolean; needsConsent: boolean }
 export function targetView(view: unknown, transformId: string, consents: ReadonlySet<string>): TargetView;
+export function sourceText(block: unknown, transform: unknown): string;
+export function columnsOf(view: unknown, block: unknown): { id: string; label?: Record<string, string>; source?: string }[];
+export function retiredResults(view: unknown, block: unknown): { id: string; label?: Record<string, string>; result: Record<string, unknown> }[];
+export function documentTitle(document: { name?: string; reference?: string } | undefined): string;

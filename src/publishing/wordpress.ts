@@ -1,0 +1,301 @@
+// Client de l'API REST de WordPress pour une destination : authentification HTTP Basic par mot de passe
+// d'application, en en-tête seulement. Le jeton ne sort d'ici que vers l'hôte de la destination : aucune
+// redirection n'est suivie vers un autre hôte, aucune écriture n'est rejouée après une redirection, et
+// aucun message d'erreur ne reprend le jeton ni le corps d'une réponse du site.
+import http from "node:http";
+import type { IncomingMessage } from "node:http";
+import https from "node:https";
+import { isObject } from "../shared/guards.ts";
+
+export type WordPressErrorCode =
+  | "invalid_address" | "unreachable" | "timeout" | "auth" | "forbidden" | "not_found" | "quota" | "server"
+  | "refused" | "redirect" | "invalid_response";
+
+/** Erreur à rendre telle quelle : son message est écrit ici, il ne porte ni jeton ni texte venu du site. */
+export class WordPressError extends Error {
+  code: WordPressErrorCode;
+  status?: number;
+  /** Code d'erreur donné par le site (« rest_cannot_create »), seulement s'il a la forme attendue. */
+  remoteCode?: string;
+  constructor(code: WordPressErrorCode, message: string, extra: { status?: number; remoteCode?: string } = {}) {
+    super(message);
+    this.name = "WordPressError";
+    this.code = code;
+    if (extra.status !== undefined) this.status = extra.status;
+    if (extra.remoteCode !== undefined) this.remoteCode = extra.remoteCode;
+  }
+}
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_REDIRECTS = 3;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const SITE_PATH = /^(\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*$/;
+const REMOTE_CODE = /^[a-z0-9_]{1,64}$/;
+const POST_FIELDS = "id,title,status,date,modified,modified_gmt,link";
+const ANY_STATUS = "publish,future,draft,pending,private";
+
+/**
+ * Adresse de base d'une destination. HTTPS exigé ; `allowLoopbackHttp` (essais sur un faux site local)
+ * admet HTTP vers la boucle locale seulement. Le message d'un refus ne reprend jamais l'adresse saisie.
+ */
+export function checkBaseUrl(text: string, { allowLoopbackHttp = false }: { allowLoopbackHttp?: boolean } = {}): URL {
+  const refuse = (reason: string) => new WordPressError("invalid_address", `Adresse de la destination refusée : ${reason}.`);
+  let url: URL;
+  try {
+    url = new URL(String(text).trim());
+  } catch {
+    throw refuse("une adresse complète en HTTPS est attendue (« https://exemple.org »)");
+  }
+  const loopback = allowLoopbackHttp && url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
+  if (url.protocol !== "https:" && !loopback) throw refuse("HTTPS est exigé");
+  if (url.hostname === "") throw refuse("le nom du site manque");
+  if (url.username !== "" || url.password !== "") throw refuse("elle ne doit pas porter d'identifiant ni de mot de passe");
+  if (url.search !== "" || url.hash !== "") throw refuse("elle ne doit porter ni requête ni fragment");
+  const path = url.pathname.replace(/\/+$/, "");
+  if (!SITE_PATH.test(path)) throw refuse("son chemin contient des caractères non prévus");
+  url.pathname = path === "" ? "/" : path;
+  return url;
+}
+
+/** Chemin d'un site du réseau sous l'adresse de base : « » pour le site principal, « /ru » sinon. */
+export function checkSitePath(text: string): string {
+  const path = String(text).trim().replace(/\/+$/, "");
+  if (!SITE_PATH.test(path) || path.split("/").some((part) => part === "." || part === "..")) {
+    throw new WordPressError("invalid_address", "Chemin de site refusé : il a la forme « /ru », ou reste vide pour le site principal.");
+  }
+  return path;
+}
+
+export interface WordPressAccess {
+  baseUrl: string;
+  account: string;
+  /** Mot de passe d'application. Jamais journalisé, jamais repris dans un message. */
+  token: string;
+  allowLoopbackHttp?: boolean;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+}
+
+export interface RemotePost {
+  id: number;
+  title: string;
+  status: string;
+  /** Date de publication, heure du site, sans fuseau. */
+  date: string;
+  /** Date de modification relevée (GMT quand le site la donne). */
+  modified: string;
+  /** Adresse de l'article, seulement si elle mène au site de la destination. */
+  link?: string;
+}
+export interface PostFields { title: string; content: string; date: string; categories: number[] }
+
+export interface WordPressClient {
+  /** Compte reconnu sur ce site et ses rôles ; rien n'est écrit. */
+  me(sitePath: string, signal?: AbortSignal): Promise<{ name: string; roles: string[] }>;
+  /** Rubrique de ce nom exact (casse ignorée) sous cette rubrique mère (0 : à la racine) ; null si elle n'existe pas. */
+  findCategory(sitePath: string, name: string, parentId: number, signal?: AbortSignal): Promise<number | null>;
+  createCategory(sitePath: string, name: string, parentId: number, signal?: AbortSignal): Promise<number>;
+  /** null : l'article n'existe pas (ou plus) sur le site. */
+  getPost(sitePath: string, id: number, signal?: AbortSignal): Promise<RemotePost | null>;
+  /** Toujours en brouillon, commentaires et rétroliens fermés. */
+  createPost(sitePath: string, fields: PostFields, signal?: AbortSignal): Promise<RemotePost>;
+  /** Titre, contenu, date, rubriques, commentaires fermés ; le statut n'est jamais touché. */
+  updatePost(sitePath: string, id: number, fields: PostFields, signal?: AbortSignal): Promise<RemotePost>;
+  /** Articles de ces rubriques publiés (ou prévus, ou en brouillon) à ce jour (« AAAA-MM-JJ »). */
+  findPosts(sitePath: string, query: { categories: number[]; day: string }, signal?: AbortSignal): Promise<RemotePost[]>;
+  /** Brouillon provisoire créé sur le site cible et relié à l'article source par le module de langues. */
+  createTranslation(sourcePath: string, link: { sourcePostId: number; sourceBlogId: number; targetBlogId: number }, signal?: AbortSignal): Promise<{ postId: number }>;
+}
+
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+/** Entités d'un nom rendu par le site (« &amp; », « &#8217; ») : décodées pour comparer deux noms, jamais pour afficher du HTML. */
+const decodeEntities = (text: string): string => text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body: string) => {
+  if (body[0] !== "#") return ENTITIES[body.toLowerCase()] ?? whole;
+  const code = body[1]!.toLowerCase() === "x" ? Number.parseInt(body.slice(2), 16) : Number.parseInt(body.slice(1), 10);
+  return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+});
+const sameName = (a: string, b: string) => a.normalize("NFC").trim().toLowerCase() === b.normalize("NFC").trim().toLowerCase();
+
+export function createWordPressClient(access: WordPressAccess): WordPressClient {
+  const base = checkBaseUrl(access.baseUrl, { allowLoopbackHttp: access.allowLoopbackHttp });
+  const timeoutMs = access.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxBytes = access.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+  const authorization = `Basic ${Buffer.from(`${access.account}:${access.token}`, "utf8").toString("base64")}`;
+  const root = base.pathname === "/" ? "" : base.pathname;
+
+  function address(sitePath: string, route: string, query: Record<string, string | number> = {}): URL {
+    const url = new URL(`${root}${checkSitePath(sitePath)}/wp-json/${route}`, base.origin);
+    for (const [key, value] of Object.entries(query)) url.searchParams.set(key, String(value));
+    return url;
+  }
+
+  function exchange(method: "GET" | "POST", url: URL, payload: Buffer | undefined, signal: AbortSignal): Promise<{ response: IncomingMessage; text: string }> {
+    return new Promise((resolve, reject) => {
+      const transport = url.protocol === "https:" ? https : http;
+      const outgoing = transport.request(url, {
+        method, agent: false, signal,
+        headers: {
+          authorization, accept: "application/json", "user-agent": "vision",
+          ...(payload && { "content-type": "application/json; charset=utf-8", "content-length": payload.length }),
+        },
+      }, (response) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        response.on("data", (chunk: Buffer) => {
+          size += chunk.length;
+          if (size <= maxBytes) return void chunks.push(chunk);
+          // Au-delà du plafond, rien n'est gardé et la connexion est coupée.
+          reject(new WordPressError("invalid_response", `Réponse du site trop volumineuse (plus de ${maxBytes} octets).`));
+          outgoing.destroy();
+        });
+        response.on("error", reject);
+        response.on("end", () => resolve({ response, text: Buffer.concat(chunks).toString("utf8") }));
+      });
+      outgoing.on("error", reject);
+      outgoing.end(payload);
+    });
+  }
+
+  function refusal(status: number, text: string): WordPressError {
+    // Du corps de la réponse, seul le code d'erreur du site est gardé, et seulement s'il en a la forme.
+    let remoteCode: string | undefined;
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (isObject(parsed) && typeof parsed.code === "string" && REMOTE_CODE.test(parsed.code)) remoteCode = parsed.code;
+    } catch { /* corps illisible : rien n'en est repris */ }
+    const detail = remoteCode === undefined ? "" : ` Code donné par le site : ${remoteCode}.`;
+    const extra = { status, ...(remoteCode !== undefined && { remoteCode }) };
+    if (status === 401) return new WordPressError("auth", `Le site a refusé l'identifiant ou le mot de passe d'application (401).${detail}`, extra);
+    if (status === 403) return new WordPressError("forbidden", `Le compte n'a pas le droit de faire cela sur ce site (403).${detail}`, extra);
+    if (status === 404 || status === 410) return new WordPressError("not_found", `Introuvable sur le site (${status}) : adresse, chemin du site ou module absent.${detail}`, extra);
+    if (status === 429) return new WordPressError("quota", `Le site limite les appels (429) : réessayez plus tard.${detail}`, extra);
+    if (status >= 500) return new WordPressError("server", `Le site a répondu par une erreur (${status}).${detail}`, extra);
+    return new WordPressError("refused", `Le site a refusé la demande (${status}).${detail}`, extra);
+  }
+
+  async function call(method: "GET" | "POST", url: URL, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body), "utf8");
+    let target = url;
+    for (let hop = 0; ; hop++) {
+      let reply: { response: IncomingMessage; text: string };
+      try {
+        reply = await exchange(method, target, payload, combined);
+      } catch (error) {
+        if (error instanceof WordPressError) throw error;
+        // Annulation demandée : elle remonte telle quelle. Délai : erreur explicite.
+        if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new DOMException("Annulé.", "AbortError");
+        if (timeout.aborted) throw new WordPressError("timeout", `Le site n'a pas répondu en ${Math.round(timeoutMs / 1000)} s.`);
+        const code = (error as NodeJS.ErrnoException).code;
+        throw new WordPressError("unreachable", `Impossible de joindre le site à ${base.origin} (${typeof code === "string" && /^[A-Z_0-9]+$/.test(code) ? code : "connexion interrompue"}).`);
+      }
+      const status = reply.response.statusCode ?? 0;
+      if (status >= 300 && status < 400) {
+        let next: URL | null = null;
+        try {
+          next = new URL(reply.response.headers.location ?? "", target);
+        } catch { /* destination illisible */ }
+        // Seule une lecture est rejouée, et seulement vers le même hôte : le jeton ne part jamais ailleurs.
+        if (method === "GET" && next && next.origin === base.origin && hop < MAX_REDIRECTS) {
+          target = next;
+          continue;
+        }
+        const elsewhere = next && next.origin !== base.origin;
+        throw new WordPressError("redirect", elsewhere
+          ? "Le site redirige vers un autre hôte : la redirection n'est pas suivie. Vérifiez l'adresse de la destination."
+          : "Le site répond par une redirection, qui n'est pas suivie. Vérifiez l'adresse et le chemin du site.", { status });
+      }
+      if (status < 200 || status >= 300) throw refusal(status, reply.text);
+      try {
+        return JSON.parse(reply.text) as unknown;
+      } catch {
+        throw new WordPressError("invalid_response", "Le site n'a pas répondu en JSON : l'adresse est-elle bien celle d'un site WordPress dont l'API REST est ouverte ?");
+      }
+    }
+  }
+
+  const invalid = (what: string) => new WordPressError("invalid_response", `Réponse inattendue du site (${what}).`);
+
+  function toPost(value: unknown): RemotePost {
+    if (!isObject(value) || typeof value.id !== "number" || !Number.isSafeInteger(value.id) || value.id < 1) throw invalid("article");
+    const title = isObject(value.title) ? value.title.raw ?? value.title.rendered : value.title;
+    const modified = typeof value.modified_gmt === "string" && value.modified_gmt !== "" ? value.modified_gmt : value.modified;
+    let link: string | undefined;
+    try {
+      const url = new URL(String(value.link));
+      if (url.origin === base.origin) link = url.href;
+    } catch { /* adresse illisible : pas de lien */ }
+    return {
+      id: value.id, title: typeof title === "string" ? title : "", status: typeof value.status === "string" ? value.status : "",
+      date: typeof value.date === "string" ? value.date : "", modified: typeof modified === "string" ? modified : "",
+      ...(link !== undefined && { link }),
+    };
+  }
+
+  const writable = (fields: PostFields) => ({
+    title: fields.title, content: fields.content, date: fields.date, categories: fields.categories,
+    comment_status: "closed", ping_status: "closed",
+  });
+
+  return {
+    async me(sitePath, signal) {
+      const value = await call("GET", address(sitePath, "wp/v2/users/me", { context: "edit" }), undefined, signal);
+      if (!isObject(value)) throw invalid("compte");
+      const roles = Array.isArray(value.roles) ? value.roles.filter((role): role is string => typeof role === "string" && /^[a-z0-9_-]{1,40}$/i.test(role)) : [];
+      return { name: typeof value.name === "string" ? value.name.replace(/\p{Cc}/gu, " ").slice(0, 100) : "", roles };
+    },
+
+    async findCategory(sitePath, name, parentId, signal) {
+      const value = await call("GET", address(sitePath, "wp/v2/categories", { search: name, per_page: 100, _fields: "id,name,parent" }), undefined, signal);
+      if (!Array.isArray(value)) throw invalid("rubriques");
+      const found = value.find((category) => isObject(category) && typeof category.id === "number" && typeof category.name === "string" &&
+        sameName(decodeEntities(category.name), name) && (category.parent ?? 0) === parentId);
+      return found ? (found as { id: number }).id : null;
+    },
+
+    async createCategory(sitePath, name, parentId, signal) {
+      const value = await call("POST", address(sitePath, "wp/v2/categories"), { name, ...(parentId > 0 && { parent: parentId }) }, signal);
+      if (!isObject(value) || typeof value.id !== "number") throw invalid("rubrique");
+      return value.id;
+    },
+
+    async getPost(sitePath, id, signal) {
+      try {
+        return toPost(await call("GET", address(sitePath, `wp/v2/posts/${id}`, { context: "edit", _fields: POST_FIELDS }), undefined, signal));
+      } catch (error) {
+        if (error instanceof WordPressError && error.code === "not_found") return null;
+        throw error;
+      }
+    },
+
+    async createPost(sitePath, fields, signal) {
+      return toPost(await call("POST", address(sitePath, "wp/v2/posts"), { ...writable(fields), status: "draft" }, signal));
+    },
+
+    async updatePost(sitePath, id, fields, signal) {
+      return toPost(await call("POST", address(sitePath, `wp/v2/posts/${id}`), writable(fields), signal));
+    },
+
+    async findPosts(sitePath, { categories, day }, signal) {
+      // Bornes exclusives côté site : la veille au soir et le lendemain à minuit, puis le jour est revérifié ici.
+      const date = new Date(`${day}T00:00:00Z`);
+      const shifted = (days: number) => new Date(date.getTime() + days * 86_400_000).toISOString().slice(0, 10);
+      const value = await call("GET", address(sitePath, "wp/v2/posts", {
+        context: "edit", _fields: POST_FIELDS, per_page: 100, status: ANY_STATUS,
+        ...(categories.length > 0 && { categories: categories.join(",") }),
+        after: `${shifted(-1)}T23:59:59`, before: `${shifted(1)}T00:00:00`,
+      }), undefined, signal);
+      if (!Array.isArray(value)) throw invalid("articles");
+      return value.map(toPost).filter((post) => post.date.slice(0, 10) === day);
+    },
+
+    async createTranslation(sourcePath, link, signal) {
+      const value = await call("POST", address(sourcePath, "msls/v1/create-translation"),
+        { source_post_id: link.sourcePostId, source_blog_id: link.sourceBlogId, target_blog_id: link.targetBlogId }, signal);
+      if (!isObject(value) || typeof value.post_id !== "number" || !Number.isSafeInteger(value.post_id) || value.post_id < 1) throw invalid("liaison");
+      return { postId: value.post_id };
+    },
+  };
+}

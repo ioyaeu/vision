@@ -3,6 +3,7 @@ import { confirmDeletion } from "../confirm-delete.js";
 import { badge, clear, h, rerunButton, trashButton } from "../dom.js";
 import { attemptTarget } from "../lib/attempts.js";
 import { declaresAssembly } from "../lib/blocks.js";
+import { blockWord, declaresPublish } from "../lib/publication.js";
 import { documentCounts, pruneSelection, selectionState, sumCounts, toggleAll } from "../lib/deletion.js";
 import { formatDuration, formatNumber } from "../lib/format.js";
 import { displayState, estimateRemainingMs, groupByDocument, queriesFor, queueHash, shouldRefresh } from "../lib/jobs.js";
@@ -61,6 +62,19 @@ export function mount(root, ctx, route) {
     for (const known of rendered.values()) known.snapshot = "";
     if (jobs.length > 0) render();
   }).catch(() => {});
+  /** Blocs et blocs publiés des documents dont le profil publie : identifiant → { blocks, published }, demandés une fois par affichage. */
+  const publicationCounts = new Map();
+  function loadPublicationCounts(documentId) {
+    if (publicationCounts.has(documentId)) return;
+    publicationCounts.set(documentId, null);
+    api.document(documentId).then((found) => {
+      if (destroyed || !found.publication) return;
+      publicationCounts.set(documentId, found.publication);
+      const known = rendered.get(documentId);
+      if (known) known.snapshot = "";
+      render();
+    }).catch(() => publicationCounts.delete(documentId));
+  }
   /** Documents et pages cochés (identifiants), et ce qui est affiché, dans l'ordre de la liste. */
   let selected = new Set();
   let selectedPages = new Set();
@@ -560,8 +574,13 @@ export function mount(root, ctx, route) {
           h("a", { class: "link", href: `#/documents/${transform.documentId}/blocs`, text: t("queue.currentTransform", { id: transform.documentId }) }),
           ` · ${transform.model ?? transform.provider} · `,
           h("span", { class: "tabular", text: formatDuration(Math.max(0, elapsed), locale) }));
+      } else if (queue.publications?.current) {
+        const sending = queue.publications.current;
+        progressText.append(
+          h("a", { class: "link", href: `#/documents/${sending.documentId}/publication`, text: t("queue.currentPublication", { id: sending.documentId }) }),
+          " · ", h("span", { class: "tabular", text: formatDuration(Math.max(0, Date.now() - Date.parse(sending.startedAt)), locale) }));
       } else {
-        const waiting = queue.pending + (queue.transforms?.pending ?? 0);
+        const waiting = queue.pending + (queue.transforms?.pending ?? 0) + (queue.publications?.pending ?? 0);
         progressText.textContent = t(queue.paused && waiting > 0 ? "queue.pausedWaiting" : "queue.nothingRunning");
       }
       const parts = [t("queue.pending", { count: queue.pending })];
@@ -594,6 +613,11 @@ export function mount(root, ctx, route) {
       h("h2", { class: "group__title", text: title, dir: "auto" }),
       group.reference !== "" ? h("span", { class: "group__reference", text: group.reference, dir: "auto" }) : null,
       h("span", { class: "group__count", text: t("queue.group.count", { done, count: group.jobs.length }) }),
+      h("a", {
+        class: "link group__blocks", href: `#/documents/${group.documentId}`, text: t("queue.open"),
+        "aria-label": t("queue.open.label", { document: title }), dataset: { key: `document-${group.documentId}` },
+      }),
+      publicationLink(group, title),
       declaresAssembly(profiles, group.jobs[0]?.profileId)
         ? h("a", {
           class: "link group__blocks", href: `#/documents/${group.documentId}/blocs`, text: t("queue.blocks"),
@@ -618,6 +642,22 @@ export function mount(root, ctx, route) {
     for (const job of group.jobs) body.append(...renderRows(job));
     return h("section", { class: "card group" }, header,
       h("div", { class: "group__scroll" }, h("table", { class: "jobs" }, h("caption", { class: "visually-hidden", text: title }), head, body)));
+  }
+
+  /** Compteur d'un document dont le profil publie (« 5 ordres, 2 publiés ») : il mène à l'onglet Publication. Rien pour un autre profil. */
+  function publicationLink(group, title) {
+    const profileId = group.jobs[0]?.profileId;
+    if (!declaresPublish(profiles, profileId)) return null;
+    loadPublicationCounts(group.documentId);
+    const counts = publicationCounts.get(group.documentId);
+    if (!counts) return null;
+    const label = profiles.find((profile) => profile.id === profileId)?.assembly?.blockLabel;
+    const word = blockWord(label, locale, counts.blocks);
+    const blocks = word ? `${counts.blocks} ${word}` : t("blocks.count", { count: counts.blocks });
+    return h("a", {
+      class: "link group__blocks", href: `#/documents/${group.documentId}/publication`, text: t("queue.publication", { blocks, count: counts.published }),
+      "aria-label": t("queue.publication.label", { document: title, blocks, count: counts.published }), dataset: { key: `publication-${group.documentId}` },
+    });
   }
 
   function renderRows(job) {

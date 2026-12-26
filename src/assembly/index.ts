@@ -55,7 +55,11 @@ export interface Block {
   id: string;
   /** Valeurs non vides des champs clés, réunies ; vide si aucune partie n'en porte. */
   title: string;
-  /** Pour chaque champ clé, la première valeur non vide parmi les parties, dans l'ordre (le numéro vient du début, la date de la fin). */
+  /**
+   * Pour chaque champ clé, la première valeur non vide parmi les parties, dans l'ordre (le numéro vient du
+   * début, la date de la fin). Les champs de la règle `extraKeyFields` y sont gardés de la même façon,
+   * sans entrer dans le titre.
+   */
   key: Record<string, string | null>;
   /** Champs d'en-tête du segment qui ouvre le bloc : ce qui l'identifie, quoi que disent les pages suivantes. */
   heading: Record<string, string | null>;
@@ -153,6 +157,8 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
   const headingFields = headingFieldsOf(rules);
   const closingFields = rules.closingFields ?? [];
   const extraFields = rules.extraTextFields ?? [];
+  // Champs gardés avec le bloc : les champs clés, puis ceux qui n'entrent pas dans son titre.
+  const keptFields = [...rules.keyFields, ...(rules.extraKeyFields ?? []).filter((field) => !rules.keyFields.includes(field))];
   const blocks: Block[] = [];
   let current: Block | undefined;
   let tail: Tail | undefined;
@@ -192,7 +198,7 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
     const segments = segmentsOf(page.data);
     segments.forEach((segment, index) => {
       const text = textOf(segment[rules.textField]);
-      const values = Object.fromEntries(rules.keyFields.map((field) => [field, keyOf(segment[field])]));
+      const values = Object.fromEntries(keptFields.map((field) => [field, keyOf(segment[field])]));
       const heading = Object.fromEntries(headingFields.map((field) => [field, keyOf(segment[field])]));
       const headed = Object.values(heading).some((value) => value !== null);
       const continues = index === 0 && segment[rules.continuesField] === true;
@@ -217,7 +223,7 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
       }
 
       const block: Block = {
-        id: `j${page.jobId}-s${index + 1}`, title: "", key: Object.fromEntries(rules.keyFields.map((field) => [field, null])),
+        id: `j${page.jobId}-s${index + 1}`, title: "", key: Object.fromEntries(keptFields.map((field) => [field, null])),
         heading, text: "", parts: [], uncertain: [],
       };
       if (index === 0) {
@@ -250,7 +256,7 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
   // segment qui annonce une suite que rien ne donne est inachevé.
   if (gap && current) mark(current, flag("missing_page", gap));
   else if (current && tail?.next === true) mark(current, flag("unfinished", tail.page));
-  for (const block of blocks) block.title = Object.values(block.key).filter((value) => value !== null).join(" · ");
+  for (const block of blocks) block.title = rules.keyFields.map((field) => block.key[field] ?? null).filter((value) => value !== null).join(" · ");
   return blocks;
 }
 

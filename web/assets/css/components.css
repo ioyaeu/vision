@@ -38,7 +38,9 @@
   background: var(--surface);
 }
 
-.card .btn:hover {
+/* Survol neutre dans un conteneur : seulement pour un bouton sans variante. Une règle « conteneur .btn:hover »
+   pèserait plus que « .btn--primary:hover » et effacerait la couleur du bouton principal (texte blanc sur fond clair). */
+.card .btn:not(.btn--primary):not(.btn--destructive):not(.btn--quiet):not(.btn--trash):not(.btn--rerun):hover {
   background: var(--elevated);
 }
 
@@ -486,8 +488,13 @@
   margin-top: var(--space-2);
 }
 
-.confirm .btn:hover {
+.confirm .btn:not(.btn--primary):not(.btn--destructive):not(.btn--quiet):not(.btn--trash):not(.btn--rerun):hover {
   background: var(--elevated);
+}
+
+.confirm .btn--primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 .confirm .btn--destructive:hover:not(:disabled) {

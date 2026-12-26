@@ -2,7 +2,7 @@
 // des pages (rotation, cadre) avant l'envoi, envoi par lots.
 import { append, badge, clear, h } from "../dom.js";
 import { planBatches, splitBatch } from "../lib/batches.js";
-import { applyCrop, applyRotation, countPrepared, isFull, keptShare, toPreparation, isIdentity } from "../lib/crop.js";
+import { applyCrop, applyRotation, applyScope, countPrepared, isFull, keptShare, toPreparation, isIdentity } from "../lib/crop.js";
 import { attemptTarget } from "../lib/attempts.js";
 import { folderName, selectImages } from "../lib/files.js";
 import { formatBytes, formatDateTime, formatPercent } from "../lib/format.js";
@@ -211,8 +211,8 @@ export function mount(root, ctx) {
       renderTile(page);
       renderPrepare();
     },
-    onApply: (kind, source) => {
-      const editable = pages.map(canPrepare);
+    onApply: (kind, source, scope) => {
+      const editable = applyScope(pages.map(canPrepare), pages.indexOf(source), scope);
       const next = kind === "crop" ? applyCrop(pages, source.crop, editable) : applyRotation(pages, source.rotation, editable);
       pages.forEach((page, index) => {
         if (!editable[index]) return;

@@ -21,7 +21,7 @@ export function hasActive(jobs) {
 /** La liste ne se rafraîchit que s'il reste du travail (essais ou transformations de blocs) et si l'onglet est visible. */
 export function shouldRefresh({ jobs, queue, visible }) {
   if (!visible) return false;
-  return hasActive(jobs) || Boolean(queue && (queue.pending > 0 || queue.current || queue.transforms));
+  return hasActive(jobs) || Boolean(queue && (queue.pending > 0 || queue.current || queue.transforms || queue.publications));
 }
 
 const FILTERS = {

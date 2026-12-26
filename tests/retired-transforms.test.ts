@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { exportText } from "../src/assembly/export.ts";
+import { exportJson, exportText } from "../src/assembly/export.ts";
 import { openStore } from "../src/store/index.ts";
 import type { Profile } from "../src/types.ts";
 
@@ -35,12 +35,22 @@ test("résultat d'une transformation que le profil ne déclare plus : montré co
     const view = store.blocks.list(documentId)!;
     assert.deepEqual(view.transforms.map((item) => [item.id, item.retired]), [["ancienne", true]]);
     assert.deepEqual([view.blocks[0]!.transforms[0]!.state, view.blocks[0]!.transforms[0]!.result?.text], ["done", "ОРДРЪ"]);
-    assert.match(exportText(view), /ancienne version du profil[^\n]*\n(?:.*\n)*?ОРДРЪ/);
+    // Les exports ne reprennent plus ces résultats, sauf demande explicite.
+    assert.equal(exportText(view).includes("ОРДРЪ"), false);
+    assert.equal(JSON.stringify(exportJson(view)).includes("ОРДРЪ"), false);
+    assert.match(exportText(view, { retired: true }), /ancienne version du profil[^\n]*\n(?:.*\n)*?ОРДРЪ/);
+    assert.equal(JSON.stringify(exportJson(view, { retired: true })).includes("ОРДРЪ"), true);
     assert.equal(store.blocks.request(documentId, blockId, "ancienne", { provider: "faux" }), "missing", "une transformation retirée ne se relance pas");
 
     // Un document du même profil sans résultat gardé : aucune colonne de transformation.
     const other = store.submit({ profileId: "ordres", profileVersion: "1", provider: "faux", author: "essai", pages: [{ name: "b.png", bytes: Buffer.from("b"), mime: "image/png" }] });
     assert.deepEqual(store.blocks.list(other.documentId)!.transforms, []);
+    // Supprimer ce résultat : il disparaît, et avec lui la transformation retirée.
+    assert.equal(store.blocks.deleteResult(documentId, "j9-s9", "ancienne"), "missing");
+    assert.equal(store.blocks.deleteResult(documentId, blockId, "inconnue"), "missing");
+    assert.equal(store.blocks.deleteResult(documentId, blockId, "ancienne"), "deleted");
+    assert.equal(store.blocks.deleteResult(documentId, blockId, "ancienne"), "missing");
+    assert.deepEqual(store.blocks.list(documentId)!.transforms, []);
     store.close();
   } finally {
     rmSync(root, { recursive: true, force: true });

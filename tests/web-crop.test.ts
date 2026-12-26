@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import {
-  FULL, HANDLES, MIN_SIZE, applyCrop, applyRotation, clampBox, countPrepared, fromOriginal, fromPixels, isFull, isIdentity, keptShare, moveBox, normalizeRotation,
+  FULL, HANDLES, MIN_SIZE, applyCrop, applyRotation, applyScope, clampBox, countPrepared, fromOriginal, fromPixels, isFull, isIdentity, keptShare, moveBox, normalizeRotation,
   nudgeBox, resizeBox, rotate, samePreparation, toOriginal, toPixels, toPreparation, turnBox, turnedSize,
 } from "../web/assets/js/lib/crop.js";
 import type { BoxLike } from "../web/assets/js/lib/crop.js";
@@ -261,5 +261,29 @@ describe("écrans", () => {
     assert.match(api, /jobs\/\$\{id\}\/preparation/);
     assert.match(api, /images\/detect/);
     assert.match(api, /prepared: 1/);
+  });
+});
+
+describe("portée d'une application à plusieurs pages", () => {
+  test("toutes les pages modifiables", () => {
+    assert.deepEqual(applyScope([true, true, false, true], 1, "all"), [true, true, false, true]);
+  });
+
+  test("une page sur deux à partir de la page affichée : même parité dans l'ordre du dossier, avant comme après", () => {
+    assert.deepEqual(applyScope([true, true, true, true, true, true], 2, "alternate"), [true, false, true, false, true, false]);
+    assert.deepEqual(applyScope([true, true, true, true, true], 1, "alternate"), [false, true, false, true, false]);
+  });
+
+  test("une page décochée ou déjà envoyée garde sa place : la parité se compte sur le dossier entier", () => {
+    // La page 3 (rang 2) est déjà envoyée : elle n'est pas touchée, et ne décale pas les suivantes.
+    assert.deepEqual(applyScope([true, true, false, true, true, true, true], 0, "alternate"), [true, false, false, false, true, false, true]);
+    // La page affichée n'est pas modifiable : rien d'elle ne part, les autres de son côté suivent quand même la règle.
+    assert.deepEqual(applyScope([false, true, true], 0, "alternate"), [false, false, true]);
+  });
+
+  test("portée inconnue ou rang hors du dossier : rien n'est touché", () => {
+    assert.deepEqual(applyScope([true, true], 0, "autre"), [false, false]);
+    assert.deepEqual(applyScope([true, true], 5, "alternate"), [false, false]);
+    assert.deepEqual(applyScope([true, true], -1, "all"), [false, false]);
   });
 });
