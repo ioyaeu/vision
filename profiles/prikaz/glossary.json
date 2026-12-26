@@ -22,5 +22,7 @@
   {"source": "лагерь", "targets": {"fr": "camp", "en": "camp"}, "note": "à valider"},
   {"source": "поход", "targets": {"en": "hike"}, "note": "à valider — équivalent français à fixer"},
   {"source": "сбор", "targets": {"fr": "réunion", "en": "meeting"}, "note": "à valider — réunion d'une unité, pas une collecte"},
-  {"source": "будь готов", "targets": {"fr": "Sois prêt", "en": "Be Prepared"}, "note": "à valider — devise scoute"}
+  {"source": "будь готов", "targets": {"fr": "Toujours prêt", "en": "Be Prepared"}, "note": "anglais à valider — devise scoute"},
+  {"source": "всегда готов", "targets": {"fr": "Toujours prêt", "en": "Always prepared"}, "note": "anglais à valider — réponse à la devise"},
+  {"source": "Пантюхов", "targets": {"fr": "Pantukhoff", "en": "Pantuhoff"}, "note": "anglais à valider — Oleg Ivanovitch Pantukhoff, nom fixé par l'usage et non translittéré"}
 ]

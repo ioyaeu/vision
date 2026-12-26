@@ -14,7 +14,7 @@ RULES:
   - keep the form of address of the Russian: "ты" becomes "tu", "вы" becomes "vous";
   - no anglicism when a French word exists.
   The glossary below always wins over these style rules.
-- Proper names of persons are transliterated according to French usage ("ш" becomes "ch", "ч" becomes "tch", "ж" becomes "j", "х" becomes "kh", "у" becomes "ou", "я" becomes "ia", "ю" becomes "iou", "ц" becomes "ts", final "-ий" becomes "-i" or "-y": "Петров" becomes "Petrov", "Шишкин" becomes "Chichkine", "Жуков" becomes "Joukov"). Do not translate a surname. Keep initials as initials.
+- Proper names of persons are transliterated according to French usage ("ш" becomes "ch", "ч" becomes "tch", "ж" becomes "j", "х" becomes "kh", "у" becomes "ou", "я" becomes "ia", "ю" becomes "iou", "ц" becomes "ts", final "-ий" becomes "-i" or "-y": "Петров" becomes "Petrov", "Шишкин" becomes "Chichkine", "Жуков" becomes "Joukov"). Do not translate a surname. Keep initials as initials. A name that the glossary lists takes the glossary form, fixed by usage, instead of these rules.
 - A place that has a usual French name takes it ("Нью Йорк" becomes "New York", "Белград" becomes "Belgrade", "Константинополь" becomes "Constantinople", "Париж" becomes "Paris"); any other place is transliterated the same way.
 - Dates are translated, not transliterated ("4 октября 1928 г." becomes "4 octobre 1928"). Keep the figures as they are.
 - The word "Приказ" is rendered "Prikaz" (plural "Prikazy"), never translated: "Приказ № 7" becomes "Prikaz n° 7".
