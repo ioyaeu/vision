@@ -36,6 +36,8 @@ export interface FakeWordPressOptions {
   executeShortcodes?: boolean;
   /** Faux : le module de langues n'est pas installé (la route de liaison répond 404). */
   languageSwitcher?: boolean;
+  /** Décalage, en heures, de la date de modification GMT d'un brouillon de liaison, par langue du site visé : un site d'un autre fuseau la rend fausse (constaté). */
+  linkedModifiedSkewHours?: Record<string, number>;
   /** Vrai : une adresse seule dans un paragraphe est « embarquée » : la requête échoue (le fait est toujours consigné dans `embedded`). */
   failOnEmbed?: boolean;
   /** Premier identifiant d'article de chaque site, par langue ; par défaut 100 partout : les identifiants se recoupent d'un site à l'autre. */
@@ -287,7 +289,8 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       if (target.posts.some((candidate) => candidate.id === original.translations[target.blogId])) return fail(409, "msls_translation_exists");
       delete original.translations[target.blogId];
       const post: FakePost = {
-        id: target.nextPostId++, title: `From ${source.language}: ${original.title}`, content: original.content, status: "draft", date: today(), modified: now(),
+        id: target.nextPostId++, title: `From ${source.language}: ${original.title}`, content: original.content, status: "draft", date: today(),
+        modified: new Date(Date.parse(`${now()}Z`) + 3_600_000 * (options.linkedModifiedSkewHours?.[target.language] ?? 0)).toISOString().slice(0, 19),
         categories: [DEFAULT_CATEGORY], comment_status: "open", ping_status: "open", translations: {},
       };
       target.posts.push(post);

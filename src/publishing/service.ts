@@ -170,6 +170,11 @@ const CONFIRM_KEYS = ["uncertain", "unreviewed", "overwrite", "createCategories"
 const REFRESH_AT_ONCE = 4;
 /** Marge entre l'horloge de ce poste et celle du site, pour juger qu'un brouillon vient d'être créé. */
 const RECENT_MS = 60 * 60 * 1000;
+// Un site d'un autre fuseau que le reste du réseau peut rendre, pour un brouillon de liaison tout juste créé,
+// une date de modification GMT décalée de quelques heures (constaté : deux heures de retard). La fenêtre
+// « récent » tolère donc le plus grand écart de fuseau possible ; le titre provisoire et l'absence de lien
+// connu restent exigés.
+const ZONE_SKEW_MS = 14 * 60 * 60 * 1000;
 /**
  * Nom du jeton dans le coffre : il entre dans les données authentifiées du chiffré, avec l'origine
  * (schéma, hôte, port) et le compte pour lesquels le jeton a été saisi. Un chiffré ne se lit donc pas pour
@@ -771,7 +776,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       const intent = publications.saveIntent({ ...where, destinationId: destination.id, sourcePostId: source.postId });
       /** Le brouillon que le module crée à partir de l'article source : brouillon, titre provisoire, modifié depuis `since`. */
       const isDraftOf = (post: RemotePost, since: number | null) =>
-        post.status === "draft" && provisionalTitle(post.title, sourcePost.title, sourceLanguage) && (since === null || gmt(post.modified) >= since);
+        post.status === "draft" && provisionalTitle(post.title, sourcePost.title, sourceLanguage) && (since === null || gmt(post.modified) >= since - ZONE_SKEW_MS);
       const search = async (since: number | null) => (await client.findDrafts(site.path, signal)).filter((post) => isDraftOf(post, since) && !taken(post));
       // L'identifiant de site de la source est celui des réglages actuels si son chemin n'a pas changé : une
       // faute corrigée dans les réglages vaut aussitôt, sans attendre que le lien soit refait.

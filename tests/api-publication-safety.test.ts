@@ -42,6 +42,18 @@ describe("1. identifiant rendu par la liaison : vérifié sur le site visé avan
     assert.equal(s.wp.site("fr").posts.length, 1);
   });
 
+  test("site d'un autre fuseau : le brouillon de liaison porte une date de modification décalée de quelques heures → reconnu quand même", async () => {
+    // Constaté sur un réseau dont un site n'a pas le fuseau des autres : la date GMT de modification du brouillon
+    // tout juste créé y retarde de deux heures. Ce n'est pas un autre article : le titre provisoire et le lien le disent.
+    const s = await start({ wp: { linkedModifiedSkewHours: { en: -2, fr: 3 } } });
+    const { documentId } = await s.submit([1, 2]);
+    await s.translate(documentId, "j1-s1", ["fr", "en"]);
+    const outcomes = await s.publish(documentId, "j1-s1", { languages: ["ru", "fr", "en"], confirm: confirmAll });
+    assert.deepEqual(results(outcomes), [["ru", "created"], ["fr", "created"], ["en", "created"]]);
+    assert.equal(s.wp.site("en").posts.length, 1, "un seul brouillon anglais, celui de la liaison");
+    assert.equal(s.wp.site("fr").posts.length, 1);
+  });
+
   test("brouillon provisoire complété et mis en ligne à la main entre deux essais : pas d'écrasement sans confirmations", async () => {
     const s = await start();
     const { documentId } = await s.submit([1, 2]);
