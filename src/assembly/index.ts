@@ -349,7 +349,12 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
   // segment qui annonce une suite que rien ne donne est inachevé.
   if (gap && current) mark(current, flag("missing_page", gap));
   else if (current && tail?.next === true) mark(current, flag("unfinished", tail.page));
-  for (const block of blocks) block.title = rules.keyFields.map((field) => block.key[field] ?? null).filter((value) => value !== null).join(" · ");
+  // Nom du bloc : ses champs clés ; sans en-tête (texte annexe), son champ de départ (le titre) vient d'abord.
+  for (const block of blocks) {
+    const headed = Object.values(block.heading).some((value) => value !== null);
+    const start = headed ? null : startFields.map((field) => block.key[field] ?? null).find((value) => value !== null) ?? null;
+    block.title = [start, ...rules.keyFields.map((field) => block.key[field] ?? null)].filter((value) => value !== null).join(" · ");
+  }
   return blocks;
 }
 

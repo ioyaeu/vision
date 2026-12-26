@@ -502,6 +502,13 @@ describe("startFields : un texte titré que rien n'annonçait ouvre son bloc", (
     assert.ok(reasons(blocks[0]!).includes("missing_page@1"));
   });
 
+  test("un bloc sans en-tête porte son titre dans son nom ; un ordre numéroté garde le sien", () => {
+    const blocks = assemble(START, [...ANNEXES(), ...pages([{ number: "№ 51", title: "О лагере", text: "Текст.", date: "04/05/1930" }]).map((page) => ({ ...page, pageIndex: 3, jobId: 103 }))]);
+    assert.deepEqual(blocks.map((block) => block.title), ["Программа", "О роверах · 14/06/1924", "№ 51 · 04/05/1930"]);
+    // Sans la règle, le nom reste celui des champs clés.
+    assert.deepEqual(assemble(OPEN, ANNEXES()).map((block) => block.title), ["14/06/1924"]);
+  });
+
   test("le profil prikaz emploie la règle sur le titre", () => {
     const profile = loadProfiles(join(import.meta.dirname, "..", "profiles")).get("prikaz")!;
     assert.deepEqual(profile.assembly?.startFields, ["title"]);
