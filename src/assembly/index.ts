@@ -98,6 +98,8 @@ const BROKEN_END = /[\p{L}\p{N},;\-\u2010\u00AD]$/u;
 // Balisage « markdown » : ligne de titre (« # », « ## », « ### » puis une espace) ou de citation (« > »).
 const MARKDOWN_BLOCK_START = /^(?:#{1,3}[ \t]|>)/;
 const MARKDOWN_HEADING_START = /^#{1,3}[ \t]/;
+// Ligne d'un tableau : elle tient sur sa ligne, rien ne s'y recolle et rien ne la prolonge.
+const MARKDOWN_TABLE_ROW = /^\|/;
 const lastLineOf = (text: string): string => text.slice(Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1);
 // Mot coupé sous une emphase que la consigne fait fermer en fin de page : « **снаря-** ». L'astérisque
 // échappé (« \* ») n'est pas une marque : il suit une barre oblique, pas le trait d'union.
@@ -132,7 +134,7 @@ export function joinTexts(previous: string, next: string, joiner: string, markup
   if (previous === "" || next === "") return { previous, separator: "" };
   if (markup !== "markdown") return glue(previous, next, false) ?? { previous, separator: joiner };
   const last = lastLineOf(previous);
-  if (MARKDOWN_HEADING_START.test(last)) return { previous, separator: "\n" };
+  if (MARKDOWN_HEADING_START.test(last) || MARKDOWN_TABLE_ROW.test(last) || MARKDOWN_TABLE_ROW.test(next)) return { previous, separator: "\n" };
   if (MARKDOWN_BLOCK_START.test(next)) {
     const resumed = last.startsWith(">") && next.startsWith(">") ? glue(previous, next.slice(1).replace(/^[ \t]+/, ""), true) : null;
     // Le texte de reprise sans sa marque « > », même quand le mot lui-même n'a pas d'autre marque à perdre.
@@ -169,7 +171,8 @@ const PARAGRAPH = "\n";
 const joinSegment = (previous: string, next: string, joiner: string, markup: AssemblyRules["markup"], fresh: boolean) =>
   (fresh ? { previous, separator: previous === "" || next === "" ? "" : PARAGRAPH } as Joined : joinTexts(previous, next, joiner, markup));
 /** Le texte s'arrête au milieu d'une phrase ou d'un mot ; avec le balisage, une emphase fermée à la fin ne le cache pas. */
-const isBroken = (text: string, markup: AssemblyRules["markup"]) => BROKEN_END.test(markup === "markdown" ? text.replace(TRAILING_EMPHASIS, "") : text);
+const isBroken = (text: string, markup: AssemblyRules["markup"]) =>
+  !(markup === "markdown" && MARKDOWN_TABLE_ROW.test(lastLineOf(text))) && BROKEN_END.test(markup === "markdown" ? text.replace(TRAILING_EMPHASIS, "") : text);
 
 /** Ajoute au bloc le texte d'un segment, avec sa page de provenance. */
 function append(block: Block, page: AssemblyPage, text: string, joiner: string, markup?: AssemblyRules["markup"], fresh = false): void {

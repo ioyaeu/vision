@@ -21,7 +21,10 @@ const { cases } = JSON.parse(readFileSync(join(import.meta.dirname, "markdown-ca
 
 /** Structure d'un arbre d'analyse, écrite avec les balises de la page et le texte brut. */
 const inline = (nodes: InlineNode[]): string => nodes.map((node) => (node.type === "text" ? node.text : `<${node.type}>${inline(node.children)}</${node.type}>`)).join("");
-const outline = (blocks: MarkdownBlock[]): string => blocks.map((block) => (block.type === "quote"
+const cellsOf = (tag: string, cells: { children: InlineNode[] }[]): string => `<tr>${cells.map((cell) => `<${tag}>${inline(cell.children)}</${tag}>`).join("")}</tr>`;
+const outline = (blocks: MarkdownBlock[]): string => blocks.map((block) => (block.type === "table"
+  ? `<table>${block.head ? `<thead>${cellsOf("th", block.head)}</thead>` : ""}${block.rows.length > 0 ? `<tbody>${block.rows.map((row) => cellsOf("td", row)).join("")}</tbody>` : ""}</table>`
+  : block.type === "quote"
   ? `<blockquote>${block.paragraphs.map((paragraph) => `<p>${inline(paragraph)}</p>`).join("")}</blockquote>`
   : block.type === "heading" ? `<h${block.level + 3}>${inline(block.children)}</h${block.level + 3}>` : `<p>${inline(block.children)}</p>`)).join("");
 /** Structure des nœuds construits dans la page : balises réelles, texte tel que textContent l'a reçu. */
@@ -40,7 +43,8 @@ describe("jeu de cas partagé : navigateur et service lisent la même structure"
   test("le HTML du service est l'arbre de la page, balises décalées et texte échappé : rien d'autre ne diffère", () => {
     const unescape = (html: string) => html.replace(/&#47;/g, "/").replace(/&#91;/g, "[").replace(/&#93;/g, "]").replace(/&#039;/g, "'").replace(/&quot;/g, '"').replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&amp;/g, "&");
     const shift = (view: string) => view.replace(/<(\/?)h([456])>/g, (_whole, slash: string, level: string) => `<${slash}h${Number(level) - 1}>`);
-    for (const item of cases) assert.equal(unescape(item.html.replaceAll("\n", "")), shift(item.view), item.name);
+    // L'étendue d'une case (colspan) est le seul attribut que le service écrit : la page le pose à part.
+    for (const item of cases) assert.equal(unescape(item.html.replaceAll("\n", "").replace(/ colspan="\d+"/g, "")), shift(item.view), item.name);
   });
 });
 
@@ -54,6 +58,20 @@ describe("nœuds de la page", () => {
     const hostile = markdownView(`<img src=x onerror=alert(1)> *<b>*`);
     const tags = [...hostile.walk()].map((element: any) => element.tagName);
     assert.deepEqual(tags, ["DIV", "P", "#TEXT", "EM", "#TEXT"], "aucun élément ne vient du texte");
+  });
+
+  test("tableau : étendue des cases posée par attribut, classe de la page, repère de page dans la première case", () => {
+    const view = markdownView("| j | a | b |\n|---|---|---|\n| 26 | поход |\n| 25 | x || ");
+    const table = view.children[0];
+    assert.deepEqual([table.tagName, table.className], ["TABLE", "md__table"]);
+    const cells = [...table.walk()].filter((element: any) => element.tagName === "TD" || element.tagName === "TH");
+    assert.deepEqual(cells.map((cell: any) => [cell.tagName, cell.attrs.colspan ?? null]), [["TH", null], ["TH", null], ["TH", null], ["TD", null], ["TD", "2"], ["TD", null], ["TD", "2"]]);
+    // Une partie (page) qui commence par une ligne de tableau : le repère entre dans la première case, la ligne reste un tableau.
+    const { text } = markParts([{ text: "Текст." }, { separator: "\n", text: "| a | b |\n| c | d |" }]);
+    assert.equal(text, `${PART_MARK}Текст.\n| ${PART_MARK}a | b |\n| c | d |`);
+    const marked = markdownView(text, { mark: (index: number) => `[${index}]` });
+    assert.deepEqual(marked.children.map((child: any) => child.tagName), ["P", "TABLE"]);
+    assert.equal(dom([...marked.walk()].find((element: any) => element.tagName === "TD")), "[1]a");
   });
 
   test("texte vide : rien", () => {

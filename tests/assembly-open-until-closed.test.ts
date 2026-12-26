@@ -531,3 +531,29 @@ describe("startFields : un texte titré que rien n'annonçait ouvre son bloc", (
     }
   });
 });
+
+describe("tableaux : la jointure des pages ne touche pas aux lignes d'un tableau", () => {
+  const MD: AssemblyRules = { ...OPEN, markup: "markdown" };
+  test("un tableau qui continue sur la page suivante : ses lignes se suivent, rien n'est recollé", () => {
+    assert.deepEqual(joinTexts("| 20 пон. | столяр-", "| ное дело | Читальня |", " ", "markdown"), { previous: "| 20 пон. | столяр-", separator: "\n" });
+    assert.deepEqual(joinTexts("| a | b |", "| c | d |", " ", "markdown"), { previous: "| a | b |", separator: "\n" });
+  });
+
+  test("texte après un tableau, tableau après un texte : chacun sur sa ligne, même après un mot coupé", () => {
+    assert.deepEqual(joinTexts("Текст.\n| a | b", "и т. д.", " ", "markdown"), { previous: "Текст.\n| a | b", separator: "\n" });
+    assert.deepEqual(joinTexts("Расписание сле-", "| a | b |", " ", "markdown"), { previous: "Расписание сле-", separator: "\n" });
+    // Sans le balisage, une barre n'a pas de sens particulier.
+    assert.deepEqual(joinTexts("сле-", "дующее | a", " "), { previous: "сле", separator: "" });
+  });
+
+  test("une page qui finit sur une ligne de tableau sans barre finale n'est pas une phrase coupée", () => {
+    const blocks = assemble(MD, pages(
+      [{ number: "№ 67", text: "# Часы сборов\n| Число | 3 — 4\n| 20 пон. | столярное дело", continues_next: true }],
+      [{ text: "| 21 втор. | выпиливание |\nи т. д.\n9 ноября 1921 г.", date: "09/11/1921", continues_previous: true }],
+    ));
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0]!.text, "# Часы сборов\n| Число | 3 — 4\n| 20 пон. | столярное дело\n| 21 втор. | выпиливание |\nи т. д.\n9 ноября 1921 г.");
+    assert.deepEqual(reasons(blocks[0]!), []);
+    assert.deepEqual(parseMarkdown(blocks[0]!.text).map((block) => block.type), ["heading", "table", "paragraph", "paragraph"]);
+  });
+});
