@@ -27,6 +27,15 @@
 - [x] 4.4 Styles (clair et sombre par les jetons), libellés français et anglais
 - [ ] 4.5 Vérifier dans un navigateur : rendu, focus, lecteur d'écran (non fait : seules les fonctions pures et le faux document sont testés)
 
+## 6. Signature (profil prikaz 1.5.0)
+
+- [x] 6.1 Tests en échec : `signature_old` (schéma, consigne, exemple, libellés, formulaire), page d'avant 1.5.0, signature gardée avec le bloc, signatures contradictoires
+- [x] 6.2 Schéma, consigne, libellés, `extraKeyFields`
+- [x] 6.3 Tests en échec puis code : sortie `signature` des traductions, demandée seulement pour un ordre signé ; traduction d'avant périmée ; consignes de traduction
+- [x] 6.4 Tests en échec puis code : partie `line` du gabarit (rendu, alignement par classe fixe, omission, blocage, validation) ; gabarit de `prikaz`
+- [x] 6.5 Tests en échec puis code : règle `endFields`, ligne de fin dans l'onglet des ordres, les cartes de traduction et l'aperçu de publication
+- [ ] 6.6 Vérifier sur un brouillon réel que le thème rend la classe d'alignement
+
 ## 5. Vérification
 
 - [x] 5.0 Corrections après relecture du lot, tests en échec d'abord : intertitre replié omis quand aucun modèle ne s'applique ; champ de fin sans effet sur un segment qui annonce une suite

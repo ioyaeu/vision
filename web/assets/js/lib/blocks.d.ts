@@ -43,3 +43,5 @@ export interface CardView extends TransformView {
 export function cardView(view: unknown, block: unknown, declared: unknown, consents: ReadonlySet<string>): CardView;
 export function blockTranslationPlan(view: unknown, block: unknown): string[];
 export function translationPlan(view: unknown, options?: { includeDoubtful?: boolean }): { blocks: string[]; count: number; doubtful: { id: string; title: string }[]; languages: number };
+export function endLine(view: unknown, block: unknown, textField: string): string | null;
+export function translatedEndLine(view: unknown, textField: string, declared: unknown, result: unknown): string | null;

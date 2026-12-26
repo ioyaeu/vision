@@ -9,7 +9,8 @@
     "text_old": {"label": "Texte en orthographe ancienne (reconstruit)", "help": "Le même texte, mot pour mot, réécrit par le modèle en orthographe d'avant la réforme (ѣ, і, ъ final…). C'est une reconstruction : comparez-la à l'image, qui reste la référence. Vide sur une page lue avant la version 1.1.0."},
     "continues_previous": {"label": "Suite de la page précédente", "help": "À cocher seulement pour le premier segment, quand la page commence au milieu d'un ordre."},
     "continues_next": {"label": "Continue à la page suivante", "help": "À cocher seulement pour le dernier segment, quand le texte de l'ordre n'est pas terminé sur cette page (phrase ou mot coupé en bas de page). Un segment qui se termine par sa date et son lieu est terminé."},
-    "signature": {"label": "Signature", "help": "Signature qui clôt l'ordre sur cette page ; vide si l'ordre n'y est pas signé. Comme la date et le lieu, elle marque la fin de l'ordre."}
+    "signature": {"label": "Signature", "help": "Signature qui clôt l'ordre sur cette page (fonction et nom) ; vide si l'ordre n'y est pas signé. Comme la date et le lieu, elle marque la fin de l'ordre. Elle est reprise en dernier paragraphe de l'article."},
+    "signature_old": {"label": "Signature en orthographe ancienne (reconstruite)", "help": "La même signature, mot pour mot, réécrite par le modèle en orthographe d'avant la réforme. C'est une reconstruction : comparez-la à l'image. Vide si le segment n'est pas signé, ou sur une page lue avant la version 1.5.0. Elle clôt le texte ancien de l'article russe."}
   },
   "en": {
     "number": {"label": "Order number", "help": "As printed (“№ 7”); empty for a continuation or a text outside any order. It is what opens a new order: a sub-heading inside an order stays in the text."},
@@ -21,6 +22,7 @@
     "text_old": {"label": "Text in pre-reform orthography (reconstructed)", "help": "The same text, word for word, rewritten by the model in pre-reform orthography (ѣ, і, final ъ…). It is a reconstruction: compare it with the image, which remains the reference. Empty on a page read before version 1.1.0."},
     "continues_previous": {"label": "Continues the previous page", "help": "Tick only for the first segment, when the page begins in the middle of an order."},
     "continues_next": {"label": "Continues on the next page", "help": "Tick only for the last segment, when the text of the order is not finished on this page (sentence or word cut at the bottom). A segment ending with its date and place is finished."},
-    "signature": {"label": "Signature", "help": "Signature closing the order on this page; empty if the order is not signed here. Like the date and the place, it marks the end of the order."}
+    "signature": {"label": "Signature", "help": "Signature closing the order on this page (function and name); empty if the order is not signed here. Like the date and the place, it marks the end of the order. It becomes the last paragraph of the article."},
+    "signature_old": {"label": "Signature in pre-reform orthography (reconstructed)", "help": "The same signature, word for word, rewritten by the model in pre-reform orthography. It is a reconstruction: compare it with the image. Empty when the segment is not signed, or on a page read before version 1.5.0. It closes the old-spelling text of the Russian article."}
   }
 }

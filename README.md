@@ -759,6 +759,7 @@ Un profil peut aussi déclarer des `transforms` (réécriture du texte d'un bloc
 | `assembly.extraTextFields` | facultatif, autres champs de texte assemblés en parallèle, avec la même jointure (réécriture produite à la lecture) ; présentés comme « texte reconstruit », et « incomplet » quand une partie du bloc ne l'a pas |
 | `assembly.openUntilClosed` | facultatif (`true`), demande `closingFields` : seul un en-tête ouvre un bloc tant que le bloc courant n'est pas **clos**, c'est-à-dire tant qu'aucun de ses segments ne porte un champ de fin sans annoncer lui-même une suite (une date imprimée sous l'en-tête d'un ordre qui continue ne le clôt pas). Un segment sans en-tête s'y rattache, à n'importe quel rang de la page et même s'il ne se dit pas « suite » (une lecture qui découpe un long texte à ses intertitres). Après un bloc clos, un segment sans en-tête ouvre un bloc. Un en-tête qui arrive avant toute fin ouvre quand même son bloc, et le précédent est marqué incertain |
 | `assembly.markup` | facultatif (`"markdown"`) : les textes des segments (`textField`, `extraTextFields`) et ceux des transformations portent un sous-ensemble fermé de Markdown (titres `#`, `##`, `###`, `*italique*`, `**gras**`, citation `>`, échappement `\`). La jointure garde un titre ou une citation en tête de ligne, l'interface les montre mis en forme, la publication les convertit en HTML. Les exports gardent le texte tel quel |
+| `assembly.endFields` | facultatif : pour un texte du bloc (`textField`, `extraTextFields`), le champ gardé avec le bloc que l'interface montre à la fin de ce texte (`{ "text": "signature", "text_old": "signature_old" }`) |
 | `assembly.joiner` | ce qui sépare deux pages dans le texte assemblé, une espace par défaut (8 caractères au plus) |
 | `transforms[]` | `id`, `label` par langue (`fr` requis), `prompt` (fichier `.md` du dossier du profil), `provider` et `model` facultatifs |
 
@@ -910,6 +911,11 @@ rend `<details><summary>…</summary>…</details>`, son corps fait des mêmes p
 séparateur ; pas de repli dans un repli). Le résumé est un texte fixe du profil, sur une ligne, échappé
 comme tout texte.
 
+Une **ligne** (`{ "type": "line", "templates": ["{signature}"], "align": "right" }`) rend un
+paragraphe tiré du premier modèle applicable, comme un titre : omise quand rien ne la remplit,
+attendue quand elle cite une traduction qui manque. `align` ne vaut que `"right"` et pose la classe
+`has-text-align-right`, écrite par le service ; la ligne est échappée et n'est jamais du Markdown.
+
 Un titre ou un intertitre est une liste de modèles essayés dans l'ordre : le premier dont tous
 les champs ont une valeur est retenu. Un modèle cite un champ gardé avec le bloc (`{number}`), son
 numéro sans sa marque (`{number|number}` : « № 7а » donne « 7а », suffixe compris ; un champ qui n'a
@@ -992,6 +998,17 @@ Depuis la version 1.4.0, un ordre long reste UN ordre et garde sa mise en forme 
   est omis). Un article déjà en ligne sous l'ancien
   titre « Приказъ № 86. » est toujours rapproché de son ordre par son numéro ; son contenu n'est
   remplacé qu'à la publication suivante.
+
+Depuis la version 1.5.0, la signature d'un ordre revient dans ses articles. Chaque segment signé
+porte `signature` et `signature_old` (la même, mot pour mot, en orthographe d'origine ; vide sans
+signature) ; les deux sont gardées avec le bloc (`extraKeyFields`), et `signature` reste un champ de
+fin. Les traductions ont une sortie de plus, `signature`, demandée seulement pour un ordre signé :
+fonction traduite, nom translittéré, glossaire appliqué ; la traduction déjà faite d'un ordre signé
+devient périmée. Dans l'article, la signature est le dernier paragraphe de chaque texte, à droite :
+en russe, la moderne après le texte moderne et l'ancienne à la fin du texte replié ; en français et
+en anglais, la traduite après la traduction. Sans signature, rien ; signée mais pas encore traduite,
+la langue attend, comme pour un titre. Les pages lues avant la version 1.5.0, sans `signature_old`,
+restent lisibles, relisibles et assemblables : leur article russe porte la signature moderne seule.
 
 Les pages lues avant la version 1.4.0 restent assemblables : leurs segments de section rejoignent
 leur ordre, mais leurs intertitres (rangés alors dans `title`) ne sont pas dans le texte ; les relire

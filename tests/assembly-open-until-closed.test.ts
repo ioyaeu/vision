@@ -272,3 +272,28 @@ describe("exports : le Markdown reste tel quel", () => {
     assert.equal(json.blocks[0]!.extraTexts[0]!.text, old(blocks[0]!.text));
   });
 });
+
+describe("endFields : champ du bloc montré à la fin d'un texte", () => {
+  const load = (assembly: Record<string, unknown>) => {
+    const dir = mkdtempSync(join(tmpdir(), "vision-profil-"));
+    try {
+      mkdirSync(join(dir, "essai"));
+      writeFileSync(join(dir, "essai", "schema.json"), JSON.stringify({
+        type: "array",
+        items: { type: "object", properties: { number: { type: ["string", "null"] }, signe: { type: ["string", "null"] }, text: { type: "string" }, text_old: { type: ["string", "null"] }, suite: { type: "boolean" } }, required: ["text"] },
+      }));
+      writeFileSync(join(dir, "essai", "prompt.md"), "Lis la page.");
+      writeFileSync(join(dir, "essai", "profile.json"), JSON.stringify({ version: "1.0.0", assembly: { textField: "text", continuesField: "suite", keyFields: ["number"], extraTextFields: ["text_old"], extraKeyFields: ["signe"], ...assembly } }));
+      return loadProfiles(dir).get("essai")!;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test("un texte du bloc d'un côté, un champ gardé avec le bloc de l'autre", () => {
+    assert.deepEqual(load({ endFields: { text: "signe", text_old: "number" } }).assembly!.endFields, { text: "signe", text_old: "number" });
+    assert.throws(() => load({ endFields: { autre: "signe" } }), /Profil « essai ».*endFields.*autre/);
+    assert.throws(() => load({ endFields: { text: "text_old" } }), /endFields.*text_old/);
+    assert.throws(() => load({ endFields: { text: 3 } }), /endFields/);
+  });
+});

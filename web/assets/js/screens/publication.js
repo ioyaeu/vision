@@ -371,6 +371,7 @@ export function mountPublication(root, ctx, documentId, { profile = null, consen
           h("h3", { class: "article__title", dir: "auto", text: article.title }),
           article.parts.map((part) => (part.type === "separator" ? h("hr", { class: "article__rule" })
             : part.type === "heading" ? h("h4", { class: "article__heading", dir: "auto", text: part.text })
+              : part.type === "line" ? h("p", { class: `article__text article__line${part.align === "right" ? " article__line--right" : ""}`, dir: "auto", text: part.text })
               // Profil en Markdown : le texte est montré mis en forme, comme le site le rendra.
               : article.markup === "markdown" ? markdownView(part.paragraphs.join("\n"), { class: "article__text" })
                 : part.paragraphs.map((paragraph) => h("p", { class: "article__text", dir: "auto", text: paragraph })))),

@@ -6,7 +6,7 @@
 // dans un volet replié, au bas des blocs qui en ont.
 import { badge, clear, h, rerunButton, trashButton } from "../dom.js";
 import { attemptTarget } from "../lib/attempts.js";
-import { blockPages, blockTranslationPlan, cardView, columnsOf, countUncertain, hasRunning, labelOf, retiredResults, sortBlocks, translationPlan } from "../lib/blocks.js";
+import { blockPages, blockTranslationPlan, cardView, columnsOf, countUncertain, endLine, hasRunning, labelOf, retiredResults, sortBlocks, translatedEndLine, translationPlan } from "../lib/blocks.js";
 import { markParts } from "../lib/markdown.js";
 import { blockWord } from "../lib/publication.js";
 import { markdownView } from "../markdown-view.js";
@@ -49,6 +49,11 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
   /** Texte d'un bloc en lecture : mis en forme quand le profil le déclare en Markdown, tel quel sinon. */
   function textBox(text, className, lang = null) {
     return view?.markup === "markdown" ? markdownView(text, { class: className, lang }) : h("p", { class: className, dir: "auto", lang, text });
+  }
+
+  /** Ligne de fin d'un texte (signature), alignée comme dans l'article ; rien sans valeur. */
+  function endLineBox(text, lang = null) {
+    return text === null ? null : h("p", { class: "block__endline", dir: "auto", lang, text });
   }
 
   async function load() {
@@ -202,6 +207,7 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
         h("div", { class: "block__head" }, h("h3", { class: "block__heading", text: t("blocks.read") })),
         h("div", { class: "block__meta" }),
         h("div", { class: "block__body" }, block.text === "" ? h("p", { class: "block__hint", text: t("blocks.noText") }) : read,
+          endLineBox(endLine(view, block, view.textField)),
           (view.extraTextFields ?? []).map((extra) => renderExtraText(block, extra))),
         h("div", { class: "block__actions" })),
       cards);
@@ -292,6 +298,8 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
         }))));
     }
     panel.append(textBox(found.text, "block__text block__text--reconstructed"));
+    const signed = endLineBox(endLine(view, block, extra.field));
+    if (signed) panel.append(signed);
     return panel;
   }
 
@@ -335,6 +343,9 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
       if (shown.stale) body.append(h("p", { class: "notice block__note block__note--warning", text: t(shown.translation ? "blocks.stale.translation" : "blocks.stale") }));
       if (shown.uncertain) body.append(h("p", { class: "notice block__note block__note--warning", text: t("blocks.resultUncertain") }));
       body.append(textBox(shown.text, `block__text block__text--reconstructed${shown.stale ? " is-stale" : ""}`, shown.translation ? declared.language : null));
+      // Signature traduite : seulement pour la traduction du texte assemblé, à la fin, comme dans l'article.
+      const signed = declared.source === undefined ? endLineBox(translatedEndLine(view, view.textField, declared, shown.result), shown.translation ? declared.language : null) : null;
+      if (signed) body.append(signed);
       body.append(h("p", { class: "block__facts", dir: "auto", title: t("blocks.reconstructed"),
         text: [t("blocks.madeBy", { model: shown.result.model ?? "" }), formatDateTime(shown.result.createdAt, locale)].filter(Boolean).join(" · ") }));
       // Glossaire du profil appliqué à cette traduction : replié, pour voir pourquoi un mot a été rendu ainsi.

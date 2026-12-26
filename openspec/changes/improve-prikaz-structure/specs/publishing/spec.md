@@ -49,3 +49,37 @@ Le gabarit SHALL pouvoir déclarer une partie repliée, faite d'un résumé fixe
 #### Scenario: Article déjà en ligne sous l'ancien titre
 - **WHEN** un article du site porte un titre d'une forme citée dans une partie repliée du gabarit
 - **THEN** il est rapproché de son ordre par son numéro
+
+### Requirement: Signature en dernier paragraphe
+Le gabarit SHALL pouvoir déclarer une ligne tirée d'un champ du bloc ou d'une sortie de traduction, rendue en un paragraphe échappé, jamais interprété comme du Markdown, et alignée à droite par une classe fixe quand le gabarit le demande. Le système MUST omettre la ligne quand rien ne la remplit, et MUST refuser de rendre la langue quand la ligne cite une traduction absente, en erreur ou périmée.
+
+#### Scenario: Article russe signé
+- **WHEN** l'article russe d'un ordre signé est rendu
+- **THEN** la signature en russe moderne clôt le texte moderne, et la signature en orthographe d'origine clôt le texte replié
+
+#### Scenario: Article traduit signé
+- **WHEN** l'article français ou anglais d'un ordre signé est rendu et que sa traduction est à jour
+- **THEN** la signature traduite est le dernier paragraphe, et rien n'y est en russe
+
+#### Scenario: Ordre sans signature
+- **WHEN** un ordre n'a pas de signature
+- **THEN** l'article est rendu sans ligne de signature, dans toutes les langues
+
+#### Scenario: Signature non traduite
+- **WHEN** un ordre est signé et que sa traduction manque ou est périmée
+- **THEN** l'article de cette langue n'est pas rendu, et la traduction en cause est nommée
+
+#### Scenario: Signature hostile
+- **WHEN** une signature contient une balise, un code entre crochets ou des marques de Markdown
+- **THEN** elle est rendue en texte
+
+### Requirement: Signature traduite avec l'ordre
+Une traduction SHALL rendre la signature d'un ordre signé comme une sortie nommée, demandée seulement quand l'ordre en a une, et le système MUST tenir pour périmée la traduction d'un ordre signé faite sans elle.
+
+#### Scenario: Ordre non signé
+- **WHEN** un ordre sans signature est traduit
+- **THEN** la signature n'est pas demandée, et une traduction déjà faite reste à jour
+
+#### Scenario: Ordre signé déjà traduit
+- **WHEN** un ordre signé a une traduction faite avant que la signature soit traduite
+- **THEN** cette traduction est périmée

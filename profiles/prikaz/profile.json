@@ -1,5 +1,5 @@
 {
-  "version": "1.4.0",
+  "version": "1.5.0",
   "settings": {
     "timeoutMs": 900000,
     "textField": "text",
@@ -25,14 +25,14 @@
       "place",
       "signature"
     ],
-    "openUntilClosed": true,
-    "markup": "markdown",
     "extraTextFields": [
       "text_old"
     ],
     "extraKeyFields": [
       "title",
-      "title_old"
+      "title_old",
+      "signature",
+      "signature_old"
     ],
     "blockLabel": {
       "fr": {
@@ -43,6 +43,12 @@
         "one": "order",
         "other": "orders"
       }
+    },
+    "openUntilClosed": true,
+    "markup": "markdown",
+    "endFields": {
+      "text": "signature",
+      "text_old": "signature_old"
     }
   },
   "transforms": [
@@ -59,7 +65,10 @@
         "title": {
           "source": "title"
         },
-        "text": {}
+        "text": {},
+        "signature": {
+          "source": "signature"
+        }
       }
     },
     {
@@ -75,7 +84,10 @@
         "title": {
           "source": "title"
         },
-        "text": {}
+        "text": {},
+        "signature": {
+          "source": "signature"
+        }
       }
     }
   ],
@@ -95,6 +107,13 @@
             "field": "text"
           },
           {
+            "type": "line",
+            "templates": [
+              "{signature}"
+            ],
+            "align": "right"
+          },
+          {
             "type": "details",
             "summary": "Текст в дореформенной орфографии",
             "body": [
@@ -108,6 +127,13 @@
               {
                 "type": "text",
                 "field": "text_old"
+              },
+              {
+                "type": "line",
+                "templates": [
+                  "{signature_old}"
+                ],
+                "align": "right"
               }
             ]
           }
@@ -127,6 +153,13 @@
           {
             "type": "text",
             "transform": "fr.text"
+          },
+          {
+            "type": "line",
+            "templates": [
+              "{transform:fr.signature}"
+            ],
+            "align": "right"
           }
         ],
         "categories": [
@@ -144,6 +177,13 @@
           {
             "type": "text",
             "transform": "en.text"
+          },
+          {
+            "type": "line",
+            "templates": [
+              "{transform:en.signature}"
+            ],
+            "align": "right"
           }
         ],
         "categories": [

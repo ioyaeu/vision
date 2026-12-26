@@ -151,6 +151,25 @@ export function consentNeeds(view, consents) {
 }
 
 /**
+ * Ligne montrée à la fin d'un texte du bloc (règle `endFields` du profil : une signature, sortie du texte
+ * à la lecture) : la valeur du champ gardé avec le bloc ; null sans la règle ou sans valeur.
+ */
+export function endLine(view, block, textField) {
+  const field = view?.endFields?.[textField];
+  const value = typeof field === "string" ? block?.key?.[field] : null;
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+/** La même ligne dans le résultat d'une transformation : la sortie nommée qui a ce champ pour source ; null sinon. */
+export function translatedEndLine(view, textField, declared, result) {
+  const field = view?.endFields?.[textField];
+  if (typeof field !== "string") return null;
+  const name = Object.entries(declared?.outputs ?? {}).find(([, output]) => output?.source === field)?.[0];
+  const value = name === undefined ? null : result?.outputs?.[name];
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+/**
  * Carte d'une transformation pour un bloc. `translation` : elle déclare une langue. `title` : titre qu'aura
  * l'article dans cette langue (`text` nul : il viendra avec la traduction) et d'où il vient ; null sans
  * titre possible. `ownTitle` : titre propre du texte, traduit, quand l'article est titré autrement (par son

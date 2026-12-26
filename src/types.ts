@@ -61,6 +61,11 @@ export type PublishPart =
   | { type: "heading"; templates: string[] }
   | { type: "heading"; sameAsTitle: true }
   /**
+   * Ligne seule (une signature) : un paragraphe tiré du premier modèle applicable, comme un titre ; omise
+   * quand aucun ne s'applique. `align` : « right », rendu par une classe fixe, jamais par un style libre.
+   */
+  | { type: "line"; templates: string[]; align?: "right" }
+  /**
    * Partie repliée, placée telle quelle dans l'article (« details » et son résumé, `summary`, texte fixe du
    * profil) : son corps est fait des mêmes parties, sans autre partie repliée. Un intertitre dont aucun modèle
    * ne peut être rempli y est omis, au lieu d'empêcher l'article.
@@ -99,6 +104,11 @@ export interface AssemblyRules {
   /** Demande au moins un champ dans `closingFields`. */
   openUntilClosed?: boolean;
   markup?: "markdown";
+  /**
+   * Pour un texte du bloc (`textField`, `extraTextFields`), le champ gardé avec le bloc que l'interface
+   * montre à la fin de ce texte (une signature, sortie du texte à la lecture) : { "text": "signature" }.
+   */
+  endFields?: Record<string, string>;
 }
 /**
  * `prompt` : contenu du fichier de consigne ; `{{text}}` y reçoit le texte du bloc, ajouté à la fin sinon.
@@ -433,6 +443,9 @@ export interface DocumentBlocks {
   extraTextFields?: { field: string; label: Record<string, string> }[];
   /** Balisage des textes des blocs et de leurs transformations (règle `markup`) : l'écran les montre mis en forme. */
   markup?: "markdown";
+  /** Champ du bloc montré à la fin de chaque texte (règle `endFields`), et nom du texte assemblé (`textField`). */
+  endFields?: Record<string, string>;
+  textField?: string;
   blocks: DocumentBlock[];
 }
 export interface BlockStore {

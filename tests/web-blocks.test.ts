@@ -121,3 +121,29 @@ describe("colonnes de transformation", () => {
     assert.equal(documentTitle(undefined), "");
   });
 });
+
+describe("ligne de fin d'un texte (signature)", async () => {
+  const { endLine, translatedEndLine } = await import("../web/assets/js/lib/blocks.js");
+  const view = { endFields: { text: "signature", text_old: "signature_old" }, transforms: [{ id: "fr", language: "fr", outputs: { title: { source: "title" }, text: {}, signature: { source: "signature" } } }, { id: "resume" }] };
+  const signed = { key: { signature: "Начальник отряда Н. Петров", signature_old: " Начальникъ отряда Н. Петровъ " } };
+
+  test("champ du bloc montré à la fin de chaque texte, selon les règles du profil", () => {
+    assert.equal(endLine(view, signed, "text"), "Начальник отряда Н. Петров");
+    assert.equal(endLine(view, signed, "text_old"), "Начальникъ отряда Н. Петровъ");
+    assert.equal(endLine(view, { key: { signature: null } }, "text"), null);
+    assert.equal(endLine(view, { key: { signature: "  " } }, "text"), null);
+    assert.equal(endLine(view, signed, "autre"), null);
+    assert.equal(endLine({}, signed, "text"), null, "profil sans la règle : rien");
+    assert.equal(endLine(view, {}, "text"), null);
+  });
+
+  test("traduction : la sortie qui traduit ce champ, si le résultat la porte", () => {
+    const [fr, resume] = view.transforms;
+    assert.equal(translatedEndLine(view, "text", fr, { outputs: { text: "Texte.", signature: "Le chef de troupe N. Petrov" } }), "Le chef de troupe N. Petrov");
+    assert.equal(translatedEndLine(view, "text", fr, { outputs: { text: "Texte." } }), null);
+    assert.equal(translatedEndLine(view, "text", fr, { text: "Texte." }), null);
+    assert.equal(translatedEndLine(view, "text", resume, { outputs: { signature: "x" } }), null, "transformation sans sortie pour ce champ");
+    assert.equal(translatedEndLine({}, "text", fr, { outputs: { signature: "x" } }), null);
+    assert.equal(translatedEndLine(view, "text", fr, null), null);
+  });
+});

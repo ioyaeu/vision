@@ -41,3 +41,14 @@ Pour un profil qui déclare ses textes en Markdown, l'interface SHALL montrer mi
 #### Scenario: Durée du choix
 - **WHEN** l'utilisateur rouvre l'écran
 - **THEN** le champ est de nouveau en aperçu
+
+### Requirement: Signature montrée à la fin des textes
+L'interface SHALL montrer la signature d'un bloc à la fin de son texte lu, de son texte en orthographe d'origine, de chaque traduction qui la rend et de l'aperçu de publication, comme elle sera publiée.
+
+#### Scenario: Ordre signé
+- **WHEN** un ordre signé et traduit est affiché
+- **THEN** chaque texte est suivi de la signature dans sa forme : moderne, d'origine, traduite
+
+#### Scenario: Ordre non signé
+- **WHEN** un ordre sans signature est affiché
+- **THEN** aucun texte n'est suivi d'une ligne de signature

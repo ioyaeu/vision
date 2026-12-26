@@ -49,3 +49,14 @@ Pour un profil qui déclare ses textes en Markdown, le système SHALL joindre pa
 #### Scenario: Mot coupé
 - **WHEN** une page finit par un mot coupé et que la suivante reprend sa fin
 - **THEN** le mot est recollé, comme sans balisage
+
+### Requirement: Signature gardée avec le bloc
+Le système SHALL garder avec un bloc sa signature et sa forme en orthographe d'origine, sans qu'elles entrent dans son titre, et MUST marquer incertain un bloc dont deux parties donnent des signatures différentes, en gardant la première.
+
+#### Scenario: Signature en fin d'ordre
+- **WHEN** le dernier segment d'un ordre porte une signature
+- **THEN** le bloc la garde, et le bloc est clos
+
+#### Scenario: Signatures contradictoires
+- **WHEN** deux segments d'un même bloc portent des signatures différentes
+- **THEN** le bloc est marqué incertain et garde la première

@@ -55,6 +55,16 @@ Alternative écartée : coder cette forme dans le rendu. Le gabarit décrit déj
 Dans une partie repliée, un intertitre dont aucun modèle ne peut être rempli est omis, et le texte suit le résumé : un ordre sans numéro ni titre en orthographe d'origine reste publiable, comme avant ce changement. Hors d'une partie repliée, et pour le titre de l'article, l'absence reste une erreur. Un intertitre replié qui attend une traduction bloque toujours.
 L'aperçu en texte seul montre la partie repliée à plat, sous son résumé.
 
+### D10. Signature : gardée avec le bloc, traduite, dernier paragraphe de chaque texte
+La consigne sort la signature du texte (elle sert de champ de fin, D1). Elle revient dans l'article par trois voies, toutes génériques.
+- **Lecture** : `signature_old`, la même signature mot pour mot en orthographe d'origine, comme `title_old` ; null quand `signature` est null. Le champ est requis par le schéma ; une page lue avant la version 1.5.0 ne l'a pas : elle reste assemblable, le formulaire de relecture la rouvre avec le champ vide et l'enregistre, exactement comme `title_old` à son introduction.
+- **Assemblage** : `signature` et `signature_old` entrent dans `extraKeyFields` (première valeur non vide, sans entrer dans le titre du bloc) ; `signature` reste champ de fin. Deux signatures différentes dans un même bloc : comportement existant, `conflicting_key`, la première est gardée. Aucune raison précise de faire autrement n'a été trouvée : un ordre n'a qu'une signature, et deux valeurs différentes sont le signe de deux ordres soudés ou d'une lecture à reprendre, ce que le drapeau dit.
+- **Traduction** : une sortie nommée de plus, `signature`, dont la source est le champ ; elle n'est demandée que si l'ordre est signé (mécanique de la sortie `title`). L'empreinte d'un ordre signé comprend désormais sa signature : sa traduction d'avant devient périmée, c'est voulu. Celle d'un ordre non signé ne change pas.
+- **Gabarit** : une partie `{ "type": "line", "templates": […], "align": "right" }`, un paragraphe tiré du premier modèle applicable, comme un titre. Aucun modèle applicable (pas de signature) : la ligne est omise, sans blocage. Elle cite une traduction absente, en erreur ou périmée : la langue attend, comme pour un titre non traduit. Une traduction à jour qui n'a pas cette sortie (ordre non signé) : omise. La ligne est échappée et n'est jamais du Markdown.
+Alignement : `align: "right"` rend `<p class="has-text-align-right">`. C'est la classe que l'éditeur du site pose lui-même pour un paragraphe aligné à droite, donc celle que son thème sait rendre ; elle est écrite en dur dans le rendu, seule valeur possible. Alternatives écartées : un attribut `style` (c'est exactement le genre d'attribut libre que l'échappement existe pour interdire, et un filtre de contenu peut le retirer) ; une classe propre à vision (aucun thème ne la connaît : il faudrait livrer une feuille de style au site). Si le thème n'a pas cette classe, la signature reste un paragraphe ordinaire.
+Alternative écartée : remettre la signature dans `text`. Elle cesserait d'être un champ de fin lisible à part, et sa traduction (fonction traduite, nom translittéré, glossaire) ne se distinguerait plus du texte.
+- **Interface** : une règle d'assemblage `endFields` (`{ "text": "signature", "text_old": "signature_old" }`) dit quel champ gardé avec le bloc se lit à la fin de quel texte. L'onglet des ordres le montre sous le texte lu et sous le texte en orthographe d'origine ; la carte d'une traduction montre la sortie qui traduit ce champ ; l'aperçu de publication montre la ligne du gabarit. Alternative écartée : nommer « signature » dans le code de l'interface, qui ne connaît aucun champ de profil.
+
 ### D9. Interface : lecture mise en forme, saisie en Markdown brut
 Les champs concernés sont ceux que le profil déclare : avec `markup: "markdown"`, le texte assemblé, les textes supplémentaires et les textes des transformations. Un profil sans `markup` garde exactement son affichage.
 Les nœuds sont créés un à un et leur texte posé tel quel : jamais de HTML inséré, la politique de sécurité de la page et ses tests statiques ne bougent pas. Dans le texte lu d'un bloc, les repères de page sont posés à leur place, y compris au milieu d'un paragraphe.
@@ -69,6 +79,8 @@ Alternative écartée : un aperçu permanent à côté de la saisie. Il double l
 - [Les pages lues avant la version 1.4.0 ont rangé leurs intertitres dans `title`] → leurs segments rejoignent leur ordre, mais les intertitres ne sont pas dans le texte, et un conflit de titre est signalé ; relire ou relancer ces pages les y remet. Aucune relance n'est faite par ce changement.
 - [Le modèle balise mal (marque non fermée, titre de trop)] → rendu en texte littéral ; l'aperçu de la relecture le montre avant publication.
 - [Un texte déjà publié qui contenait une paire d'astérisques est désormais rendu en italique] → l'article est vu comme modifié à la publication suivante.
+- [Une page lue avant la version 1.5.0 est signée mais n'a pas `signature_old`] → l'article russe porte la signature moderne et pas l'ancienne, sans blocage ; relire la page (le champ est proposé vide) la complète.
+- [Le thème du site n'a pas la classe d'alignement] → la signature est un paragraphe ordinaire, aligné comme le texte.
 - [Le site retire `<details>` pour un compte Éditeur] → non vérifiable ici ; voir Open Questions.
 - [Trente pages dans une seule traduction] → voir Open Questions.
 
@@ -78,6 +90,7 @@ Aucune migration de base. Au premier affichage, les blocs se recomposent. Les ar
 
 ## Open Questions
 
+- À vérifier sur le même brouillon : la classe `has-text-align-right` est-elle gardée et rendue par le thème ?
 - À vérifier sur un brouillon réel : le site garde-t-il `<details>` et `<summary>` dans un article envoyé par un compte Éditeur (filtrage du contenu), et le thème les affiche-t-il correctement ?
 - Traduction des ordres très longs : faut-il la découper aux titres de niveau 2 pour tenir dans un appel et ne refaire qu'une section après correction ? Non traité ici ; une langue reste aujourd'hui traduite d'un seul appel.
 - La bascule de la relecture vaut par champ et par segment ; faut-il qu'un choix vaille pour tous les segments de la page ?

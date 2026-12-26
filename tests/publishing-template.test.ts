@@ -302,6 +302,53 @@ describe("gabarit déclaré par le profil", () => {
   });
 });
 
+describe("ligne de fin (line)", () => {
+  const SIGNED: PublishTemplate = {
+    source: "ru", dateField: "date", numberField: "number",
+    languages: {
+      ru: { title: ["Приказ {number}"], body: [{ type: "text", field: "text" }, { type: "line", templates: ["{title}"], align: "right" }, { type: "line", templates: ["{title_old}"] }], categories: [] },
+      fr: { title: ["Prikaz n° {number|number}"], body: [{ type: "text", transform: "fr" }, { type: "line", templates: ["{transform:title-fr}"], align: "right" }], categories: [] },
+    },
+  };
+  const key = { number: "№ 86", date: "04/10/1928", title: "Н. <Петров> [x]", title_old: "*Н.* Петровъ" };
+  const render = (language: string, source: ArticleSource) => renderArticle(SIGNED, { ...RULES, markup: "markdown" }, language, source);
+  const html = (language: string, source: ArticleSource) => {
+    const result = render(language, source);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return (result as Extract<typeof result, { ok: true }>).article;
+  };
+
+  test("un paragraphe échappé, jamais du Markdown ; aligné à droite par une classe fixe quand le gabarit le demande", () => {
+    const article = html("ru", block({ key }));
+    assert.ok(article.html.endsWith('<p class="has-text-align-right">Н. &lt;Петров&gt; &#91;x&#93;</p>\n<p>*Н.* Петровъ</p>'), article.html);
+    assert.deepEqual(article.parts.slice(-2), [{ type: "line", text: "Н. <Петров> [x]", align: "right" }, { type: "line", text: "*Н.* Петровъ" }]);
+  });
+
+  test("champ vide : la ligne est omise, sans blocage", () => {
+    const article = html("ru", block());
+    assert.equal(article.html, "<p>Первый абзац.</p>\n<p>Второй абзац.</p>");
+    assert.deepEqual(article.parts.map((part) => part.type), ["text"]);
+  });
+
+  test("ligne tirée d'une traduction : rendue si elle existe, bloquante si la traduction manque ou est périmée", () => {
+    assert.ok(html("fr", block({ transforms: [done("fr", "Texte."), done("title-fr", "N. Petrov")] })).html.endsWith('<p>Texte.</p>\n<p class="has-text-align-right">N. Petrov</p>'));
+    assert.deepEqual(render("fr", block({ transforms: [done("fr", "Texte.")] })), { ok: false, blockers: [{ code: "translation_absent", detail: "title-fr" }] });
+    assert.deepEqual(render("fr", block({ transforms: [done("fr", "Texte."), done("title-fr", "N. Petrov", true)] })), { ok: false, blockers: [{ code: "translation_stale", detail: "title-fr" }] });
+  });
+
+  test("validation : modèles connus, alignement « right » ou rien, rien d'autre", () => {
+    const context = { assembly: RULES, transforms: [{ id: "fr" }, { id: "title-fr", source: "title" }] };
+    assert.deepEqual(publishErrors(SIGNED, context), []);
+    const withLine = (line: unknown) => ({ ...SIGNED, languages: { ru: { ...SIGNED.languages.ru, body: [{ type: "text", field: "text" }, line] } } });
+    assert.match(publishErrors(withLine({ type: "line", templates: ["{inconnu}"] }), context).join(" "), /body\/1\/templates\/0 : « inconnu »/);
+    assert.match(publishErrors(withLine({ type: "line", templates: ["{title}"], align: "left" }), context).join(" "), /body\/1 : .*align/);
+    assert.match(publishErrors(withLine({ type: "line", templates: ["{title}"], style: "color:red" }), context).join(" "), /body\/1 : /);
+    assert.match(publishErrors(withLine({ type: "line" }), context).join(" "), /body\/1/);
+    assert.match(publishErrors(withLine({ type: "line", templates: ["{transform:inconnue}"] }), context).join(" "), /transformation inconnue/);
+    assert.deepEqual(transformReferences(SIGNED.languages.fr!).sort(), ["fr", "title-fr"]);
+  });
+});
+
 describe("partie repliée (details)", () => {
   const FOLDED: PublishTemplate = {
     source: "ru", dateField: "date", numberField: "number",

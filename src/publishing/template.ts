@@ -67,7 +67,8 @@ const flatParts = (body: PublishPart[]): PublishPart[] => body.flatMap((part) =>
 export function transformReferences(declared: PublishLanguage): string[] {
   const cited = (templates: string[]) => templates.flatMap((text) => [...text.matchAll(PLACEHOLDER)].flatMap(([, inside]) => TRANSFORM_PLACEHOLDER.exec(inside!)?.[1] ?? []));
   return [...new Set([
-    ...flatParts(declared.body).flatMap((part) => (part.type === "text" && "transform" in part ? [part.transform] : part.type === "heading" && "templates" in part ? cited(part.templates) : [])),
+    ...flatParts(declared.body).flatMap((part) => (part.type === "text" && "transform" in part ? [part.transform]
+      : (part.type === "heading" || part.type === "line") && "templates" in part ? cited(part.templates) : [])),
     ...cited(declared.title),
   ])];
 }
@@ -132,6 +133,11 @@ function partErrors(part: unknown, where: string, rules: AssemblyRules, fields: 
     if (keys === "templates") return templateErrors(part.templates, `${where}/templates`, fields, transforms);
     return [`${where} : un intertitre porte « templates » ou « sameAsTitle », l'un ou l'autre`];
   }
+  if (part.type === "line") {
+    if (keys !== "templates" && keys !== "align,templates") return [`${where} : une ligne porte « templates » et, au besoin, « align », rien d'autre`];
+    if (part.align !== undefined && part.align !== "right") return [`${where} : « align » vaut « right » ou n'est pas déclaré`];
+    return templateErrors(part.templates, `${where}/templates`, fields, transforms);
+  }
   if (part.type === "details") {
     if (nested) return [`${where} : pas de repli dans un repli`];
     const summary = part.summary;
@@ -141,7 +147,7 @@ function partErrors(part: unknown, where: string, rules: AssemblyRules, fields: 
     if (!Array.isArray(part.body) || !part.body.some((inner) => isObject(inner) && inner.type === "text")) return [`${where}/body : au moins un texte est attendu`];
     return part.body.flatMap((inner, index) => partErrors(inner, `${where}/body/${index}`, rules, fields, transforms, true));
   }
-  return [`${where} : type inconnu (attendu : text, separator, heading, details)`];
+  return [`${where} : type inconnu (attendu : text, separator, heading, line, details)`];
 }
 
 function categoryErrors(categories: unknown, where: string): string[] {
@@ -249,7 +255,15 @@ export type RenderBlockerCode =
 export interface RenderBlocker { code: RenderBlockerCode; detail: string }
 
 /** Parties de l'article telles qu'un écran peut les montrer, en texte seul. */
-export type ArticlePart = { type: "text"; paragraphs: string[] } | { type: "separator" } | { type: "heading"; text: string };
+export type ArticlePart =
+  | { type: "text"; paragraphs: string[] } | { type: "separator" } | { type: "heading"; text: string }
+  | { type: "line"; text: string; align?: "right" };
+
+/**
+ * Classe d'un paragraphe aligné à droite : celle que l'éditeur du site pose lui-même, et que son thème
+ * sait donc rendre. Une classe fixe écrite ici, jamais un attribut de style ni une valeur venue d'un texte.
+ */
+const ALIGN_RIGHT_CLASS = "has-text-align-right";
 
 export interface Article {
   /** Titre en texte seul (affichage) et tel qu'il est envoyé (échappé). */
@@ -379,6 +393,16 @@ export function renderArticle(template: PublishTemplate, rules: AssemblyRules, l
         html.push("<details>", `<summary>${escapeText(oneLine(part.summary))}</summary>`);
         renderParts(part.body, true);
         html.push("</details>");
+      } else if (part.type === "line") {
+        // Une signature : omise quand rien ne la remplit, attendue quand sa traduction manque. Jamais du Markdown.
+        const line = resolveTemplates(part.templates, source);
+        if (line === null) continue;
+        if ("blocker" in line) blockers.push(line.blocker);
+        else if (tooLong(line)) blockers.push({ code: "title_too_long", detail: language });
+        else {
+          parts.push({ type: "line", text: line.text, ...(part.align && { align: part.align }) });
+          html.push(`<p${part.align === "right" ? ` class="${ALIGN_RIGHT_CLASS}"` : ""}>${escapeText(line.text)}</p>`);
+        }
       } else if (part.type === "heading") {
         const heading = "sameAsTitle" in part ? title : resolveTemplates(part.templates, source);
         // Intertitre identique au titre : ce qui manque au titre est déjà signalé.

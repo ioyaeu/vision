@@ -506,3 +506,15 @@
 .block__text.md {
   white-space: normal;
 }
+
+/* Ligne de fin d'un texte (signature) : à droite, comme dans l'article publié. */
+.block__endline,
+.article__line--right {
+  text-align: end;
+}
+
+.block__endline {
+  padding: 0 var(--space-3);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
