@@ -6,10 +6,11 @@ import http from "node:http";
 import type { IncomingMessage } from "node:http";
 import https from "node:https";
 import { isObject } from "../shared/guards.ts";
+import { XmlRpcError, buildCall, parseResponse } from "./xmlrpc.ts";
 
 export type WordPressErrorCode =
   | "invalid_address" | "unreachable" | "timeout" | "auth" | "forbidden" | "not_found" | "quota" | "server"
-  | "refused" | "redirect" | "invalid_response" | "changed";
+  | "refused" | "redirect" | "invalid_response" | "changed" | "no_listing";
 
 /** Erreur à rendre telle quelle : son message est écrit ici, il ne porte ni jeton ni texte venu du site. */
 export class WordPressError extends Error {
@@ -93,7 +94,19 @@ export interface PostFields { title: string; content: string; date: string; cate
 /** Ce que l'appelant a lu de l'article avant de décider de l'écrire : s'il a changé depuis, rien n'est écrit. */
 export interface PostGuard { status: string; modified: string }
 
+/** Site d'un réseau, tel que le site le déclare pour ce compte : son identifiant, son nom et son chemin sous l'adresse de la destination. */
+export interface RemoteSite { blogId: number; path: string; name: string }
+
 export interface WordPressClient {
+  /**
+   * Sites du réseau auxquels le compte appartient (XML-RPC « wp.getUsersBlogs »), ceux de la destination
+   * seulement. Erreur « no_listing » si le site ne se laisse pas interroger ainsi ; rien n'est écrit.
+   */
+  listSites(signal?: AbortSignal): Promise<RemoteSite[]>;
+  /** Langue de la page d'accueil d'un site (attribut « lang » de sa balise html, « fr-FR » → « fr »), lue sans authentification ; null si elle ne se lit pas. */
+  homeLanguage(sitePath: string, signal?: AbortSignal): Promise<string | null>;
+  /** Rubriques existantes d'un site (cent au plus), avec le nom de leur rubrique mère. */
+  listCategories(sitePath: string, signal?: AbortSignal): Promise<{ name: string; parent?: string }[]>;
   /** Compte reconnu sur ce site et ses rôles ; rien n'est écrit. */
   me(sitePath: string, signal?: AbortSignal): Promise<{ name: string; roles: string[] }>;
   /** Rubrique de ce nom exact (casse ignorée) sous cette rubrique mère (0 : à la racine) ; null si elle n'existe pas. */
@@ -140,14 +153,23 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
     return url;
   }
 
-  function exchange(method: "GET" | "POST", url: URL, payload: Buffer | undefined, signal: AbortSignal): Promise<{ response: IncomingMessage; text: string }> {
+  /** `kind` : JSON authentifié (API REST), XML sans en-tête d'authentification (XML-RPC), ou page publique sans aucune authentification. */
+  type Kind = "json" | "xml" | "public";
+  const HEADERS: Record<Kind, Record<string, string>> = {
+    json: { authorization, accept: "application/json" },
+    xml: { accept: "text/xml" },
+    public: { accept: "text/html" },
+  };
+  const CONTENT: Record<Kind, string> = { json: "application/json; charset=utf-8", xml: "text/xml; charset=utf-8", public: "text/plain" };
+
+  function exchange(method: "GET" | "POST", url: URL, payload: Buffer | undefined, signal: AbortSignal, kind: Kind = "json"): Promise<{ response: IncomingMessage; text: string }> {
     return new Promise((resolve, reject) => {
       const transport = url.protocol === "https:" ? https : http;
       const outgoing = transport.request(url, {
         method, agent: false, signal,
         headers: {
-          authorization, accept: "application/json", "user-agent": "vision",
-          ...(payload && { "content-type": "application/json; charset=utf-8", "content-length": payload.length }),
+          ...HEADERS[kind], "user-agent": "vision",
+          ...(payload && { "content-type": CONTENT[kind], "content-length": payload.length }),
         },
       }, (response) => {
         const chunks: Buffer[] = [];
@@ -185,14 +207,23 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
   }
 
   async function call(method: "GET" | "POST", url: URL, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+    const text = await send(method, url, body === undefined ? undefined : Buffer.from(JSON.stringify(body), "utf8"), signal, "json");
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new WordPressError("invalid_response", "Le site n'a pas répondu en JSON : l'adresse est-elle bien celle d'un site WordPress dont l'API REST est ouverte ?");
+    }
+  }
+
+  /** Corps de la réponse, en texte. Délai, plafond de taille et règle des redirections valent pour tous les appels. */
+  async function send(method: "GET" | "POST", url: URL, payload: Buffer | undefined, signal: AbortSignal | undefined, kind: Kind): Promise<string> {
     const timeout = AbortSignal.timeout(timeoutMs);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body), "utf8");
     let target = url;
     for (let hop = 0; ; hop++) {
       let reply: { response: IncomingMessage; text: string };
       try {
-        reply = await exchange(method, target, payload, combined);
+        reply = await exchange(method, target, payload, combined, kind);
       } catch (error) {
         if (error instanceof WordPressError) throw error;
         // Annulation demandée : elle remonte telle quelle. Délai : erreur explicite.
@@ -218,11 +249,27 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
           : "Le site répond par une redirection, qui n'est pas suivie. Vérifiez l'adresse et le chemin du site.", { status });
       }
       if (status < 200 || status >= 300) throw refusal(status, reply.text);
-      try {
-        return JSON.parse(reply.text) as unknown;
-      } catch {
-        throw new WordPressError("invalid_response", "Le site n'a pas répondu en JSON : l'adresse est-elle bien celle d'un site WordPress dont l'API REST est ouverte ?");
-      }
+      return reply.text;
+    }
+  }
+
+  const NO_LISTING = "Le site ne permet pas de lister ses sites (XML-RPC désactivé, absent ou refusé) : indiquez-les à la main.";
+  /** Appel XML-RPC : le compte et le mot de passe d'application voyagent dans le corps, vers le seul hôte de la destination. */
+  async function xmlrpc(method: string, params: string[], signal?: AbortSignal): Promise<unknown> {
+    let text: string;
+    try {
+      text = await send("POST", new URL(`${root}/xmlrpc.php`, base.origin), Buffer.from(buildCall(method, params), "utf8"), signal, "xml");
+    } catch (error) {
+      // Absent, interdit ou refusé par le serveur : le site ne se laisse pas interroger ainsi. Le reste (injoignable, redirection, délai) remonte tel quel.
+      if (error instanceof WordPressError && ["not_found", "forbidden", "refused", "auth", "server"].includes(error.code)) throw new WordPressError("no_listing", NO_LISTING, { status: error.status });
+      throw error;
+    }
+    try {
+      return parseResponse(text);
+    } catch (error) {
+      if (!(error instanceof XmlRpcError)) throw error;
+      if (error.fault === 403) throw new WordPressError("auth", "Le site a refusé l'identifiant ou le mot de passe d'application.");
+      throw new WordPressError("no_listing", NO_LISTING);
     }
   }
 
@@ -252,6 +299,64 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
     toPost(await call("GET", address(sitePath, `wp/v2/posts/${id}`, { context: "edit", _fields: POST_FIELDS }), undefined, signal));
 
   return {
+    async listSites(signal) {
+      // La méthode est d'abord cherchée dans ce que le site annonce : le compte ne part que si elle existe.
+      const methods = await xmlrpc("system.listMethods", [], signal);
+      if (!Array.isArray(methods) || !methods.includes("wp.getUsersBlogs")) throw new WordPressError("no_listing", NO_LISTING);
+      const blogs = await xmlrpc("wp.getUsersBlogs", [access.account, access.token], signal);
+      if (!Array.isArray(blogs)) throw invalid("sites");
+      const sites: RemoteSite[] = [];
+      for (const blog of blogs.slice(0, 200)) {
+        if (!isObject(blog)) continue;
+        // Texte ou nombre seulement : une structure ou un tableau à cette place n'est pas un identifiant, le site est ignoré.
+        if (typeof blog.blogid !== "string" && typeof blog.blogid !== "number") continue;
+        const blogId = Number(blog.blogid);
+        let url: URL;
+        try {
+          url = new URL(String(blog.url));
+        } catch {
+          continue;
+        }
+        // Seuls les sites de la destination elle-même, sous son adresse : un site d'une autre origine n'est jamais proposé.
+        const full = url.pathname.replace(/\/+$/, "");
+        if (url.origin !== base.origin || !Number.isSafeInteger(blogId) || blogId < 1 || !(full === root || full.startsWith(`${root}/`))) continue;
+        let path: string;
+        try {
+          path = checkSitePath(full.slice(root.length));
+        } catch {
+          continue;
+        }
+        if (sites.some((site) => site.blogId === blogId || site.path === path)) continue;
+        sites.push({ blogId, path, name: typeof blog.blogName === "string" ? blog.blogName.replace(/\p{Cc}/gu, " ").trim().slice(0, 100) : "" });
+      }
+      return sites.sort((a, b) => a.blogId - b.blogId);
+    },
+
+    async homeLanguage(sitePath, signal) {
+      try {
+        // Page publique : aucun en-tête d'authentification ; une redirection n'est suivie que vers la même origine.
+        const html = await send("GET", new URL(`${root}${checkSitePath(sitePath)}/`, base.origin), undefined, signal, "public");
+        const tag = /<html\b[^>]*>/i.exec(html.slice(0, 20_000))?.[0] ?? "";
+        const lang = /\slang\s*=\s*["']?([A-Za-z]{2,3})(?:[-_][A-Za-z0-9]{1,8})*["'\s>]/.exec(tag)?.[1];
+        return lang ? lang.toLowerCase() : null;
+      } catch (error) {
+        // Annulation : elle remonte. Toute autre panne : la langue reste à choisir.
+        if (signal?.aborted) throw error;
+        return null;
+      }
+    },
+
+    async listCategories(sitePath, signal) {
+      const value = await call("GET", address(sitePath, "wp/v2/categories", { per_page: 100, _fields: "id,name,parent" }), undefined, signal);
+      if (!Array.isArray(value)) throw invalid("rubriques");
+      const known = value.filter((category): category is { id: number; name: string; parent?: number } => isObject(category) && typeof category.id === "number" && typeof category.name === "string");
+      const clean = (name: string) => decodeEntities(name).replace(/\p{Cc}/gu, " ").trim().slice(0, 200);
+      return known.map((category) => {
+        const parent = known.find((candidate) => candidate.id === category.parent && category.parent !== 0);
+        return { name: clean(category.name), ...(parent && { parent: clean(parent.name) }) };
+      }).filter((category) => category.name !== "");
+    },
+
     async me(sitePath, signal) {
       const value = await call("GET", address(sitePath, "wp/v2/users/me", { context: "edit" }), undefined, signal);
       if (!isObject(value)) throw invalid("compte");

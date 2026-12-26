@@ -28,7 +28,17 @@ const ordres: Profile = {
   ],
 };
 const fiche: Profile = { id: "fiche", version: "1", prompt: "Lis.", settings: {}, schema: { type: "array" } };
-const profiles = new Map([[ordres.id, ordres], [fiche.id, fiche]]);
+// Même lecture, deux traductions et un gabarit : le titre de l'article vient du numéro.
+const bilingue: Profile = {
+  ...ordres, id: "bilingue",
+  transforms: [
+    { id: "fr", label: { fr: "Français" }, prompt: "FR\n{{text}}", language: "fr" },
+    { id: "en", label: { fr: "English" }, prompt: "EN\n{{text}}", language: "en", provider: "distant" },
+    { id: "resume", label: { fr: "Résumé" }, prompt: "Résume." },
+  ],
+  publish: { source: "fr", dateField: "numero", languages: { fr: { title: ["Ordre n° {numero}"], body: [{ type: "text", transform: "fr" }], categories: [] } } },
+};
+const profiles = new Map([[ordres.id, ordres], [fiche.id, fiche], [bilingue.id, bilingue]]);
 
 // Pages fictives, reconnues à l'octet qui suit l'en-tête PNG.
 const PAGES: Record<number, unknown> = {
@@ -325,5 +335,54 @@ describe("DELETE /documents/:id/blocks/:blockId/transforms/:transformId", () => 
     const view = (await call(`${url}/documents/${documentId}/blocks`)).body;
     assert.deepEqual(view.blocks[0].transforms[0], { id: "capitales", state: "absent" });
     assert.equal((await call(`${url}/documents/${documentId}/blocks/j9-s9/transforms/capitales`, { method: "DELETE" })).status, 404);
+  });
+});
+
+describe("POST /documents/:id/blocks/translations", () => {
+  const states = async (documentId: number) => Object.fromEntries(((await call(`${url}/documents/${documentId}/blocks`)).body.blocks as { id: string; transforms: { id: string; state: string }[] }[])
+    .map((block) => [block.id, block.transforms.map((transform) => transform.state).join(",")]));
+
+  test("tous les blocs complets : les traductions manquantes partent, pas les autres transformations ; les incertains attendent", async () => {
+    const { documentId } = await submit([1, 2, 3], { profile: "bilingue" });
+    const view = (await call(`${url}/documents/${documentId}/blocks`)).body;
+    const uncertain = view.blocks.filter((block: { uncertain: unknown[] }) => block.uncertain.length > 0).map((block: { id: string }) => block.id);
+    assert.ok(uncertain.length > 0 && uncertain.length < view.blocks.length);
+    assert.deepEqual(view.titles["j1-s1"], { fr: { origin: "composed", text: "Ordre n° 1" } });
+
+    const reply = await post(`/documents/${documentId}/blocks/translations`, {});
+    assert.equal(reply.status, 202, reply.text);
+    assert.deepEqual(reply.body.skipped, uncertain);
+    const complete = view.blocks.length - uncertain.length;
+    assert.equal(reply.body.queued.length, complete * 2);
+    assert.ok(reply.body.queued.every((item: { transformId: string }) => item.transformId !== "resume"));
+    await runner.drain();
+    assert.equal(texts.length, complete * 2, "un appel par langue et par bloc");
+    assert.deepEqual(texts.map((text) => text.provider).sort(), [...Array(complete).fill("distant"), ...Array(complete).fill("ollama")]);
+    assert.equal((await states(documentId))["j1-s1"], "done,done,absent");
+
+    // Rejoué : plus rien à faire. Avec les incertains : eux seuls partent.
+    assert.deepEqual((await post(`/documents/${documentId}/blocks/translations`, {})).body.queued, []);
+    const all = await post(`/documents/${documentId}/blocks/translations`, { includeUncertain: true });
+    assert.deepEqual([all.body.queued.length, all.body.skipped], [uncertain.length * 2, []]);
+  });
+
+  test("un bloc désigné : ses langues manquantes ou périmées seulement ; demandes refusées", async () => {
+    const { documentId, jobIds } = await submit([1, 2], { profile: "bilingue" });
+    assert.equal((await post(`/documents/${documentId}/blocks/j1-s1/transforms/fr`)).status, 202);
+    await runner.drain();
+    const one = await post(`/documents/${documentId}/blocks/translations`, { blockIds: ["j1-s1"] });
+    assert.deepEqual(one.body.queued, [{ blockId: "j1-s1", transformId: "en" }]);
+    await runner.drain();
+    // Une relecture périme les deux langues du bloc : elles repartent ensemble.
+    await post(`/jobs/${jobIds[0]}/reviews`, { data: [{ numero: "1", texte: "Premier ordre relu.", suite: false }, { numero: "2", texte: "Le second commence et", suite: false }] });
+    assert.equal((await states(documentId))["j1-s1"], "stale,stale,absent");
+    assert.equal((await post(`/documents/${documentId}/blocks/translations`, { blockIds: ["j1-s1"] })).body.queued.length, 2);
+
+    for (const [body, status] of [[{ blockIds: [] }, 400], [{ blockIds: ["x"] }, 400], [{ blockIds: ["j9-s9"] }, 404], [{ autre: 1 }, 400], [{ includeUncertain: "oui" }, 400]] as const) {
+      assert.equal((await post(`/documents/${documentId}/blocks/translations`, body)).status, status, JSON.stringify(body));
+    }
+    const plain = await submit([1]);
+    const refused = await post(`/documents/${plain.documentId}/blocks/translations`, {});
+    assert.deepEqual([refused.status, refused.body.error.code], [409, "no_translation"]);
   });
 });

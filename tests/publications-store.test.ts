@@ -83,7 +83,7 @@ describe("migration", () => {
     const { documentId } = document([segments(["1", "Texte."])]);
     store.close();
     const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 10);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 11);
     // Base revenue à la version 8, sans les tables : la réouverture les recrée sans toucher au reste.
     db.exec("DROP TABLE publications; DROP TABLE publish_jobs; DROP TABLE destinations; DROP TABLE publish_intents; PRAGMA user_version = 8");
     db.close();
@@ -164,6 +164,27 @@ describe("articles connus", () => {
     assert.equal(publications.publishedBlocks(documentId), 1);
     assert.equal(publications.forgetDestination(1), 1);
     assert.deepEqual(publications.records(documentId), []);
+  });
+
+  test("l'oubli des liens d'une destination se fait dans l'écriture qui la modifie ou la supprime : tout ou rien", () => {
+    const { documentId } = document([segments(["1", "Un."], ["2", "Deux."])]);
+    const { publications } = store;
+    const { destinations } = publications;
+    destinations.create(DESTINATION);
+    destinations.create({ ...DESTINATION, name: "Autre site fictif" });
+    publications.saveRecord(record(documentId, "j1-s1", "ru", 1));
+    publications.saveRecord(record(documentId, "j1-s2", "fr", 1, { postId: 77, sitePath: "", blogId: 1 }));
+    const moved = { ...DESTINATION, baseUrl: "https://ailleurs.exemple.test" };
+    // Nom déjà pris : la modification est refusée, l'oubli qui l'accompagnait est annulé avec elle.
+    assert.deepEqual(destinations.update(1, { ...moved, name: "AUTRE site fictif" }, { forgetPublications: true }), { ok: false, reason: "name_taken" });
+    assert.equal(publications.countForDestination(1), 2);
+    assert.equal(destinations.get(1)!.baseUrl, DESTINATION.baseUrl);
+    const updated = destinations.update(1, moved, { forgetPublications: true });
+    assert.equal(updated.ok && updated.destination.baseUrl, moved.baseUrl);
+    assert.equal(publications.countForDestination(1), 0);
+    publications.saveRecord(record(documentId, "j1-s1", "ru", 1));
+    assert.equal(destinations.delete(1, { forgetPublications: true }), true);
+    assert.deepEqual([destinations.get(1), publications.records(documentId)], [null, []]);
   });
 
   test("un lien s'oublie par sa propre clé, dans son document seulement", () => {

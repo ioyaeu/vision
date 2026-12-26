@@ -160,7 +160,7 @@ describe("profil prikaz", () => {
 
   test("orthographe ancienne : réécrite dans le même appel (champ text_old), la réécriture n'est plus une transformation", () => {
     const profile = prikaz();
-    assert.deepEqual(profile.transforms!.map((transform) => transform.id), ["fr", "en", "title-fr", "title-en"], "des traductions, plus de réécriture");
+    assert.deepEqual(profile.transforms!.map((transform) => transform.id), ["fr", "en"], "des traductions, plus de réécriture");
     assert.match(profile.prompt, /"text_old"/);
     for (const letter of ["ѣ", "і", "ъ", "ѳ", "ѵ", "-аго", "-ыя", "ея", "онѣ"]) assert.ok(profile.prompt.includes(letter), letter);
   });

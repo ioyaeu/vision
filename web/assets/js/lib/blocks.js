@@ -116,3 +116,93 @@ export function documentTitle(found) {
   const reference = typeof found?.reference === "string" ? found.reference.trim() : "";
   return reference !== "" ? `${name} — ${reference}` : name;
 }
+
+// --- Traductions : une carte par langue, consentement une fois, lots ---
+
+/** Ce que ce bloc donne à transformer : au moins une source non vide (texte, ou champ d'une sortie nommée). */
+export function hasSource(block, transform) {
+  if (transform?.outputs && typeof transform.outputs === "object") {
+    return Object.values(transform.outputs).some((output) => sourceText(block, typeof output?.source === "string" ? { source: output.source } : {}).trim() !== "");
+  }
+  return sourceText(block, transform).trim() !== "";
+}
+
+const isTranslation = (transform) => typeof transform?.language === "string" && !transform.retired;
+const targetOf = (view, transformId) => {
+  const target = view?.transformTargets?.[transformId];
+  return target && typeof target.provider === "string" ? target : null;
+};
+
+/**
+ * Où partent les textes de cet écran, une entrée par fournisseur (avec ses modèles), et les fournisseurs
+ * distants pour lesquels la transmission n'a pas encore été autorisée (`consents`) : le consentement se
+ * demande une fois par écran et par fournisseur, jamais sur chaque bouton.
+ */
+export function consentNeeds(view, consents) {
+  const targets = [];
+  for (const transform of Array.isArray(view?.transforms) ? view.transforms : []) {
+    const target = transform.retired ? null : targetOf(view, transform.id);
+    if (!target) continue;
+    let entry = targets.find((candidate) => candidate.provider === target.provider);
+    if (!entry) targets.push(entry = { provider: target.provider, models: [], remote: target.local !== true });
+    if (typeof target.model === "string" && target.model !== "" && !entry.models.includes(target.model)) entry.models.push(target.model);
+  }
+  return { targets, pending: targets.filter((target) => target.remote && !consents?.has?.(target.provider)).map((target) => target.provider) };
+}
+
+/**
+ * Carte d'une transformation pour un bloc. `translation` : elle déclare une langue. `title` : titre qu'aura
+ * l'article dans cette langue (`text` nul : il viendra avec la traduction) et d'où il vient ; null sans
+ * titre possible. `ownTitle` : titre propre du texte, traduit, quand l'article est titré autrement (par son
+ * numéro). `action` nul : rien à lancer (aucune cible, ou rien à transformer). `locked` : la transmission au
+ * fournisseur distant n'est pas encore autorisée sur cet écran.
+ */
+export function cardView(view, block, declared, consents) {
+  const found = (block?.transforms ?? []).find((transform) => transform.id === declared?.id);
+  const shown = transformView(found);
+  const translation = isTranslation(declared);
+  const target = targetOf(view, declared?.id);
+  const planned = translation ? view?.titles?.[block?.id]?.[declared.language] ?? null : null;
+  const title = planned ? { text: typeof planned.text === "string" ? planned.text : null, origin: planned.origin === "translated" ? "translated" : "composed" } : null;
+  const translated = typeof shown.result?.outputs?.title === "string" ? shown.result.outputs.title : null;
+  const runnable = shown.action === "cancel" || (target !== null && hasSource(block, declared));
+  return {
+    ...shown,
+    action: runnable ? shown.action : null,
+    translation,
+    title,
+    ownTitle: translated !== null && title?.origin !== "translated" ? translated : null,
+    locked: shown.action !== "cancel" && target !== null && target.local !== true && !consents?.has?.(target.provider),
+    glossary: Array.isArray(found?.glossary) ? found.glossary : [],
+    glossaryUnset: Array.isArray(found?.glossaryUnset) ? found.glossaryUnset : [],
+  };
+}
+
+/** Langues (transformations) à mettre en file pour ce bloc : traductions manquantes, périmées ou en erreur. */
+export function blockTranslationPlan(view, block) {
+  return (Array.isArray(view?.transforms) ? view.transforms : []).filter((transform) => {
+    if (!isTranslation(transform) || !targetOf(view, transform.id) || !hasSource(block, transform)) return false;
+    const state = (block?.transforms ?? []).find((candidate) => candidate.id === transform.id)?.state ?? "absent";
+    return state === "absent" || state === "stale" || state === "error";
+  }).map((transform) => transform.id);
+}
+
+const isDoubtful = (block) => isUncertain(block) || Object.values(block?.extraTexts ?? {}).some((extra) => extra?.complete === false);
+
+/**
+ * « Traduire tous les blocs complets » : blocs qui partiraient et nombre de traductions ; `doubtful` : blocs
+ * incertains ou incomplets qui ont quelque chose à traduire, exclus sauf `includeDoubtful`. `languages` :
+ * nombre de traductions que déclare le profil (0 : rien à proposer).
+ */
+export function translationPlan(view, { includeDoubtful = false } = {}) {
+  const plan = { blocks: [], count: 0, doubtful: [], languages: (Array.isArray(view?.transforms) ? view.transforms : []).filter(isTranslation).length };
+  for (const block of Array.isArray(view?.blocks) ? view.blocks : []) {
+    const wanted = blockTranslationPlan(view, block);
+    if (wanted.length === 0) continue;
+    if (isDoubtful(block)) plan.doubtful.push({ id: block.id, title: block.title });
+    if (isDoubtful(block) && !includeDoubtful) continue;
+    plan.blocks.push(block.id);
+    plan.count += wanted.length;
+  }
+  return plan;
+}

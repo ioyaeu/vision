@@ -182,6 +182,12 @@ export function createPublicationStore(ctx: PublicationContext): { publications:
   const columns = (destination: NewDestination): Param[] =>
     [destination.name, ctx.fold(destination.name), destination.baseUrl, destination.account, JSON.stringify(destination.sites), now()];
 
+  /** Liens et intentions de liaison d'une destination ; à appeler dans une transaction. Rend le nombre de liens effacés. */
+  function forgetLinks(destinationId: number): number {
+    run("DELETE FROM publish_intents WHERE destination_id = ?", destinationId);
+    return Number(run("DELETE FROM publications WHERE destination_id = ?", destinationId).changes);
+  }
+
   const destinations: DestinationStore = {
     list: () => all<DestinationRow>("SELECT * FROM destinations ORDER BY name_key, id").map(toDestination),
     get(id) {
@@ -192,15 +198,18 @@ export function createPublicationStore(ctx: PublicationContext): { publications:
       "INSERT INTO destinations (name, name_key, base_url, account, sites, updated_at) VALUES (?, ?, ?, ?, ?, ?)", ...columns(destination)).lastInsertRowid) })),
     // Sous le verrou : l'adresse et le compte d'avant sont comparés à ceux qu'on écrit, et le jeton est effacé
     // dans la même transaction si l'origine ou le compte changent. Il ne part jamais vers un hôte pour lequel il n'a pas été saisi.
-    update: (id, destination) => writeDestination(() => transaction(() => {
+    // L'oubli des liens, s'il est demandé, est dans cette même transaction : un nom déjà pris l'annule aussi.
+    update: (id, destination, options = {}) => writeDestination(() => transaction(() => {
       const before = destinationRow(id);
       if (!before) return null;
+      if (options.forgetPublications) forgetLinks(id);
       const moved = originOf(before.base_url) !== originOf(destination.baseUrl) || before.account !== destination.account;
       run(`UPDATE destinations SET name = ?, name_key = ?, base_url = ?, account = ?, sites = ?, updated_at = ?${moved ? ", token_sealed = NULL, token_updated_at = NULL" : ""} WHERE id = ?`,
         ...columns(destination), id);
       return { id, tokenCleared: moved && before.token_sealed !== null };
     })),
-    delete: (id) => transaction(() => {
+    delete: (id, options = {}) => transaction(() => {
+      if (options.forgetPublications) forgetLinks(id);
       run("DELETE FROM publish_intents WHERE destination_id = ?", id);
       return Number(run("DELETE FROM destinations WHERE id = ?", id).changes) > 0;
     }),
@@ -312,10 +321,7 @@ export function createPublicationStore(ctx: PublicationContext): { publications:
     }),
     clearIntent,
     countForDestination: (destinationId) => get<{ n: number }>("SELECT COUNT(*) AS n FROM publications WHERE destination_id = ?", destinationId)!.n,
-    forgetDestination: (destinationId) => transaction(() => {
-      run("DELETE FROM publish_intents WHERE destination_id = ?", destinationId);
-      return Number(run("DELETE FROM publications WHERE destination_id = ?", destinationId).changes);
-    }),
+    forgetDestination: (destinationId) => transaction(() => forgetLinks(destinationId)),
     jobs: (documentId) => all<JobRow>("SELECT * FROM publish_jobs WHERE document_id = ? ORDER BY id", documentId).map(toJob),
     request(documentId, blockId, request) {
       const queued = transaction(() => {

@@ -57,20 +57,49 @@ export const sameNumber = (a: string, b: string): boolean => numberKey(a) === nu
 const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
 const PLACEHOLDER = /\{([^{}]*)\}/g;
 const FIELD_PLACEHOLDER = /^([A-Za-z_][A-Za-z0-9_]*)(?:\|([a-z]+))?$/;
-const TRANSFORM_PLACEHOLDER = /^transform:([a-z0-9][a-z0-9-]{0,63})$/;
+// « transform:fr » : le texte d'une transformation ; « transform:fr.title » : l'une de ses sorties nommées.
+const TRANSFORM_REFERENCE = String.raw`([a-z0-9][a-z0-9-]{0,63})(?:\.([a-z][a-z0-9_]{0,31}))?`;
+const TRANSFORM_PLACEHOLDER = new RegExp(`^transform:(${TRANSFORM_REFERENCE})$`);
+const REFERENCE = new RegExp(`^${TRANSFORM_REFERENCE}$`);
+
+/** Transformation et sortie que désigne une référence du gabarit (« fr », « fr.title ») ; null si elle n'en a pas la forme. */
+export function parseReference(reference: string): { id: string; output?: string } | null {
+  const match = REFERENCE.exec(reference);
+  return match ? { id: match[1]!, ...(match[2] !== undefined && { output: match[2] }) } : null;
+}
+
+/** Références aux transformations d'une langue du gabarit : ses textes traduits et celles que citent ses titres et intertitres. */
+export function transformReferences(declared: PublishLanguage): string[] {
+  const cited = (templates: string[]) => templates.flatMap((text) => [...text.matchAll(PLACEHOLDER)].flatMap(([, inside]) => TRANSFORM_PLACEHOLDER.exec(inside!)?.[1] ?? []));
+  return [...new Set([
+    ...declared.body.flatMap((part) => (part.type === "text" && "transform" in part ? [part.transform] : part.type === "heading" && "templates" in part ? cited(part.templates) : [])),
+    ...cited(declared.title),
+  ])];
+}
 const MAX_TEMPLATE = 200;
 /** Longueur d'un titre ou d'un intertitre, au-delà de laquelle l'article n'est pas rendu (une transformation peut rendre n'importe quoi). */
 export const MAX_TITLE = 300;
 
 export interface PublishContext {
   assembly: AssemblyRules | undefined;
-  transforms: Pick<ProfileTransform, "id" | "source">[];
+  transforms: Pick<ProfileTransform, "id" | "source" | "outputs">[];
+}
+
+type Declared = PublishContext["transforms"];
+/** Erreur d'une référence à une transformation ; null : elle désigne bien un texte que le profil produit. */
+function referenceError(reference: unknown, transforms: Declared): string | null {
+  const parsed = typeof reference === "string" ? parseReference(reference) : null;
+  const transform = parsed && transforms.find((candidate) => candidate.id === parsed.id);
+  if (!parsed || !transform) return `transformation inconnue « ${String(parsed?.id ?? reference)} »`;
+  if (transform.outputs === undefined) return parsed.output === undefined ? null : `« ${parsed.id} » ne déclare pas de sorties nommées (« ${parsed.id}.${parsed.output} »)`;
+  if (parsed.output === undefined) return `« ${parsed.id} » a plusieurs sorties : il faut nommer une sortie (${Object.keys(transform.outputs).map((name) => `« ${parsed.id}.${name} »`).join(", ")})`;
+  return Object.hasOwn(transform.outputs, parsed.output) ? null : `sortie inconnue « ${parsed.output} » de la transformation « ${parsed.id} »`;
 }
 
 /** Champs gardés avec un bloc : ses champs clés et ses champs supplémentaires. */
 export const blockFields = (rules: AssemblyRules): string[] => [...rules.keyFields, ...(rules.extraKeyFields ?? [])];
 
-function templateErrors(templates: unknown, where: string, fields: string[], transforms: string[]): string[] {
+function templateErrors(templates: unknown, where: string, fields: string[], transforms: Declared): string[] {
   if (!Array.isArray(templates) || templates.length === 0) return [`${where} : une liste d'au moins un modèle est attendue`];
   return templates.flatMap((template, index) => {
     if (typeof template !== "string" || template.trim() === "" || template.length > MAX_TEMPLATE) return [`${where}/${index} : un texte non vide de ${MAX_TEMPLATE} caractères au plus est attendu`];
@@ -79,7 +108,8 @@ function templateErrors(templates: unknown, where: string, fields: string[], tra
       const transform = TRANSFORM_PLACEHOLDER.exec(inside!);
       const field = FIELD_PLACEHOLDER.exec(inside!);
       if (transform) {
-        if (!transforms.includes(transform[1]!)) errors.push(`${where}/${index} : transformation inconnue « ${transform[1]} »`);
+        const problem = referenceError(transform[1], transforms);
+        if (problem) errors.push(`${where}/${index} : ${problem}`);
       } else if (!field) errors.push(`${where}/${index} : « {${inside}} » n'est ni un champ ni une transformation`);
       else if (!fields.includes(field[1]!)) errors.push(`${where}/${index} : « ${field[1]} » n'est pas un champ gardé avec le bloc (keyFields, extraKeyFields)`);
       else if (field[2] !== undefined && field[2] !== "number") errors.push(`${where}/${index} : filtre inconnu « ${field[2]} » (seul « number » existe : le numéro sans sa marque)`);
@@ -89,14 +119,17 @@ function templateErrors(templates: unknown, where: string, fields: string[], tra
   });
 }
 
-function partErrors(part: unknown, where: string, rules: AssemblyRules, fields: string[], transforms: string[]): string[] {
+function partErrors(part: unknown, where: string, rules: AssemblyRules, fields: string[], transforms: Declared): string[] {
   if (!isObject(part)) return [`${where} : un objet est attendu`];
   const keys = Object.keys(part).filter((key) => key !== "type").sort().join(",");
   if (part.type === "separator") return keys === "" ? [] : [`${where} : un séparateur ne porte aucun autre champ`];
   if (part.type === "text") {
     const texts = [rules.textField, ...(rules.extraTextFields ?? [])];
     if (keys === "field") return typeof part.field === "string" && texts.includes(part.field) ? [] : [`${where} : « ${String(part.field)} » n'est pas un texte du bloc (textField, extraTextFields)`];
-    if (keys === "transform") return typeof part.transform === "string" && transforms.includes(part.transform) ? [] : [`${where} : transformation inconnue « ${String(part.transform)} »`];
+    if (keys === "transform") {
+      const problem = referenceError(part.transform, transforms);
+      return problem ? [`${where} : ${problem}`] : [];
+    }
     return [`${where} : un texte nomme « field » ou « transform », l'un ou l'autre`];
   }
   if (part.type === "heading") {
@@ -130,7 +163,6 @@ export function publishErrors(publish: unknown, { assembly, transforms }: Publis
   const unknown = Object.keys(publish).find((key) => !["source", "dateField", "numberField", "languages"].includes(key));
   if (unknown !== undefined) return [`${where} : champ inconnu « ${unknown} »`];
   const fields = blockFields(assembly);
-  const ids = transforms.map((transform) => transform.id);
   const errors: string[] = [];
   if (!isObject(publish.languages) || Object.keys(publish.languages).length === 0) return [`${where}/languages : au moins une langue est attendue`];
   const languages = Object.keys(publish.languages);
@@ -145,9 +177,9 @@ export function publishErrors(publish: unknown, { assembly, transforms }: Publis
       errors.push(`${at} : « title », « body » et « categories » sont attendus, rien d'autre`);
       continue;
     }
-    errors.push(...templateErrors(declared.title, `${at}/title`, fields, ids));
+    errors.push(...templateErrors(declared.title, `${at}/title`, fields, transforms));
     if (!Array.isArray(declared.body) || !declared.body.some((part) => isObject(part) && part.type === "text")) errors.push(`${at}/body : au moins un texte est attendu`);
-    else errors.push(...declared.body.flatMap((part, index) => partErrors(part, `${at}/body/${index}`, assembly, fields, ids)));
+    else errors.push(...declared.body.flatMap((part, index) => partErrors(part, `${at}/body/${index}`, assembly, fields, transforms)));
     errors.push(...categoryErrors(declared.categories, `${at}/categories`));
   }
   return errors;
@@ -235,14 +267,21 @@ type Resolved = { text: string } | { blocker: RenderBlocker } | null;
 /** Un titre tient sur une ligne : sauts de ligne, séparateurs et caractères de contrôle deviennent une espace. */
 const oneLine = (text: string): string => text.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
 
-/** Texte d'une transformation, s'il est à jour ; sinon ce qui manque. */
-function transformText(source: ArticleSource, id: string): { text: string } | { blocker: RenderBlocker } {
+/**
+ * Texte d'une transformation (« fr ») ou de l'une de ses sorties (« fr.title »), s'il est à jour ; sinon ce
+ * qui manque. `detail` nomme la transformation : c'est elle qu'on lance, quelle que soit la sortie.
+ */
+function transformText(source: ArticleSource, reference: string): { text: string } | { blocker: RenderBlocker } | { empty: true } {
+  const { id, output } = parseReference(reference) ?? { id: reference };
   const transform = source.transforms.find((candidate) => candidate.id === id);
   const state = transform?.state ?? "absent";
   if (state === "pending" || state === "running") return { blocker: { code: "translation_pending", detail: id } };
   if (state === "error") return { blocker: { code: "translation_error", detail: id } };
   if (state === "stale" || transform?.result?.stale) return { blocker: { code: "translation_stale", detail: id } };
-  const text = state === "done" ? transform?.result?.text.trim() ?? "" : "";
+  const result = state === "done" ? transform?.result : undefined;
+  const text = (output === undefined ? result?.text : result?.outputs?.[output])?.trim() ?? "";
+  // Traduction à jour qui n'a pas cette sortie : elle n'était pas demandée, sa source est vide (pas de titre propre).
+  if (text === "" && result && output !== undefined) return { empty: true };
   return text === "" ? { blocker: { code: "translation_absent", detail: id } } : { text };
 }
 
@@ -250,7 +289,7 @@ function transformText(source: ArticleSource, id: string): { text: string } | { 
  * Premier modèle dont tous les champs ont une valeur. Un modèle dont seul manque le résultat d'une
  * transformation est celui qui s'applique : c'est elle qui est signalée. null : aucun modèle ne convient.
  */
-function resolveTemplates(templates: string[], source: ArticleSource): Resolved {
+function resolveTemplates(templates: string[], source: ArticleSource, chosen?: { model: string }): Resolved {
   for (const template of templates) {
     let missing = false;
     let blocker: RenderBlocker | undefined;
@@ -258,6 +297,10 @@ function resolveTemplates(templates: string[], source: ArticleSource): Resolved 
       const transform = TRANSFORM_PLACEHOLDER.exec(inside);
       if (transform) {
         const found = transformText(source, transform[1]!);
+        if ("empty" in found) {
+          missing = true;
+          return "";
+        }
         if ("blocker" in found) {
           blocker ??= found.blocker;
           return "";
@@ -272,14 +315,33 @@ function resolveTemplates(templates: string[], source: ArticleSource): Resolved 
       return value;
     });
     if (missing) continue;
+    if (chosen) chosen.model = template;
     if (blocker) return { blocker };
     if (oneLine(text) !== "") return { text: oneLine(text) };
   }
   return null;
 }
 
+/**
+ * Titre qu'aurait l'article d'un bloc dans une langue, et d'où il vient : « composed » (composé des champs
+ * du bloc, son numéro) ou « translated » (il cite une transformation). `text` absent : la traduction dont
+ * il dépend n'est pas à jour (`pending` : ce qui manque). null : aucun modèle de titre ne s'applique.
+ */
+export function titleOf(template: PublishTemplate, language: string, source: ArticleSource): { origin: "composed" | "translated"; text?: string; pending?: RenderBlockerCode } | null {
+  const declared = Object.hasOwn(template.languages, language) ? template.languages[language] : undefined;
+  if (!declared) return null;
+  const chosen = { model: "" };
+  const found = resolveTemplates(declared.title, source, chosen);
+  if (found === null) return null;
+  const origin = [...chosen.model.matchAll(PLACEHOLDER)].some(([, inside]) => TRANSFORM_PLACEHOLDER.test(inside!)) ? "translated" : "composed";
+  return "blocker" in found ? { origin, pending: found.blocker.code } : { origin, text: found.text };
+}
+
 function partText(part: Extract<PublishPart, { type: "text" }>, rules: AssemblyRules, source: ArticleSource): { text: string } | { blocker: RenderBlocker } {
-  if ("transform" in part) return transformText(source, part.transform);
+  if ("transform" in part) {
+    const found = transformText(source, part.transform);
+    return "empty" in found ? { blocker: { code: "missing_text", detail: part.transform } } : found;
+  }
   if (part.field === rules.textField) return source.text.trim() === "" ? { blocker: { code: "missing_text", detail: part.field } } : { text: source.text };
   const extra = source.extraTexts?.[part.field];
   if (!extra || extra.text.trim() === "") return { blocker: { code: "missing_text", detail: part.field } };

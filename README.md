@@ -173,8 +173,13 @@ rang) : une fiche retirée reste seule parmi les fiches retirées, une fiche ajo
 **Transmission hors du poste.** Dès que la cible effective est un fournisseur distant (à
 l'ouverture, après un changement de profil, de montage ou de fournisseur, dans une relance
 pré-remplie), le sélecteur l'annonce et le nomme. À la soumission, dans la boîte de relance et sur
-l'écran des blocs, le premier envoi vers ce fournisseur se fait par un bouton qui le nomme
+la boîte de relance, le premier envoi vers ce fournisseur se fait par un bouton qui le nomme
 (« Transmettre à gemini ») ; ensuite, sur le même écran, le bouton reprend son libellé habituel.
+Sur l'écran d'un document (onglets des blocs et Publication), le consentement se donne UNE fois
+par écran et par fournisseur, dans un bandeau en tête de l'onglet (« Les textes seront transmis à
+gemini, hors de ce poste » — « Autoriser la transmission à gemini ») : tant qu'il manque, les
+boutons de traduction sont grisés et rien ne part ; ensuite ils s'appellent « Traduire ». Le
+fournisseur et le modèle sont dits une fois, dans ce bandeau, pas dans chaque carte.
 Une relance groupée ne propose une cible que si tous les éléments ont la même ; sinon elle demande
 de la choisir. Ajouter des pages à un document existant montre le profil et la cible de CE
 document à la place du choix en cours. Ni le texte recherché ni un nom de document ne sont écrits
@@ -255,8 +260,41 @@ et renvoient vers leur travail.
 Sous les fournisseurs, l'écran des réglages liste les **destinations** : les sites WordPress où
 les blocs assemblés sont publiés. Une destination porte un nom, l'adresse du site (**HTTPS
 exigé**), l'identifiant d'un compte dédié (rôle Éditeur sur chaque site) et, pour chaque langue,
-le site du réseau qui la reçoit : son chemin (vide pour le site principal, `/ru`…), son
+le site du réseau qui la reçoit : son chemin (`/ru`… ; `/` ou vide pour le site principal), son
 identifiant de site, et au besoin des rubriques propres à ce site (« Mère > Fille »).
+
+**Détecter les sites.** Ces identifiants ne sont pas affichés par WordPress : le formulaire ne
+demande que l'adresse, le compte et le mot de passe d'application, puis « Détecter les sites »
+(`POST /destinations/discover` avec `{"baseUrl", "account", "token"}` pour une saisie en cours,
+rien n'est enregistré ; `POST /destinations/:id/discover` pour une destination enregistrée).
+Le service interroge `xmlrpc.php` (`system.listMethods`, puis `wp.getUsersBlogs` si le site
+l'annonce) par un client XML-RPC minimal : valeurs échappées, réponse lue sans déclaration de type
+ni entité, taille et profondeur plafonnées, mêmes règles d'hôte que le reste (HTTPS, aucune
+redirection suivie pour cet appel, jeton jamais repris dans un message). Seuls les sites de la même
+origine, sous l'adresse de la destination, sont proposés ; le chemin vient de leur adresse. La
+langue de chacun est lue dans l'attribut `lang` de sa page d'accueil, par une requête publique sans
+en-tête d'authentification (`fr-FR` → `fr`) ; illisible ou déjà prise, elle reste à choisir. Les
+rubriques existantes de chaque site (`wp/v2/categories`) alimentent une liste de propositions, la
+saisie restant libre. La proposition s'affiche dans le tableau (site, langue, chemin, identifiant,
+rubriques), à valider ou corriger ; un identifiant ainsi obtenu est gardé « détecté » (`detected`)
+tant que ni le chemin ni l'identifiant ne sont corrigés à la main, et le test de connexion le dit.
+Si le site ne se laisse pas interroger (`502 site_no_listing` : « le site ne permet pas de lister
+ses sites »), la saisie à la main reste possible ; l'aide dit où trouver l'identifiant
+(administration du réseau, page « Sites » : le nombre après `id=` ; le site principal porte en
+général le numéro 1).
+
+**Aucune saisie jetée en silence.** Aucune case ne porte de texte d'exemple (il se lit comme une
+valeur) : les exemples sont dans l'aide. Une ligne dont un champ est rempli mais dont la langue,
+le chemin ou l'identifiant manque bloque l'enregistrement, nomme la ligne et le champ, et y place
+le focus ; seule une ligne entièrement vide est ignorée ; deux lignes de même langue, de même
+chemin ou de même identifiant sont refusées. Un refus du service s'affiche avec son message exact,
+à côté du champ qu'il nomme (`error.details` : `field`, `language`) ; le bouton redevient actif et
+un second enregistrement, corrigé, part sans recharger la page. « Tester la connexion » porte
+toujours sur ce qui est enregistré : il est grisé, avec la raison à côté, tant qu'un jeton saisi
+n'est pas enregistré ou qu'aucun jeton ne l'est. Modifier l'adresse d'une destination à laquelle
+des articles publiés sont rattachés est refusé (`409 destination_in_use`, le message dit combien et
+comment les oublier), sauf `?publications=forget` : les numéros d'articles ne valent que pour le
+site où ils ont été relevés.
 
 Le mot de passe d'application du compte se saisit à part. Il est chiffré par le même coffre que
 les clés d'API (AES-256-GCM, clé maître de `VISION_SECRET_KEY` ou de `secret.key`) ; il n'est
@@ -414,7 +452,9 @@ elle a changé depuis, un bandeau le dit.
 | `POST /documents/:id/blocks/:blockId/transforms/:transformId/cancel` | annule une transformation en attente ou en cours |
 | `DELETE /documents/:id/blocks/:blockId/transforms/:transformId` | efface le résultat gardé d'une transformation, déclarée ou retirée du profil ; `409 conflict` si elle attend ou tourne, `404` sans résultat |
 | `GET /destinations`, `POST /destinations` | destinations de publication ; corps `{"name", "baseUrl", "account", "sites": {"<langue>": {"path", "blogId", "categories"?}}}` ; `baseUrl` en HTTPS ; le jeton n'est jamais rendu (`token: {present, updatedAt?, unreadable?}`) |
-| `PUT /destinations/:id`, `DELETE /destinations/:id[?publications=forget]` | modifie ou supprime ; si l'origine de l'adresse ou le compte changent, le jeton est effacé et la réponse porte `tokenCleared: true` ; `409 destination_in_use` si des articles y sont rattachés, sauf `publications=forget` (les liens sont oubliés, rien n'est supprimé sur le site) |
+| `PUT /destinations/:id[?publications=forget]`, `DELETE /destinations/:id[?publications=forget]` | modifie ou supprime ; si l'origine de l'adresse ou le compte changent, le jeton est effacé et la réponse porte `tokenCleared: true` ; `409 destination_in_use` si des articles y sont rattachés et que la destination est supprimée ou que son adresse change, sauf `publications=forget` (les liens sont oubliés, rien n'est supprimé sur le site) ; un refus `400` nomme le champ (`details: {field, language?}`) |
+| `POST /destinations/discover`, `POST /destinations/:id/discover` | sites du réseau proposés : `{sites: [{language \| null, path, blogId, name, categories}]}` ; le premier prend `{"baseUrl", "account", "token"}` et n'enregistre rien ; `502 site_no_listing`, `502 site_auth` ; rien n'est écrit sur le site |
+| `POST /documents/:id/blocks/translations` | met en file les traductions manquantes, périmées ou en erreur : `{"blockIds"?, "includeUncertain"?}` ; sans `blockIds`, les blocs incertains ou incomplets sont laissés de côté (`skipped`) ; `202 {queued, skipped}`, `409 no_translation` |
 | `PUT /destinations/:id/token`, `DELETE /destinations/:id/token` | enregistre (`{"token": "…"}`) ou supprime le mot de passe d'application ; comme toute écriture d'une destination, depuis le poste du service seulement |
 | `POST /destinations/:id/test` | compte reconnu et rôles sur chaque site (`{ok, account, blogIds, sites: [{language, path, ok, blog, roles \| code, message}]}`) ; `blog` et `blogIds` : correspondance chemin ↔ identifiant de site `verified`, `unverified` ou `conflict` (`ok` est alors faux) ; rien n'est écrit sur le site |
 | `GET /documents/:id/publication[?destination=<id>]` | par bloc et par langue : `state`, titre qui serait envoyé, `blockers`, état de la traduction, article connu, dernière issue non aboutie ; `orphans`, `counts` ; n'appelle jamais le site ; `404 no_publish` si le profil ne publie pas |
@@ -769,7 +809,38 @@ arrêt du service les remet en attente. L'en-tête de la file montre l'essai en 
 transformation en cours. Supprimer une page annule les transformations du document qui attendent
 ou tournent (le texte des blocs voisins change) et efface les résultats des blocs qu'elle ouvrait :
 l'export ne sort jamais le texte d'une page supprimée ; supprimer un document les emporte. Avant
-tout lancement, l'écran dit où part le texte (fournisseur, modèle, local ou distant). Une
+tout lancement, l'écran dit où part le texte (fournisseur, modèle, local ou distant).
+
+**Une carte par langue.** Sur écran large, chaque bloc tient en une rangée de colonnes égales :
+« Texte lu », puis une carte par traduction (« Français », « English ») ; une colonne sur écran
+étroit. Les textes supplémentaires (`extraTextFields` : l'orthographe ancienne, relue page par page
+face à l'image) ne sont pas des colonnes : ils se lisent dans un volet replié sous le texte lu, qui
+signale s'ils sont incomplets. Une carte montre le titre qu'aura l'article dans sa langue (« composé
+à partir du numéro » ou « traduit »), la traduction, son état, le glossaire appliqué et UN bouton :
+« Traduire », « Refaire », « Annuler ». « Traduire dans les deux langues » met en file, pour un
+bloc, les langues manquantes, périmées ou en erreur ; « Traduire tous les ordres complets (n) », en
+tête de l'onglet, fait de même pour tous les blocs, en laissant de côté et en nommant les blocs
+incertains ou incomplets, qu'une case permet d'inclure (`POST /documents/:id/blocks/translations`,
+corps `{"blockIds"?, "includeUncertain"?}`, réponse `{queued, skipped}`).
+
+**Sorties nommées.** Une transformation peut déclarer plusieurs sorties, rendues par UN SEUL appel
+au modèle : `"outputs": {"title": {"source": "title"}, "text": {}}`. Chaque sortie transforme le
+texte assemblé, ou le champ du bloc qu'elle nomme ; une sortie dont la source est vide n'est pas
+demandée (un ordre numéroté sans titre propre n'a pas de titre à traduire). Dans la consigne,
+`{{nom}}` reçoit la source (encadrée comme une donnée), `{{#nom}}…{{/nom}}` n'est gardé que si la
+sortie est demandée, `{{output}}` reçoit la forme de la réponse attendue : un objet JSON dont les
+clés sont exactement les sorties demandées, chacune un texte non vide. La réponse est validée par
+le service (aucun fournisseur n'impose de schéma en génération de texte) ; une clôture de code
+autour du JSON est tolérée, rien d'autre. Une réponse non conforme met la transformation en erreur
+(`invalid_output`) et la réponse brute est gardée avec l'erreur (`error.raw`, 20 000 caractères au
+plus), consultable dans la carte. Le résultat porte `outputs` ; `text` reste la sortie principale.
+Une traduction est périmée si le texte, un champ source (le titre) ou une entrée appliquée du
+glossaire — cherché dans le titre comme dans le texte — a changé. Un résultat d'avant (texte seul)
+vaut sa sortie `text` et reste à jour tant que le bloc n'a pas de titre à traduire ; version 11 de
+la base : deux colonnes ajoutées à `block_transforms` (`result_outputs`, `error_raw`), aucun
+résultat réécrit.
+
+Une
 transformation que le profil ne déclare plus n'a plus de colonne : ses résultats gardés se lisent dans un
 volet replié au bas des blocs qui en ont (« Résultats d'une ancienne version du profil »), d'où ils
 se suppriment un à un ; elle ne se relance pas, et les exports ne les reprennent que sur demande
@@ -821,10 +892,10 @@ propre à un profil n'est dans le code.
   "source": "ru", "dateField": "date", "numberField": "number",
   "languages": {
     "fr": {
-      "title": ["Prikaz n° {number|number}", "{transform:title-fr}"],
+      "title": ["Prikaz n° {number|number}", "{transform:fr.title}"],
       "body": [
         { "type": "text", "field": "text_old" }, { "type": "separator" },
-        { "type": "heading", "sameAsTitle": true }, { "type": "text", "transform": "fr" }
+        { "type": "heading", "sameAsTitle": true }, { "type": "text", "transform": "fr.text" }
       ],
       "categories": [{ "name": "Prikazy" }]
     }
@@ -836,7 +907,10 @@ Un titre ou un intertitre est une liste de modèles essayés dans l'ordre : le p
 les champs ont une valeur est retenu. Un modèle cite un champ gardé avec le bloc (`{number}`), son
 numéro sans sa marque (`{number|number}` : « № 7а » donne « 7а », suffixe compris ; un champ qui n'a
 pas la forme d'un numéro ne donne rien, et le modèle suivant s'applique) ou le résultat d'une
-transformation (`{transform:title-fr}`).
+transformation (`{transform:resume}`) ou l'une de ses sorties nommées (`{transform:fr.title}`,
+`"transform": "fr.text"`). Un gabarit qui cite une transformation ou une sortie que le profil ne
+déclare pas, ou une transformation à sorties sans en nommer une, est refusé au chargement. Une
+traduction à jour qui n'a pas la sortie citée (titre non demandé) laisse la place au modèle suivant.
 Les parties du corps sont, dans l'ordre : un texte du bloc (`field` : le texte assemblé ou un texte
 de `extraTextFields`) ou d'une transformation (`transform`), un séparateur, un intertitre.
 `source` est la langue créée d'abord ; `dateField` le champ qui porte la date ; `numberField`
@@ -873,7 +947,11 @@ intertitre « Приказ № 86 », texte moderne. Sites français et anglais 
 « Prikaz No. 86 » (le titre traduit pour un texte sans numéro), texte ancien, ligne, le même
 intertitre, puis la traduction. Rubriques : « Приказы » en russe (une sous-rubrique propre au
 site s'ajoute dans la destination), « Prikazy » en français et en anglais ; date de publication :
-celle de l'ordre. Les traductions (`fr`, `en`, et `title-fr`, `title-en` pour les titres) sont des
+celle de l'ordre. Depuis la version 1.3.0, il y a UNE traduction par langue (`fr`, `en`) : titre et
+texte sont rendus ensemble, par un seul appel (sorties `title` et `text`) ; le titre n'est demandé
+que si l'ordre a un titre propre, et un ordre numéroté reste titré par son numéro. Les anciennes
+transformations `title-fr` et `title-en` ne sont plus déclarées : leurs résultats restent lisibles
+dans le volet des résultats d'une ancienne version. Ce sont des
 transformations du bloc assemblé : un ordre entier, texte russe moderne en entrée, fidèle, sans
 résumé ni ajout, noms propres translittérés à l'usage de la langue, « Prikaz » gardé pour
 « Приказ », avec le glossaire du profil. Les pages lues en 1.1.0, sans `title_old`, restent

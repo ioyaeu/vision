@@ -56,6 +56,8 @@ export function exportText(view: DocumentBlocks, options: ExportOptions = {}): s
       if (declared.retired) lines.push("[Transformation d'une ancienne version du profil : elle n'est plus déclarée]");
       if (result.stale) lines.push("[PÉRIMÉ : le texte lu a changé depuis cette transformation]");
       if (result.uncertain) lines.push("[Résultat tiré d'un bloc incertain]");
+      // Sorties nommées autres que le texte (un titre traduit) : chacune sous son nom, avant le texte.
+      for (const [name, value] of Object.entries(result.outputs ?? {})) if (value !== result.text) lines.push(`${name} : ${value}`);
       lines.push(result.text, "");
     }
   }
@@ -81,7 +83,7 @@ export function exportJson(view: DocumentBlocks, options: ExportOptions = {}): u
         }),
       }),
       transforms: resultsOf(view, block, options).map(({ declared, result }) => ({
-        id: declared.id, label: declared.label, text: result.text, ...(declared.retired && { retired: true }),
+        id: declared.id, label: declared.label, text: result.text, ...(result.outputs && { outputs: result.outputs }), ...(declared.retired && { retired: true }),
         // Toujours vrai : un résultat de transformation n'est jamais le texte lu.
         reconstructed: true, stale: result.stale, uncertain: result.uncertain,
         provider: result.provider, model: result.model, createdAt: result.createdAt,

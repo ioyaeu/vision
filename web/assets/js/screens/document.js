@@ -66,6 +66,8 @@ export function mount(root, ctx, route) {
   let panel = null;
   let profile = null;
   let detail = null;
+  /** Fournisseurs distants auxquels la transmission des textes a été autorisée sur cet écran, pour tous ses onglets. */
+  const consents = new Set();
 
   ctx.setTitle(t("document.title"));
 
@@ -130,12 +132,13 @@ export function mount(root, ctx, route) {
     if (tab === "pages") panel = mountPages(container, ctx, documentId);
     else if (tab === "blocks") {
       panel = mountBlocks(container, ctx, documentId, {
+        consents, blockLabel: profile?.assembly?.blockLabel ?? null,
         onChange: (view) => {
           if (detail) detail.blockCount = view.blocks.length;
           renderSummary();
         },
       });
-    } else panel = mountPublication(container, ctx, documentId, { profile, onChange: refreshDetail });
+    } else panel = mountPublication(container, ctx, documentId, { profile, consents, onChange: refreshDetail });
   }
 
   function renderTabs() {

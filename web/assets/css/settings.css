@@ -244,3 +244,34 @@
 .destinations__sites th:nth-child(n) {
   width: auto;
 }
+
+.destinations__sites .input[aria-invalid="true"] {
+  border-color: var(--danger);
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+
+.destinations__errors {
+  list-style: disc;
+  padding-left: var(--space-6);
+}
+
+.destinations__note,
+.destinations__origin {
+  display: block;
+  margin-top: var(--space-1);
+}
+
+.destinations__name {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+
+/* Le formulaire d'une destination porte un tableau : il prend toute la largeur, pour que chaque colonne se voie sans défilement. */
+.prefs__cards > form.prefs__card {
+  grid-column: 1 / -1;
+}
+
+.destinations__sites {
+  width: 100%;
+}

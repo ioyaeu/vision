@@ -2,6 +2,7 @@
 // local (aucun appel vers un vrai site). Données et identifiants fictifs. Banc d'essai : publication-helpers.ts.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
+import { request } from "node:http";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -108,6 +109,125 @@ describe("destinations", () => {
     const none = await s.req("POST", `/destinations/${s.destinationId}/test`);
     assert.deepEqual([none.body.ok, none.body.code], [false, "no_token"]);
     assert.equal((await s.req("POST", "/destinations/999/test")).status, 404);
+  });
+
+  test("détecter les sites : chemin, identifiant, nom, langue et rubriques de chaque site, sans rien écrire ni enregistrer", async () => {
+    const s = await start({ destination: false });
+    s.wp.category("ru", "Приказы");
+    const found = await s.req("POST", "/destinations/discover", { baseUrl: s.wp.url, account: "scribe", token: TOKEN });
+    assert.equal(found.status, 200, found.text);
+    assert.deepEqual(found.body.sites.map(({ categories: _categories, ...site }: any) => site), [
+      { language: "fr", path: "", blogId: 1, name: "Site fictif (fr)" }, { language: "ru", path: "/ru", blogId: 2, name: "Site fictif (ru)" }, { language: "en", path: "/en", blogId: 3, name: "Site fictif (en)" },
+    ]);
+    assert.ok(found.body.sites[1].categories.some((category: any) => category.name === "Приказы"));
+    assert.equal(writes(s.wp).filter((call) => call.path !== "/xmlrpc.php").length, 0, "rien n'est écrit sur le site");
+    assert.deepEqual((await s.req("GET", "/destinations")).body.destinations, [], "rien n'est enregistré");
+    assert.equal(found.text.includes(TOKEN), false);
+
+    // Langue illisible : elle reste à choisir ; deux sites de même langue : la seconde reste à choisir aussi.
+    s.wp.homeLang = { ru: null, en: "fr-CA" };
+    const partial = await s.req("POST", "/destinations/discover", { baseUrl: s.wp.url, account: "scribe", token: TOKEN });
+    assert.deepEqual(partial.body.sites.map((site: any) => site.language), ["fr", null, null]);
+
+    // Refus : jeton faux, XML-RPC fermé, saisie incomplète ; le jeton n'est jamais repris.
+    s.wp.echoCredentials = true;
+    const wrong = await s.req("POST", "/destinations/discover", { baseUrl: s.wp.url, account: "scribe", token: "MAUVAIS jeton fictif" });
+    assert.deepEqual([wrong.status, wrong.body.error.code], [502, "site_auth"]);
+    assert.equal(/MAUVAIS/.test(wrong.text), false);
+    s.wp.xmlrpc = "disabled";
+    const closed = await s.req("POST", "/destinations/discover", { baseUrl: s.wp.url, account: "scribe", token: TOKEN });
+    assert.deepEqual([closed.status, closed.body.error.code], [502, "site_no_listing"]);
+    assert.match(closed.body.error.message, /ne permet pas de lister ses sites/);
+    for (const body of [{ baseUrl: s.wp.url, account: "scribe" }, { baseUrl: "http://exemple.test", account: "scribe", token: TOKEN }, { baseUrl: s.wp.url, account: "scribe", token: TOKEN, autre: 1 }]) {
+      assert.equal((await s.req("POST", "/destinations/discover", body)).status, 400, JSON.stringify(body));
+    }
+  });
+
+  test("détection sur un site lent : une seule à la fois, bornée par un délai global", async () => {
+    const s = await start({ destination: false, discoveryTimeoutMs: 1500 });
+    const body = { baseUrl: s.wp.url, account: "scribe", token: TOKEN };
+    s.wp.delayMs = 30;
+    const [first, second] = await Promise.all([s.req("POST", "/destinations/discover", body), s.req("POST", "/destinations/discover", body)]);
+    assert.deepEqual([first.status, second.status].sort(), [200, 409], `${first.text}\n${second.text}`);
+    const refused = first.status === 409 ? first : second;
+    assert.equal(refused.body.error.code, "conflict");
+    assert.match(refused.body.error.message, /détection.*déjà en cours/);
+    // La première finie, la suivante passe.
+    assert.equal((await s.req("POST", "/destinations/discover", body)).status, 200);
+
+    // Chaque lecture tient dans son propre délai (2 s ici), mais leur somme dépasse le délai global de la détection.
+    s.wp.delayMs = 500;
+    const before = s.wp.calls.length;
+    const late = await s.req("POST", "/destinations/discover", body);
+    assert.deepEqual([late.status, late.body.error.code], [502, "site_timeout"], late.text);
+    assert.match(late.body.error.message, /détection des sites n'a pas abouti/);
+    const made = s.wp.calls.length - before;
+    assert.ok(made >= 1 && made <= 4, `la détection s'arrête au délai global : ${made} lectures`);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.equal(s.wp.calls.length - before, made, "plus aucune lecture après le délai");
+    s.wp.delayMs = 0;
+    assert.equal((await s.req("POST", "/destinations/discover", body)).status, 200, "le délai dépassé libère la détection");
+  });
+
+  test("détection : le client parti, les lectures du site s'arrêtent et la détection suivante passe", async () => {
+    const s = await start({ destination: false });
+    const body = JSON.stringify({ baseUrl: s.wp.url, account: "scribe", token: TOKEN });
+    s.wp.delayMs = 150;
+    const gone = request(`${s.url}/destinations/discover`, { method: "POST", headers: { "content-type": "application/json" }, agent: false });
+    gone.on("error", () => { /* connexion coupée exprès */ });
+    gone.end(body);
+    while (s.wp.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+    gone.destroy();
+    // Sans arrêt, la détection ferait huit lectures (deux pour la liste, deux par site) en plus d'une seconde.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.equal(s.wp.calls.length, 1, "aucune lecture après le départ du client");
+    assert.deepEqual(s.logs, [], "un client parti n'est pas une erreur interne");
+    s.wp.delayMs = 0;
+    const next = await s.req("POST", "/destinations/discover", JSON.parse(body));
+    assert.equal(next.status, 200, next.text);
+  });
+
+  test("détecter les sites d'une destination enregistrée : avec son jeton ; les identifiants détectés sont gardés et dits au test", async () => {
+    const s = await start();
+    const found = await s.req("POST", `/destinations/${s.destinationId}/discover`);
+    assert.deepEqual(found.body.sites.map((site: any) => [site.language, site.path, site.blogId]), [["fr", "", 1], ["ru", "/ru", 2], ["en", "/en", 3]]);
+    const { name, baseUrl, account } = (await s.req("GET", "/destinations")).body.destinations[0];
+    const sites = Object.fromEntries(found.body.sites.map((site: any) => [site.language, { path: site.path, blogId: site.blogId, detected: true }]));
+    const saved = await s.req("PUT", `/destinations/${s.destinationId}`, { name, baseUrl, account, sites });
+    assert.equal(saved.status, 200, saved.text);
+    assert.deepEqual(saved.body.sites.ru, { path: "/ru", blogId: 2, detected: true });
+    const tested = await s.req("POST", `/destinations/${s.destinationId}/test`);
+    assert.deepEqual(tested.body.sites.map((site: any) => site.detected), [true, true, true]);
+    assert.equal((await s.req("PUT", `/destinations/${s.destinationId}`, { name, baseUrl, account, sites: { ru: { path: "/ru", blogId: 2, detected: "oui" } } })).status, 400);
+    await s.req("DELETE", `/destinations/${s.destinationId}/token`);
+    const none = await s.req("POST", `/destinations/${s.destinationId}/discover`);
+    assert.deepEqual([none.status, none.body.error.code], [409, "no_token"]);
+  });
+
+  test("test de connexion : un chemin qui n'est pas un site WordPress est signalé avec sa langue et son chemin", async () => {
+    const s = await start();
+    const { name, baseUrl, account, sites } = (await s.req("GET", "/destinations")).body.destinations[0];
+    await s.req("PUT", `/destinations/${s.destinationId}`, { name, baseUrl, account, sites: { ...sites, fr: { path: "/fr", blogId: 1 } } });
+    const tested = await s.req("POST", `/destinations/${s.destinationId}/test`);
+    const fr = tested.body.sites.find((site: any) => site.language === "fr");
+    assert.deepEqual([tested.body.ok, fr.ok, fr.path, fr.code], [false, false, "/fr", "not_found"]);
+    assert.match(fr.message, /Introuvable/);
+  });
+
+  test("site refusé : le message dit la langue et le champ en cause ; « / » et le vide désignent le site principal", async () => {
+    const s = await start();
+    const { name, baseUrl, account, sites } = (await s.req("GET", "/destinations")).body.destinations[0];
+    for (const path of ["/", "", "//"]) {
+      const saved = await s.req("PUT", `/destinations/${s.destinationId}`, { name, baseUrl, account, sites: { ...sites, fr: { path, blogId: 1 } } });
+      assert.deepEqual([saved.status, saved.body.sites.fr.path], [200, ""], JSON.stringify(path));
+    }
+    const bad = await s.req("PUT", `/destinations/${s.destinationId}`, { name, baseUrl, account, sites: { ...sites, fr: { path: "fr/../x", blogId: 1 } } });
+    assert.deepEqual([bad.status, bad.body.error.details], [400, { language: "fr", field: "path" }]);
+    assert.match(bad.body.error.message, /Site « fr » : Chemin de site refusé/);
+    const id = await s.req("PUT", `/destinations/${s.destinationId}`, { name, baseUrl, account, sites: { ...sites, fr: { path: "", blogId: 0 } } });
+    assert.deepEqual(id.body.error.details, { language: "fr", field: "blogId" });
+    assert.deepEqual((await s.req("PUT", `/destinations/${s.destinationId}`, { name: "", baseUrl, account, sites })).body.error.details, { field: "name" });
+    assert.deepEqual((await s.req("PUT", `/destinations/${s.destinationId}`, { name, baseUrl: "http://exemple.test", account, sites })).body.error.details, { field: "baseUrl" });
   });
 
   test("le jeton n'est jamais rendu, journalisé ni lisible dans la base", async (t) => {
@@ -549,6 +669,41 @@ describe("publication d'un bloc", () => {
     assert.equal((await s.req("DELETE", `/destinations/${s.destinationId}?publications=forget`)).status, 204);
     assert.equal((await s.overview(documentId)).blocks[0].languages.ru.article, undefined);
     assert.equal(s.wp.site("ru").posts.length, 1, "rien n'est supprimé sur le site");
+  });
+
+  test("changer l'adresse d'une destination : refusé tant que des articles y sont rattachés, sauf oubli demandé", async () => {
+    const s = await start();
+    const { documentId } = await s.submit([1, 2]);
+    await s.publish(documentId, "j1-s1", { languages: ["ru"], confirm: confirmAll });
+    const { name, baseUrl, account, sites } = (await s.req("GET", "/destinations")).body.destinations[0];
+    const elsewhere = `${baseUrl.replace(/\/+$/, "")}/autre`;
+    const refused = await s.req("PUT", `/destinations/${s.destinationId}`, { name, baseUrl: elsewhere, account, sites });
+    assert.deepEqual([refused.status, refused.body.error.code, refused.body.error.details.publications], [409, "destination_in_use", 1]);
+    assert.match(refused.body.error.message, /1 article\(s\).*adresse ne peut pas changer.*publications=forget/s);
+    assert.equal((await s.req("GET", "/destinations")).body.destinations[0].baseUrl, baseUrl, "rien n'a changé");
+    // Les autres réglages se modifient toujours : l'adresse est la même.
+    assert.equal((await s.req("PUT", `/destinations/${s.destinationId}`, { name: `${name} bis`, baseUrl, account, sites })).status, 200);
+    assert.equal((await s.overview(documentId)).blocks[0].languages.ru.article.postId > 0, true);
+    assert.equal((await s.req("PUT", `/destinations/${s.destinationId}?publications=oui`, { name, baseUrl: elsewhere, account, sites })).status, 400);
+    // Avec l'oubli demandé : les liens partent, l'adresse change, rien n'est supprimé sur le site.
+    const moved = await s.req("PUT", `/destinations/${s.destinationId}?publications=forget`, { name, baseUrl: elsewhere, account, sites });
+    assert.deepEqual([moved.status, moved.body.baseUrl, moved.body.publications], [200, elsewhere, 0]);
+    assert.equal((await s.overview(documentId)).blocks[0].languages.ru.article, undefined);
+    assert.equal(s.wp.site("ru").posts.length, 1);
+  });
+
+  test("changer l'adresse avec oubli, nom déjà pris : refusé, et les liens sont toujours là", async () => {
+    const s = await start();
+    const { documentId } = await s.submit([1, 2]);
+    await s.publish(documentId, "j1-s1", { languages: ["ru"], confirm: confirmAll });
+    const { baseUrl, account, sites } = (await s.req("GET", "/destinations")).body.destinations[0];
+    assert.equal((await s.req("POST", "/destinations", { name: "Autre site fictif", baseUrl, account, sites: {} })).status, 201);
+    const elsewhere = `${baseUrl.replace(/\/+$/, "")}/autre`;
+    const refused = await s.req("PUT", `/destinations/${s.destinationId}?publications=forget`, { name: "AUTRE site fictif", baseUrl: elsewhere, account, sites });
+    assert.deepEqual([refused.status, refused.body.error.code], [409, "name_taken"]);
+    const kept = (await s.req("GET", "/destinations")).body.destinations.find((destination: any) => destination.id === s.destinationId);
+    assert.deepEqual([kept.baseUrl, kept.publications], [baseUrl, 1], "ni l'adresse ni les liens n'ont changé");
+    assert.equal((await s.overview(documentId)).blocks[0].languages.ru.article.postId > 0, true);
   });
 });
 

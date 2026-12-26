@@ -24,6 +24,10 @@
 
 - [x] 4.6 Constats des revues (sécurité, fichier par fichier) : identifiant de la liaison vérifié sur le site visé, statut relu et confirmation `online`, jeton lié à l'origine et au compte, adresses neutralisées, numéro du champ et forme du titre, reprise par intention, lien identifié par sa clé ; faux site fidèle à un réseau (identifiants par site, article programmé, auto-intégration)
 
+- [x] 4.7 Une traduction par langue, titre et texte ensemble : sorties nommées d'une transformation (un appel, réponse JSON validée, réponse brute gardée en cas de refus), gabarit qui cite les sorties, profil `prikaz` 1.3.0, base en version 11, anciens résultats lisibles
+- [x] 4.8 Écran des blocs : trois colonnes (texte lu, une carte par langue), texte ancien en volet replié, un bouton par carte, traduction par bloc et par lot, consentement à la transmission une fois par écran et par fournisseur (blocs et Publication)
+- [x] 4.9 Destinations : détection des sites (XML-RPC, langue de la page d'accueil, rubriques), formulaire sans texte d'exemple ni saisie perdue, message exact du service à côté du champ, test grisé sur un état non enregistré, adresse verrouillée tant que des articles y sont rattachés
+
 ## 5. Vérification
 
 - [ ] 5.1 `npm test`, typecheck, `openspec validate --strict`, revue de sécurité et revue fichier par fichier avant fusion

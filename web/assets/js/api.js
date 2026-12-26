@@ -103,6 +103,8 @@ export const api = {
   // Blocs assemblés d'un document et transformations d'un bloc.
   blocks: (id, signal) => get(`documents/${id}/blocks`, undefined, signal),
   startTransform: (id, blockId, transformId) => post(`documents/${id}/blocks/${segment(blockId)}/transforms/${segment(transformId)}`),
+  /** Met en file les traductions manquantes ou périmées : `{ blockIds }` pour des blocs désignés, sinon tous les blocs complets (`includeUncertain` : les autres aussi). */
+  translateBlocks: (id, body) => post(`documents/${id}/blocks/translations`, body),
   cancelTransform: (id, blockId, transformId) => post(`documents/${id}/blocks/${segment(blockId)}/transforms/${segment(transformId)}/cancel`),
   /** Efface le résultat gardé d'une transformation (déclarée ou retirée du profil). */
   deleteTransformResult: (id, blockId, transformId) => remove(`documents/${id}/blocks/${segment(blockId)}/transforms/${segment(transformId)}`),
@@ -117,7 +119,11 @@ export const api = {
   // Destinations de publication : le jeton n'est qu'envoyé, le service ne le rend jamais.
   destinations: () => get("destinations").then((result) => result.destinations ?? []),
   createDestination: (destination) => post("destinations", destination),
-  updateDestination: (id, destination) => put(`destinations/${segment(id)}`, destination),
+  /** `forget` vrai : si l'adresse change, les liens vers ses articles sont oubliés avec ce changement (rien n'est supprimé sur le site). */
+  updateDestination: (id, destination, forget = false) => request("PUT", `destinations/${segment(id)}`, { body: destination, params: forget ? { publications: "forget" } : undefined }),
+  // Sites du réseau proposés pour la correspondance par langue : rien n'est enregistré ni écrit sur le site.
+  discoverSites: (access) => post("destinations/discover", access),
+  discoverDestination: (id) => post(`destinations/${segment(id)}/discover`),
   /** `forget` vrai : les liens vers ses articles sont oubliés aussi (rien n'est supprimé sur le site). */
   deleteDestination: (id, forget = false) => remove(`destinations/${segment(id)}`, forget ? { publications: "forget" } : undefined),
   saveDestinationToken: (id, token) => put(`destinations/${segment(id)}/token`, { token }),
