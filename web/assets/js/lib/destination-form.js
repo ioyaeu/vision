@@ -59,22 +59,79 @@ export function readSites(rows) {
 }
 
 /**
- * Lignes proposées par la détection (`sites` : `{ language, path, blogId, name, categories }`). Un site
- * dont la langue n'a pas pu être lue reprend celle déjà enregistrée pour lui (`current`), sinon elle reste
- * à choisir. `known` : rubriques existantes du site, proposées dans une liste.
+ * Fusionne la proposition de la détection (`sites` : `{ language, path, blogId, name, categories }`) avec
+ * les lignes à l'écran (`rows`, telles que saisies) : rien de saisi ne disparaît. Une ligne détectée
+ * reprend la langue et les rubriques déjà saisies de la ligne à l'écran qui lui correspond (même langue,
+ * sinon même chemin et même identifiant) ; une ligne à l'écran ne sert qu'à un seul site. Celles que la
+ * détection ne rend pas suivent, telles quelles et non détectées (`kept` les compte) ; seules les lignes
+ * entièrement vides sont écartées. `known` : rubriques existantes du site, proposées dans une liste.
  */
-export function rowsFromDiscovery(sites, current) {
-  const stored = Object.entries(current ?? {});
-  return (Array.isArray(sites) ? sites : []).map((site) => {
-    const match = stored.find(([language, known]) => (site.language ? language === site.language : known.path === site.path && known.blogId === site.blogId));
+export function mergeDiscovery(sites, rows) {
+  const found = Array.isArray(sites) ? sites : [];
+  const screen = (Array.isArray(rows) ? rows : []).filter((row) => !(blank(row.language) && blank(row.path) && blank(row.blogId) && blank(row.categories)));
+  const languageOf = (row) => String(row.language ?? "").trim().toLowerCase();
+  const sameSite = (row, site) => {
+    const path = normalizePath(row.path);
+    return path.ok && path.path === site.path && String(row.blogId ?? "").trim() === String(site.blogId);
+  };
+  // La langue d'abord, pour tous les sites ; puis, pour ceux qui restent, le chemin et l'identifiant.
+  const matches = new Map();
+  const used = new Set();
+  const pair = (test) => {
+    for (const site of found) {
+      if (matches.has(site)) continue;
+      const row = screen.find((candidate) => !used.has(candidate) && test(candidate, site));
+      if (!row) continue;
+      matches.set(site, row);
+      used.add(row);
+    }
+  };
+  pair((row, site) => typeof site.language === "string" && site.language !== "" && languageOf(row) === site.language.toLowerCase());
+  pair(sameSite);
+  const detected = found.map((site) => {
+    const match = matches.get(site);
     return {
-      language: site.language ?? match?.[0] ?? "",
-      path: pathText(site.path), blogId: String(site.blogId), categories: siteCategoriesText(match?.[1]?.categories),
+      language: match && !blank(match.language) ? match.language : site.language ?? "",
+      path: pathText(site.path), blogId: String(site.blogId), categories: match ? String(match.categories ?? "") : "",
       name: typeof site.name === "string" ? site.name : "",
       detected: { path: site.path, blogId: site.blogId },
       known: (Array.isArray(site.categories) ? site.categories : []).map((category) => siteCategoriesText([category])).filter(Boolean),
     };
   });
+  const kept = screen.filter((row) => !used.has(row)).map((row) => ({
+    language: String(row.language ?? ""), path: String(row.path ?? ""), blogId: String(row.blogId ?? ""), categories: String(row.categories ?? ""),
+    name: typeof row.name === "string" ? row.name : "", detected: null, known: Array.isArray(row.known) ? row.known : [],
+  }));
+  return { rows: [...detected, ...kept], kept: kept.length };
+}
+
+/** Adresse d'un réseau réduite à ce qui le désigne (origine et chemin, sans barre finale) ; null si elle ne se lit pas. */
+function networkOf(address) {
+  try {
+    const url = new URL(String(address ?? "").trim());
+    return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * La détection faite pour l'adresse `detectedFor` (celle enregistrée de la destination, ou celle de la
+ * dernière détection de l'écran ; null : aucune) vaut-elle encore pour l'adresse saisie ? Non dès que
+ * l'origine (schéma, hôte, port) ou le chemin du réseau diffèrent : chemins et identifiants détectés y
+ * désigneraient d'autres sites.
+ */
+export function detectionHolds(typed, detectedFor) {
+  const network = networkOf(typed);
+  return network !== null && network === networkOf(detectedFor);
+}
+
+/**
+ * Lignes telles qu'elles valent pour l'adresse saisie : sans leur marque « détecté » si la détection a été
+ * faite pour une autre adresse. Les lignes reçues ne sont pas modifiées : revenir à l'adresse les rétablit.
+ */
+export function rowsForAddress(rows, typed, detectedFor) {
+  return detectionHolds(typed, detectedFor) ? rows : rows.map((row) => ({ ...row, detected: null }));
 }
 
 /** Message d'un refus du service : son texte exact s'il en donne un (il nomme le champ), sinon le message du catalogue. */

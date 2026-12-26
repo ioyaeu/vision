@@ -246,6 +246,12 @@ function loadProfile(dir: string, id: string): Profile {
         for (const tag of ["output", ...names]) {
           if (!text.includes(`{{${tag}}}`)) throw new Error(`la consigne d'une transformation à sorties nommées doit porter la balise {{${tag}}}`);
         }
+        // Sans sorties nommées, le glossaire précède le texte quand la balise manque ; ici il n'est posé qu'à sa balise.
+        // Elle est donc exigée, hors des passages réservés à une sortie (retirés quand la sortie n'est pas demandée) :
+        // sinon la traduction se ferait sans le glossaire que l'écran montre comme appliqué.
+        if (transform.glossary === true && !text.replace(OUTPUT_SECTION, (whole, name: string) => (known(name) ? "" : whole)).includes(TRANSFORM_GLOSSARY)) {
+          throw new Error(`/transforms : « ${transform.id} » a des sorties nommées et emploie le glossaire : sa consigne doit porter la balise ${TRANSFORM_GLOSSARY}, hors des passages réservés à une sortie`);
+        }
       }
       return { ...transform, prompt: text };
     });

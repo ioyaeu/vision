@@ -84,12 +84,12 @@ describe("glossaire déclaré par le profil", () => {
   const root = mkdtempSync(join(tmpdir(), "vision-glossaire-"));
   after(() => rmSync(root, { recursive: true, force: true }));
   let count = 0;
-  function load(glossary: unknown, transform: Record<string, unknown> = { glossary: true, language: "fr" }) {
+  function load(glossary: unknown, transform: Record<string, unknown> = { glossary: true, language: "fr" }, prompt = "Traduis.\n{{text}}") {
     const dir = join(root, `p${++count}`);
     mkdirSync(join(dir, "essai"), { recursive: true });
     writeFileSync(join(dir, "essai", "schema.json"), JSON.stringify({ type: "array", items: { type: "object", properties: { n: { type: ["string", "null"] }, t: { type: "string" }, s: { type: "boolean" } } } }));
     writeFileSync(join(dir, "essai", "prompt.md"), "Lis.");
-    writeFileSync(join(dir, "essai", "fr.md"), "Traduis.\n{{text}}");
+    writeFileSync(join(dir, "essai", "fr.md"), prompt);
     if (glossary !== undefined) writeFileSync(join(dir, "essai", "glossary.json"), typeof glossary === "string" ? glossary : JSON.stringify(glossary));
     writeFileSync(join(dir, "essai", "profile.json"), JSON.stringify({
       version: "1", assembly: { textField: "t", continuesField: "s", keyFields: ["n"] },
@@ -121,6 +121,19 @@ describe("glossaire déclaré par le profil", () => {
   test("une transformation qui emploie le glossaire déclare sa langue cible", () => {
     assert.throws(() => load(GLOSSARY, { glossary: true }), /Profil « essai ».*\/transforms.*language/);
     assert.throws(() => load(GLOSSARY, { glossary: true, language: "Français !" }), /Profil « essai »/);
+  });
+
+  test("sorties nommées et glossaire : la consigne doit porter {{glossary}}, sinon le glossaire affiché ne serait pas appliqué", () => {
+    const named = { glossary: true, language: "fr", outputs: { title: { source: "n" }, text: {} } };
+    const refusal = /Profil « essai ».*sorties nommées.*glossaire.*\{\{glossary\}\}/s;
+    assert.throws(() => load(GLOSSARY, named, "Traduis.\n{{output}}\n{{title}}\n{{text}}"), refusal);
+    // Dans un passage réservé à une sortie, la balise disparaîtrait quand cette sortie n'est pas demandée.
+    assert.throws(() => load(GLOSSARY, named, "Traduis.\n{{output}}\n{{#title}}{{glossary}}\n{{title}}\n{{/title}}{{text}}"), refusal);
+    const loaded = load(GLOSSARY, named, "Traduis.\n{{glossary}}\n{{output}}\n{{title}}\n{{text}}");
+    assert.match(renderTransformPrompt(loaded.transforms![0]!, { text: "Отряд." }, { glossary: [{ source: "отряд", target: "troupe" }] }), /отряд.*troupe/s);
+    // Sans glossaire, la balise n'est pas exigée ; sans sorties nommées non plus : le glossaire précède alors le texte.
+    assert.doesNotThrow(() => load(GLOSSARY, { outputs: named.outputs }, "Traduis.\n{{output}}\n{{title}}\n{{text}}"));
+    assert.doesNotThrow(() => load(GLOSSARY, { glossary: true, language: "fr" }, "Traduis.\n{{text}}"));
   });
 });
 

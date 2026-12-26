@@ -97,6 +97,28 @@ describe("détection des sites d'un réseau", () => {
     await assert.rejects(client().listSites(), (error: WordPressError) => error.code === "redirect");
   });
 
+  test("identifiant de site rendu sous une autre forme qu'un texte ou un nombre : ce site est ignoré, sans erreur", async () => {
+    const member = (name: string, value: string) => `<member><name>${name}</name><value>${value}</value></member>`;
+    let address = "";
+    const blog = (blogid: string, path: string) => `<value><struct>${member("blogid", blogid)}${member("url", `<string>${address}${path}/</string>`)}${member("blogName", "<string>Site fictif</string>")}</struct></value>`;
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const listing = Buffer.concat(chunks).toString("utf8").includes("system.listMethods");
+      res.setHeader("content-type", "text/xml");
+      res.end(`<?xml version="1.0"?><methodResponse><params><param><value><array><data>${listing
+        ? "<value><string>wp.getUsersBlogs</string></value>"
+        : [blog(`<struct>${member("id", "<int>1</int>")}</struct>`, ""), blog("<array><data><value><int>2</int></value></data></array>", "/ru"),
+          blog("<boolean>1</boolean>", "/de"), blog("<string>3</string>", "/en"), blog("<int>4</int>", "/it")].join("")
+      }</data></array></value></param></params></methodResponse>`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    closers.push(() => { server.closeAllConnections(); server.close(); });
+    address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const client = createWordPressClient({ baseUrl: address, account: "a", token: "b", allowLoopbackHttp: true, timeoutMs: 2000 });
+    assert.deepEqual((await client.listSites()).map((found) => [found.blogId, found.path]), [[3, "/en"], [4, "/it"]]);
+  });
+
   test("réponse démesurée : coupée, rien n'en est gardé", async () => {
     const server = createServer((_req, res) => res.end(`<methodResponse>${"x".repeat(200_000)}`));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

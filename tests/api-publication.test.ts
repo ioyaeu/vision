@@ -2,6 +2,7 @@
 // local (aucun appel vers un vrai site). Données et identifiants fictifs. Banc d'essai : publication-helpers.ts.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
+import { request } from "node:http";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -140,6 +141,50 @@ describe("destinations", () => {
     for (const body of [{ baseUrl: s.wp.url, account: "scribe" }, { baseUrl: "http://exemple.test", account: "scribe", token: TOKEN }, { baseUrl: s.wp.url, account: "scribe", token: TOKEN, autre: 1 }]) {
       assert.equal((await s.req("POST", "/destinations/discover", body)).status, 400, JSON.stringify(body));
     }
+  });
+
+  test("détection sur un site lent : une seule à la fois, bornée par un délai global", async () => {
+    const s = await start({ destination: false, discoveryTimeoutMs: 1500 });
+    const body = { baseUrl: s.wp.url, account: "scribe", token: TOKEN };
+    s.wp.delayMs = 30;
+    const [first, second] = await Promise.all([s.req("POST", "/destinations/discover", body), s.req("POST", "/destinations/discover", body)]);
+    assert.deepEqual([first.status, second.status].sort(), [200, 409], `${first.text}\n${second.text}`);
+    const refused = first.status === 409 ? first : second;
+    assert.equal(refused.body.error.code, "conflict");
+    assert.match(refused.body.error.message, /détection.*déjà en cours/);
+    // La première finie, la suivante passe.
+    assert.equal((await s.req("POST", "/destinations/discover", body)).status, 200);
+
+    // Chaque lecture tient dans son propre délai (2 s ici), mais leur somme dépasse le délai global de la détection.
+    s.wp.delayMs = 500;
+    const before = s.wp.calls.length;
+    const late = await s.req("POST", "/destinations/discover", body);
+    assert.deepEqual([late.status, late.body.error.code], [502, "site_timeout"], late.text);
+    assert.match(late.body.error.message, /détection des sites n'a pas abouti/);
+    const made = s.wp.calls.length - before;
+    assert.ok(made >= 1 && made <= 4, `la détection s'arrête au délai global : ${made} lectures`);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.equal(s.wp.calls.length - before, made, "plus aucune lecture après le délai");
+    s.wp.delayMs = 0;
+    assert.equal((await s.req("POST", "/destinations/discover", body)).status, 200, "le délai dépassé libère la détection");
+  });
+
+  test("détection : le client parti, les lectures du site s'arrêtent et la détection suivante passe", async () => {
+    const s = await start({ destination: false });
+    const body = JSON.stringify({ baseUrl: s.wp.url, account: "scribe", token: TOKEN });
+    s.wp.delayMs = 150;
+    const gone = request(`${s.url}/destinations/discover`, { method: "POST", headers: { "content-type": "application/json" }, agent: false });
+    gone.on("error", () => { /* connexion coupée exprès */ });
+    gone.end(body);
+    while (s.wp.calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 10));
+    gone.destroy();
+    // Sans arrêt, la détection ferait huit lectures (deux pour la liste, deux par site) en plus d'une seconde.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    assert.equal(s.wp.calls.length, 1, "aucune lecture après le départ du client");
+    assert.deepEqual(s.logs, [], "un client parti n'est pas une erreur interne");
+    s.wp.delayMs = 0;
+    const next = await s.req("POST", "/destinations/discover", JSON.parse(body));
+    assert.equal(next.status, 200, next.text);
   });
 
   test("détecter les sites d'une destination enregistrée : avec son jeton ; les identifiants détectés sont gardés et dits au test", async () => {
@@ -645,6 +690,20 @@ describe("publication d'un bloc", () => {
     assert.deepEqual([moved.status, moved.body.baseUrl, moved.body.publications], [200, elsewhere, 0]);
     assert.equal((await s.overview(documentId)).blocks[0].languages.ru.article, undefined);
     assert.equal(s.wp.site("ru").posts.length, 1);
+  });
+
+  test("changer l'adresse avec oubli, nom déjà pris : refusé, et les liens sont toujours là", async () => {
+    const s = await start();
+    const { documentId } = await s.submit([1, 2]);
+    await s.publish(documentId, "j1-s1", { languages: ["ru"], confirm: confirmAll });
+    const { baseUrl, account, sites } = (await s.req("GET", "/destinations")).body.destinations[0];
+    assert.equal((await s.req("POST", "/destinations", { name: "Autre site fictif", baseUrl, account, sites: {} })).status, 201);
+    const elsewhere = `${baseUrl.replace(/\/+$/, "")}/autre`;
+    const refused = await s.req("PUT", `/destinations/${s.destinationId}?publications=forget`, { name: "AUTRE site fictif", baseUrl: elsewhere, account, sites });
+    assert.deepEqual([refused.status, refused.body.error.code], [409, "name_taken"]);
+    const kept = (await s.req("GET", "/destinations")).body.destinations.find((destination: any) => destination.id === s.destinationId);
+    assert.deepEqual([kept.baseUrl, kept.publications], [baseUrl, 1], "ni l'adresse ni les liens n'ont changé");
+    assert.equal((await s.overview(documentId)).blocks[0].languages.ru.article.postId > 0, true);
   });
 });
 

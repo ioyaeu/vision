@@ -106,13 +106,16 @@ export interface Started {
 let count = 0;
 /** Dossier de données neuf, sous le dossier temporaire de ce fichier de tests. */
 export const freshDataDir = (): string => join(root, `data-${++count}`);
-export async function start(options: { wp?: Parameters<typeof fakeWordPress>[0]; destination?: boolean; categories?: boolean; sites?: Record<string, { path: string; blogId: number }> } = {}): Promise<Started> {
+export async function start(options: { wp?: Parameters<typeof fakeWordPress>[0]; destination?: boolean; categories?: boolean; sites?: Record<string, { path: string; blogId: number }>; discoveryTimeoutMs?: number } = {}): Promise<Started> {
   const wp = await fakeWordPress({ token: TOKEN, ...options.wp });
   const dataDir = freshDataDir();
   const store = openStore(dataDir, { profiles });
   const logs: string[] = [];
   const replies: Reply[] = [];
-  const publishing = createPublishing({ store, profiles, masterKey: MASTER, allowLoopbackHttp: true, timeoutMs: 2000 });
+  const publishing = createPublishing({
+    store, profiles, masterKey: MASTER, allowLoopbackHttp: true, timeoutMs: 2000,
+    ...(options.discoveryTimeoutMs !== undefined && { discoveryTimeoutMs: options.discoveryTimeoutMs }),
+  });
   const runner = createRunner(store, {
     profiles, getProvider, pollMs: 10, log: (message) => logs.push(message), logError: (message) => logs.push(message), publish: publishing.run,
   });

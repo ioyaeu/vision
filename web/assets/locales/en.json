@@ -835,6 +835,8 @@
   "destinations.discover.found.other": "{count} sites proposed: check them, then save.",
   "destinations.discover.chooseLanguage.one": "The language of one site could not be read: choose it.",
   "destinations.discover.chooseLanguage.other": "The language of {count} sites could not be read: choose them.",
+  "destinations.discover.kept.one": "One row already on screen, not returned by detection, is kept as it was, without the “detected” mark: check it or remove it.",
+  "destinations.discover.kept.other": "{count} rows already on screen, not returned by detection, are kept as they were, without the “detected” mark: check them or remove them.",
   "destinations.discover.needToken": "Enter the application password: detection needs it.",
   "destinations.discover.needToken.changed": "The address or account has changed: enter this site's application password to detect it.",
   "destinations.form.token.help": "Created in the account's profile on the site (“Application Passwords”). It is used to detect the sites and is saved, encrypted, with the destination.",

@@ -835,6 +835,8 @@
   "destinations.discover.found.other": "{count} sites proposés : vérifiez-les, puis enregistrez.",
   "destinations.discover.chooseLanguage.one": "La langue d'un site n'a pas pu être lue : choisissez-la.",
   "destinations.discover.chooseLanguage.other": "La langue de {count} sites n'a pas pu être lue : choisissez-les.",
+  "destinations.discover.kept.one": "Une ligne déjà à l'écran, que la détection ne rend pas, est conservée telle quelle, sans la marque « détecté » : vérifiez-la ou retirez-la.",
+  "destinations.discover.kept.other": "{count} lignes déjà à l'écran, que la détection ne rend pas, sont conservées telles quelles, sans la marque « détecté » : vérifiez-les ou retirez-les.",
   "destinations.discover.needToken": "Saisissez le mot de passe d'application : la détection en a besoin.",
   "destinations.discover.needToken.changed": "L'adresse ou le compte a changé : saisissez le mot de passe d'application de ce site pour le détecter.",
   "destinations.form.token.help": "Créé dans le profil du compte sur le site (« Mots de passe d'application »). Il sert à détecter les sites et il est enregistré, chiffré, avec la destination.",

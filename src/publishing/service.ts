@@ -46,6 +46,8 @@ export interface PublishingDeps {
   /** Essais sur un faux site local : admet HTTP vers la boucle locale. Jamais en service réel. */
   allowLoopbackHttp?: boolean;
   timeoutMs?: number;
+  /** Durée maximale d'une détection des sites, toutes lectures comprises ; une minute par défaut. */
+  discoveryTimeoutMs?: number;
   /** Client à la place du vrai (essais). */
   createClient?: (access: WordPressAccess) => WordPressClient;
 }
@@ -159,6 +161,7 @@ export interface Publishing {
 
 const MAX_NAME = 100;
 const MAX_SITES = 20;
+const DISCOVERY_TIMEOUT_MS = 60_000;
 const MIN_TOKEN = 8;
 const MAX_TOKEN = 512;
 const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
@@ -307,6 +310,26 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       found.push({ language, path: site.path, blogId: site.blogId, name: site.name, categories });
     }
     return found;
+  }
+
+  // Une détection lit jusqu'à deux pages par site : elle est bornée dans son ensemble, et il n'y en a qu'une à la fois.
+  const discoveryTimeoutMs = deps.discoveryTimeoutMs ?? DISCOVERY_TIMEOUT_MS;
+  let discovering = false;
+  async function discoverOnce(client: WordPressClient, signal?: AbortSignal): Promise<{ sites: DiscoveredSite[] }> {
+    if (discovering) throw new PublishingError(409, "conflict", "Une détection des sites est déjà en cours : attendez sa fin avant d'en lancer une autre.");
+    discovering = true;
+    const deadline = AbortSignal.timeout(discoveryTimeoutMs);
+    try {
+      return { sites: await discoverWith(client, signal ? AbortSignal.any([signal, deadline]) : deadline) };
+    } catch (error) {
+      // Demandeur parti : son erreur d'abandon repart telle quelle. Sinon, délai global dépassé : c'est dit comme un site qui ne répond pas.
+      if (deadline.aborted && !signal?.aborted && !(error instanceof PublishingError)) {
+        throw new PublishingError(502, "site_timeout", `La détection des sites n'a pas abouti en ${Math.round(discoveryTimeoutMs / 1000)} s : le site répond trop lentement. Réessayez, ou saisissez les sites à la main.`);
+      }
+      throw error;
+    } finally {
+      discovering = false;
+    }
   }
 
   type Token = { state: "none" } | { state: "unreadable"; updatedAt: string } | { state: "ok"; token: string; updatedAt: string };
@@ -867,9 +890,9 @@ export function createPublishing(deps: PublishingDeps): Publishing {
           `${count} article(s) publiés sont rattachés à cette destination : son adresse ne peut pas changer tant que ces liens existent. Oubliez-les d'abord (onglet Publication de chaque document, « Oublier le lien »), ou ajoutez « publications=forget » pour les oublier avec ce changement (rien n'est supprimé sur le site).`,
           { publications: count });
       }
-      if (count > 0) publications.forgetDestination(id);
       // Origine ou compte modifiés : le jeton est effacé dans la même écriture (voir le magasin), et la réponse le dit.
-      const result = destinations.update(id, next);
+      // L'oubli des liens est dans cette écriture aussi : si elle est refusée (nom déjà pris), ils restent.
+      const result = destinations.update(id, next, { forgetPublications: count > 0 });
       if (!result.ok) throw result.reason === "name_taken" ? new PublishingError(409, "name_taken", "Une destination porte déjà ce nom.") : new PublishingError(404, "not_found", "Destination introuvable.");
       return { ...toView(result.destination), ...(result.tokenCleared && { tokenCleared: true as const }) };
     },
@@ -882,12 +905,12 @@ export function createPublishing(deps: PublishingDeps): Publishing {
           `${count} article(s) publiés sont rattachés à cette destination. Pour la supprimer en oubliant ces liens (rien n'est supprimé sur le site), ajoutez « publications=forget ».`,
           { publications: count });
       }
-      if (count > 0) publications.forgetDestination(id);
-      destinations.delete(id);
+      // Oubli et suppression dans la même écriture : l'un ne va pas sans l'autre.
+      destinations.delete(id, { forgetPublications: count > 0 });
     },
 
     async discover(input, signal) {
-      if (typeof input === "number") return { sites: await discoverWith(clientOf(findDestination(input)), signal) };
+      if (typeof input === "number") return discoverOnce(clientOf(findDestination(input)), signal);
       if (!isObject(input)) throw invalid("Un objet JSON est attendu.");
       const unknown = Object.keys(input).find((key) => !["baseUrl", "account", "token"].includes(key));
       if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
@@ -895,7 +918,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       const { baseUrl, account } = readDestination({ name: "x", baseUrl: input.baseUrl, account: input.account, sites: {} });
       const token = typeof input.token === "string" ? input.token.trim() : "";
       if (token.length < MIN_TOKEN || token.length > MAX_TOKEN || /[^\x20-\x7e]/.test(token)) throw invalid("« token » est le mot de passe d'application du compte.", { field: "token" });
-      return { sites: await discoverWith(makeClient({ baseUrl, account, token, allowLoopbackHttp }), signal) };
+      return discoverOnce(makeClient({ baseUrl, account, token, allowLoopbackHttp }), signal);
     },
 
     setToken(id, token) {

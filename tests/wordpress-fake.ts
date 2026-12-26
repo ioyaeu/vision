@@ -73,6 +73,8 @@ export interface FakeWordPress {
   foreignSite: string | null;
   /** Attribut « lang » de la page d'accueil d'un site, par langue ; null : la page n'en porte pas. Par défaut « fr-FR », « ru-RU », « en-US ». */
   homeLang: Record<string, string | null>;
+  /** Site lent (essais) : chaque réponse attend ce délai, en millisecondes ; 0 par défaut. */
+  delayMs: number;
   close(): Promise<void>;
 }
 
@@ -311,6 +313,7 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
     } catch { /* corps illisible : traité comme absent */ }
     const call = { method: req.method ?? "", path: path!, query: new URLSearchParams(search), headers: req.headers, body, raw };
     calls.push(call);
+    if (fake.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, fake.delayMs));
     handle(call, res);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -324,6 +327,7 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
     xmlrpc: "on",
     foreignSite: null,
     homeLang: {},
+    delayMs: 0,
     site: siteOf,
     post: (language, id) => siteOf(language).posts.find((post) => post.id === id),
     seed(language, post) {

@@ -523,9 +523,12 @@ export interface DestinationStore {
   get(id: number): StoredDestination | null;
   create(destination: NewDestination): DestinationResult;
   /** Un jeton ne survit pas à un changement d'origine ou de compte : il serait envoyé à un autre hôte, ou pour un autre compte. */
-  update(id: number, destination: NewDestination): DestinationResult;
-  /** Supprime la destination et son jeton ; les liens vers ses articles doivent avoir été oubliés avant. */
-  delete(id: number): boolean;
+  update(id: number, destination: NewDestination, options?: { forgetPublications?: boolean }): DestinationResult;
+  /**
+   * Supprime la destination et son jeton ; les liens vers ses articles doivent avoir été oubliés avant, ou
+   * l'être ici avec `forgetPublications`. Dans les deux écritures, l'oubli demandé réussit ou échoue avec elles.
+   */
+  delete(id: number, options?: { forgetPublications?: boolean }): boolean;
   /** null : destination inconnue. */
   setToken(id: number, sealed: string): { updatedAt: string } | null;
   /** false s'il n'y avait pas de jeton. */

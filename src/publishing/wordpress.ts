@@ -308,6 +308,8 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
       const sites: RemoteSite[] = [];
       for (const blog of blogs.slice(0, 200)) {
         if (!isObject(blog)) continue;
+        // Texte ou nombre seulement : une structure ou un tableau à cette place n'est pas un identifiant, le site est ignoré.
+        if (typeof blog.blogid !== "string" && typeof blog.blogid !== "number") continue;
         const blogId = Number(blog.blogid);
         let url: URL;
         try {

@@ -889,6 +889,24 @@ const destinationWrite = (work: (publishing: Publishing, context: Context, body:
   assertLocalClient(context, "Les destinations ne se règlent");
   return work(publishing, context, withBody ? await readJson(context.req, MAX_SETTINGS_BYTES) : undefined);
 });
+/**
+ * Travail fait pour un client tant qu'il est là : si sa connexion se ferme avant la réponse, le signal est
+ * levé et le travail s'arrête. Le refus qui en sort n'est écrit nulle part : il n'y a plus personne à qui répondre.
+ */
+async function whileConnected<T>(req: IncomingMessage, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const gone = () => controller.abort(new DOMException("Le client a fermé la connexion.", "AbortError"));
+  if (req.socket.destroyed) gone();
+  req.socket.once("close", gone);
+  try {
+    return await work(controller.signal);
+  } catch (error) {
+    if (controller.signal.aborted) throw new HttpError(499, "client_closed", "Le client a fermé la connexion.");
+    throw error;
+  } finally {
+    req.socket.off("close", gone);
+  }
+}
 /** Document d'une route de publication ; 404 s'il n'en a pas la forme. */
 const publicationDocument = ({ params }: Context): number => {
   if (!ID.test(params[0])) throw notFound(`Document introuvable : ${params[0]}`);
@@ -992,7 +1010,7 @@ const routes: [RegExp, Record<string, Handler>][] = [
     POST: destinationWrite((publishing, _context, body) => [201, publishing.createDestination(body)]),
   }],
   [/^\/destinations\/discover$/, {
-    POST: destinationWrite(async (publishing, _context, body) => [200, await publishing.discover(body)]),
+    POST: destinationWrite(async (publishing, { req }, body) => [200, await whileConnected(req, (signal) => publishing.discover(body, signal))]),
   }],
   [/^\/destinations\/([^/]+)$/, {
     PUT: destinationWrite((publishing, { params, query }, body) => {
@@ -1008,7 +1026,7 @@ const routes: [RegExp, Record<string, Handler>][] = [
     }, false),
   }],
   [/^\/destinations\/([^/]+)\/discover$/, {
-    POST: destinationWrite(async (publishing, { params }) => [200, await publishing.discover(destinationId(params[0]))], false),
+    POST: destinationWrite(async (publishing, { params, req }) => [200, await whileConnected(req, (signal) => publishing.discover(destinationId(params[0]), signal))], false),
   }],
   [/^\/destinations\/([^/]+)\/token$/, {
     PUT: destinationWrite((publishing, { params }, body) => [200, publishing.setToken(destinationId(params[0]), isObject(body) ? body.token : undefined)]),

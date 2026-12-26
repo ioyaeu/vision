@@ -6,7 +6,7 @@
 // porte de texte d'exemple (il se lit comme une valeur) : les exemples sont dans l'aide. Aucune saisie
 // n'est jetée en silence : une ligne incomplète bloque l'enregistrement et nomme le champ en cause.
 import { badge, clear, h } from "./dom.js";
-import { fieldOfError, pathText, readSites, rowsFromDiscovery, serviceMessage, testAvailability } from "./lib/destination-form.js";
+import { detectionHolds, fieldOfError, mergeDiscovery, pathText, readSites, rowsForAddress, serviceMessage, testAvailability } from "./lib/destination-form.js";
 import { formatDateTime } from "./lib/format.js";
 import { errorMessage } from "./lib/messages.js";
 import { siteCategoriesText } from "./lib/publication.js";
@@ -55,7 +55,7 @@ export function createDestinationsSection(ctx) {
     const name = field("name", t("destinations.name"), { maxlength: String(NAME_MAX), value: destination?.name ?? "", required: true });
     const baseUrl = field("url", t("destinations.url"), { type: "url", value: destination?.baseUrl ?? "", required: true }, t("destinations.url.help"));
     const account = field("account", t("destinations.account"), { maxlength: String(NAME_MAX), value: destination?.account ?? "", autocapitalize: "off", required: true }, t("destinations.account.help"));
-    const token = field("token", t("destinations.token"), { type: "password", autocapitalize: "off" },
+    const token = field("token", t("destinations.token"), { type: "password", autocomplete: "new-password", autocapitalize: "off" },
       t(destination?.token?.present ? "destinations.form.token.keep" : "destinations.form.token.help"));
     const fields = { name, baseUrl, account, token };
 
@@ -63,6 +63,10 @@ export function createDestinationsSection(ctx) {
     const lists = h("div", { hidden: true }, languageList);
     const rows = h("tbody");
     const siteErrors = h("ul", { class: "field__error destinations__errors", id: `${id}-sites-error`, role: "alert", hidden: true });
+    // Adresse pour laquelle les lignes « détectées » l'ont été : celle enregistrée, puis celle de la dernière détection
+    // de cet écran. À une autre adresse, chemins et identifiants désigneraient d'autres sites : la marque tombe.
+    let detectedFor = destination?.baseUrl ?? null;
+    const detectionValid = () => detectionHolds(baseUrl.input.value, detectedFor);
 
     function addRow(site = {}) {
       const index = ++serial;
@@ -87,23 +91,33 @@ export function createDestinationsSection(ctx) {
           known.remove();
         } })));
       row.detected = site.detected ?? null;
-      // Détecté tant que ni le chemin ni l'identifiant n'ont été corrigés à la main ; le site principal est dit en toutes lettres.
+      row.site = { name: site.name ?? "", known: site.known ?? [] };
+      // Détecté tant que ni le chemin ni l'identifiant n'ont été corrigés à la main, et que l'adresse est celle de la
+      // détection ; le site principal est dit en toutes lettres.
       function describe() {
-        const { sites } = readSites([{ language: "xx", path: pathInput.value, blogId: idInput.value, detected: row.detected }]);
+        const { sites } = readSites([{ language: "xx", path: pathInput.value, blogId: idInput.value, detected: detectionValid() ? row.detected : null }]);
         const kept = sites?.xx;
         clear(origin).append(kept?.detected ? badge("success", t("destinations.site.detected")) : "");
         pathNote.textContent = kept?.path === "" && (pathInput.value.trim() !== "" || idInput.value.trim() !== "") ? t("destinations.site.root") : "";
       }
       pathInput.addEventListener("input", describe);
       idInput.addEventListener("input", describe);
+      row.describe = describe;
       describe();
       rows.append(row);
       return row;
     }
-    const currentRows = () => [...rows.querySelectorAll("tr")].map((row) => ({
+    /** Lignes à l'écran, telles que saisies ; chacune garde sa marque de détection, quelle que soit l'adresse. */
+    const screenRows = () => [...rows.querySelectorAll("tr")].map((row) => ({
       ...Object.fromEntries(["language", "path", "blogId", "categories"].map((key) => [key, row.querySelector(`[data-site="${key}"]`).value])),
-      detected: row.detected,
+      detected: row.detected, ...row.site,
     }));
+    /** Les mêmes, telles qu'elles valent pour l'adresse saisie : « détecté » seulement si la détection a été faite pour elle. */
+    const currentRows = () => rowsForAddress(screenRows(), baseUrl.input.value, detectedFor);
+    // L'adresse change : les pastilles suivent (retirées à une autre adresse, rétablies au retour).
+    baseUrl.input.addEventListener("input", () => {
+      for (const row of rows.querySelectorAll("tr")) row.describe();
+    });
     const cellOf = (index, key) => rows.querySelectorAll("tr")[index]?.querySelector(`[data-site="${key}"]`) ?? null;
 
     for (const [language, site] of Object.entries(destination?.sites ?? {})) {
@@ -185,13 +199,21 @@ export function createDestinationsSection(ctx) {
       try {
         const found = typed !== "" ? await api.discoverSites({ baseUrl: address, account: login, token: typed }) : await api.discoverDestination(destination.id);
         if (destroyed) return;
-        const proposed = rowsFromDiscovery(found.sites ?? [], destination?.sites ?? {});
-        if (proposed.length === 0) discoverMessage.textContent = t("destinations.discover.none");
+        const sites = found.sites ?? [];
+        if (sites.length === 0) discoverMessage.textContent = t("destinations.discover.none");
         else {
+          // Fusion avec ce qui est à l'écran : rubriques saisies, lignes ajoutées à la main et sites que la détection
+          // ne rend pas restent là (ces derniers sans la marque « détecté »), et le message le dit.
+          const merged = mergeDiscovery(sites, screenRows());
+          detectedFor = address;
           clear(rows);
-          for (const site of proposed) addRow(site);
-          const missing = proposed.filter((site) => site.language === "").length;
-          discoverMessage.textContent = t("destinations.discover.found", { count: proposed.length }) + (missing > 0 ? ` ${t("destinations.discover.chooseLanguage", { count: missing })}` : "");
+          for (const site of merged.rows) addRow(site);
+          const missing = merged.rows.filter((site) => site.detected && site.language === "").length;
+          discoverMessage.textContent = [
+            t("destinations.discover.found", { count: sites.length }),
+            ...(missing > 0 ? [t("destinations.discover.chooseLanguage", { count: missing })] : []),
+            ...(merged.kept > 0 ? [t("destinations.discover.kept", { count: merged.kept })] : []),
+          ].join(" ");
           const empty = [...rows.querySelectorAll('[data-site="language"]')].find((input) => input.value === "");
           (empty ?? save).focus();
         }
@@ -258,7 +280,7 @@ export function createDestinationsSection(ctx) {
     let destination = initial;
     const dom = (name) => `destination-${destination.id}-${name}`;
     const status = h("div", { class: "prefs__key-status" });
-    const tokenInput = h("input", { id: dom("token"), class: "input", type: "password", autocomplete: "off", spellcheck: "false", autocapitalize: "off", "aria-describedby": dom("token-note") });
+    const tokenInput = h("input", { id: dom("token"), class: "input", type: "password", autocomplete: "new-password", spellcheck: "false", autocapitalize: "off", "aria-describedby": dom("token-note") });
     const saveToken = h("button", { type: "submit", class: "btn btn--primary", text: t("destinations.token.save"), disabled: true });
     const deleteToken = h("button", { type: "button", class: "btn btn--danger", text: t("destinations.token.delete"), hidden: true });
     const tokenMessage = h("p", { class: "prefs__message", role: "status", "aria-live": "polite" });

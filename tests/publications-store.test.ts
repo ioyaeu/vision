@@ -166,6 +166,27 @@ describe("articles connus", () => {
     assert.deepEqual(publications.records(documentId), []);
   });
 
+  test("l'oubli des liens d'une destination se fait dans l'écriture qui la modifie ou la supprime : tout ou rien", () => {
+    const { documentId } = document([segments(["1", "Un."], ["2", "Deux."])]);
+    const { publications } = store;
+    const { destinations } = publications;
+    destinations.create(DESTINATION);
+    destinations.create({ ...DESTINATION, name: "Autre site fictif" });
+    publications.saveRecord(record(documentId, "j1-s1", "ru", 1));
+    publications.saveRecord(record(documentId, "j1-s2", "fr", 1, { postId: 77, sitePath: "", blogId: 1 }));
+    const moved = { ...DESTINATION, baseUrl: "https://ailleurs.exemple.test" };
+    // Nom déjà pris : la modification est refusée, l'oubli qui l'accompagnait est annulé avec elle.
+    assert.deepEqual(destinations.update(1, { ...moved, name: "AUTRE site fictif" }, { forgetPublications: true }), { ok: false, reason: "name_taken" });
+    assert.equal(publications.countForDestination(1), 2);
+    assert.equal(destinations.get(1)!.baseUrl, DESTINATION.baseUrl);
+    const updated = destinations.update(1, moved, { forgetPublications: true });
+    assert.equal(updated.ok && updated.destination.baseUrl, moved.baseUrl);
+    assert.equal(publications.countForDestination(1), 0);
+    publications.saveRecord(record(documentId, "j1-s1", "ru", 1));
+    assert.equal(destinations.delete(1, { forgetPublications: true }), true);
+    assert.deepEqual([destinations.get(1), publications.records(documentId)], [null, []]);
+  });
+
   test("un lien s'oublie par sa propre clé, dans son document seulement", () => {
     const { documentId } = document([segments(["1", "Un."], ["2", "Deux."])]);
     const other = document([segments(["3", "Trois."])]);
