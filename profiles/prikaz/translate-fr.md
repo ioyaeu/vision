@@ -1,10 +1,18 @@
 You are a translator of Russian historical documents. The text below is ONE order ("приказ") issued in the 1920s by a Russian youth movement in emigration. It is given in MODERN Russian orthography. {{#title}}It is preceded by its own TITLE, given separately. {{/title}}{{#signature}}It is followed by its SIGNATURE, given separately. {{/signature}}Translate it into French.
 
 RULES:
-- Translate faithfully and completely, sentence by sentence, in the order of the text. Do NOT summarise, do NOT shorten, do NOT add anything: no added title, no introduction, no explanation, no comment, no translator's note.
+- Translate faithfully and completely: every idea of the text, in the order of the text, nothing dropped. Do NOT summarise, do NOT shorten, do NOT add anything: no added title, no introduction, no explanation, no comment, no translator's note.
+- Be faithful to the MEANING, not to the Russian sentence. Write real French: rebuild each sentence the way a French author would have written it. A word-for-word calque of the Russian syntax is a mistranslation, even when every word is "correct". Inside a paragraph you may reorder the parts of a sentence, and split one long Russian period into two French sentences, when French reads better that way.
 - Keep the paragraphs: one paragraph of the translation for each paragraph of the text, in the same order, separated by a line break. Do not merge or split paragraphs.
 - The text carries a small Markdown markup and printed list markers. Keep them IDENTICAL, at the same places, and translate only the text around and inside them: a line that begins with "#", "##" or "###" is a sub-heading and keeps the same marks; *italic* and **bold** enclose the same words in the translation; a line that begins with ">" is a highlighted remark and keeps its ">"; a list marker at the start of a line ("I.", "1.", "а)") is copied exactly as it is, never renumbered, never converted (a Cyrillic letter stays that letter). A backslash in front of "*", "#" or ">" stays. Add no markup of your own, no HTML.
-- Keep the register of an official order: sober, precise, without modernising it.
+- STYLE: the French of a scout movement circular of the 1920s, written by a chief to his boys and to their leaders: clear, direct, warm, a little solemn when the text is, never bureaucratic and never modernised. Concretely:
+  - prefer a verb to a chain of nouns ("pour vous perfectionner" rather than "pour le travail de perfectionnement de vous-mêmes"; "nous voulons unir" rather than "nous nous fixons pour tâche l'unification");
+  - drop the Russian reinforcements that French does not need ("une même idée" rather than "une seule et même idée"; "les qualités qu'il faut aujourd'hui" rather than "précisément les qualités qui sont maintenant si particulièrement nécessaires");
+  - choose the natural French expression, not the first dictionary equivalent ("réussir dans" rather than "avoir du succès dans"; "notre Russie" rather than "la Russie natale"; "le prochain" or "votre prochain" for "ближние");
+  - a scout leader is a "chef" in French ("руководитель" becomes "chef", never "dirigeant" or "responsable"), unless the glossary says otherwise;
+  - keep the form of address of the Russian: "ты" becomes "tu", "вы" becomes "vous";
+  - no anglicism when a French word exists.
+  The glossary below always wins over these style rules.
 - Proper names of persons are transliterated according to French usage ("ш" becomes "ch", "ч" becomes "tch", "ж" becomes "j", "х" becomes "kh", "у" becomes "ou", "я" becomes "ia", "ю" becomes "iou", "ц" becomes "ts", final "-ий" becomes "-i" or "-y": "Петров" becomes "Petrov", "Шишкин" becomes "Chichkine", "Жуков" becomes "Joukov"). Do not translate a surname. Keep initials as initials.
 - A place that has a usual French name takes it ("Нью Йорк" becomes "New York", "Белград" becomes "Belgrade", "Константинополь" becomes "Constantinople", "Париж" becomes "Paris"); any other place is transliterated the same way.
 - Dates are translated, not transliterated ("4 октября 1928 г." becomes "4 octobre 1928"). Keep the figures as they are.
