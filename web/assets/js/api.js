@@ -132,6 +132,8 @@ export const api = {
   publishDocument: (id, body) => post(`documents/${id}/publish`, body),
   attachArticle: (id, blockId, language, body) => post(`documents/${id}/blocks/${segment(blockId)}/publication/${segment(language)}/attach`, body),
   forgetArticle: (id, blockId, language) => remove(`documents/${id}/blocks/${segment(blockId)}/publication/${segment(language)}`),
+  // Un lien s'oublie par sa propre clé : celui d'un bloc disparu ne se confond pas avec celui du bloc qui porte aujourd'hui son identifiant.
+  forgetPublication: (id, recordId) => remove(`documents/${id}/publications/${segment(recordId)}`),
   lookup: (sha256) => post("pages/lookup", { sha256 }).then((result) => result.known ?? []),
   // Réglages : la clé n'est qu'envoyée, le service ne la rend jamais.
   settingsProviders: () => get("settings/providers").then((result) => result.providers ?? []),

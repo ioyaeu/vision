@@ -111,7 +111,7 @@ describe("profil prikaz 1.2.0 : gabarit de publication", () => {
 
   test("trois langues, le russe d'abord ; date de l'ordre ; rubriques par leur nom", () => {
     const { publish } = prikaz();
-    assert.deepEqual([publish!.source, publish!.dateField, Object.keys(publish!.languages)], ["ru", "date", ["ru", "fr", "en"]]);
+    assert.deepEqual([publish!.source, publish!.dateField, publish!.numberField, Object.keys(publish!.languages)], ["ru", "date", "number", ["ru", "fr", "en"]]);
     assert.deepEqual(publish!.languages.ru!.categories, [{ name: "Приказы" }]);
     assert.deepEqual(publish!.languages.fr!.categories, [{ name: "Prikazy" }]);
     assert.deepEqual(publish!.languages.en!.categories, [{ name: "Prikazy" }]);
@@ -124,6 +124,12 @@ describe("profil prikaz 1.2.0 : gabarit de publication", () => {
     assert.equal(rendered.fr.html, "<p>Первый абзацъ.</p>\n<p>4 октября 1928 г.</p>\n<p>Нью Іоркъ.</p>\n<hr />\n<h2>Prikaz n° 86</h2>\n<p>Premier paragraphe.</p>\n<p>4 octobre 1928.</p>\n<p>New York.</p>");
     assert.match(rendered.en.html, /<hr \/>\n<h2>Prikaz No\. 86<\/h2>\n<p>First paragraph\.<\/p>/);
     for (const language of ["ru", "fr", "en"]) assert.equal(rendered[language].date, "1928-10-04T12:00:00", language);
+  });
+
+  test("numéro à suffixe : repris tel quel dans les trois titres, jamais réduit à ses chiffres", () => {
+    const [block] = assemble(prikaz().assembly!, pages([segment({ number: "№ 7а", date: "04/10/1928", text: "Текст.", text_old: "Текстъ." })]));
+    const rendered = titles(block!, [done("fr", "Texte."), done("en", "Text.")]);
+    assert.deepEqual([rendered.ru.title, rendered.fr.title, rendered.en.title], ["Приказъ № 7а.", "Prikaz n° 7а", "Prikaz No. 7а"]);
   });
 
   test("texte sans numéro : titre ancien en russe, titre traduit en français et en anglais", () => {

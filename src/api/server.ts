@@ -1026,6 +1026,15 @@ const routes: [RegExp, Record<string, Handler>][] = [
       return [200, { blockId, language, forgotten: true }];
     }),
   }],
+  [/^\/documents\/([^/]+)\/publications\/([^/]+)$/, {
+    // Oublie ce lien-là, désigné par sa propre clé (un lien orphelin n'a plus de bloc) ; rien n'est supprimé sur le site.
+    DELETE: published((publishing, context) => {
+      const documentId = publicationDocument(context);
+      if (publishing.overview(documentId) === null) throw notFound(`Document introuvable : ${documentId}`);
+      if (!ID.test(context.params[1]!) || !publishing.forgetRecord(documentId, Number(context.params[1]))) throw notFound("Lien de publication introuvable pour ce document.");
+      return [200, { id: Number(context.params[1]), forgotten: true }];
+    }),
+  }],
   [/^\/pages\/lookup$/, { POST: lookupPages }],
   [/^\/queue$/, { GET: ({ deps }) => [200, deps.store.queueStatus()] }],
   [/^\/queue\/pause$/, { POST: setPaused(true) }],

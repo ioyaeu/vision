@@ -95,6 +95,30 @@ describe("case d'une langue", () => {
     assert.deepEqual(confirmationsFor(block("a", {}, { uncertain: true, unreviewed: [{ jobId: 1 }] }), cell("ready", { action: "create" })), ["uncertain", "unreviewed"]);
     assert.deepEqual(confirmationsFor(block("a", {}), cell("ready", { action: "create" })), []);
   });
+
+  test("article qui n'est pas un brouillon : l'écran le dit, et la confirmation « online » est demandée à chaque envoi", () => {
+    const live = (status: string, extra: Record<string, unknown> = {}) => cell(status === "publish" ? "online" : "draft", { action: "update", article: { postId: 1, status }, ...extra });
+    assert.deepEqual(["publish", "future", "private", "pending", "inherit"].map((status) => cellView(live(status)).online), ["publish", "future", "private", "pending", "other"]);
+    assert.deepEqual([cellView(live("draft")).online, cellView(cell("ready", { action: "create" })).online, cellView(live("missing")).online], [null, null, null]);
+    for (const status of ["publish", "future", "private", "pending"]) assert.deepEqual(confirmationsFor(block("a", {}), live(status)), ["online"], status);
+    assert.deepEqual(confirmationsFor(block("a", {}), live("draft")), []);
+    // Rien à envoyer : rien à confirmer.
+    assert.deepEqual(confirmationsFor(block("a", {}), cell("online", { article: { postId: 1, status: "publish" } })), []);
+    // Le statut relu à l'envoi diffère de celui que l'écran connaissait : l'issue le dit.
+    const late = cell("draft", { action: "update", article: { postId: 1, status: "draft" }, outcome: { reason: "online_article", detail: "online", status: "future" } });
+    assert.deepEqual([cellView(late).online, confirmationsFor(block("a", {}), late)], ["future", ["online"]]);
+    // Brouillon provisoire repris à la main sur le site, puis mis en ligne : les deux confirmations.
+    const provisional = cell("ready", { action: "create", article: { postId: 1, status: "publish", provisional: true }, outcome: { reason: "provisional_changed", detail: "overwrite" } });
+    assert.deepEqual(confirmationsFor(block("a", {}), provisional), ["overwrite", "online"]);
+    // Article modifié sur le site et en ligne : écraser ET remplacer le contenu public.
+    assert.deepEqual(confirmationsFor(block("a", {}), cell("modified", { action: "update", article: { postId: 1, status: "publish" } })), ["overwrite", "online"]);
+  });
+
+  test("article équivalent trouvé : « créer quand même » est une confirmation nommée", () => {
+    const found = cell("ready", { action: "create", outcome: { reason: "equivalent_found", detail: "attach", candidates: [{ postId: 4, title: "Приказ № 1", status: "publish" }] } });
+    assert.deepEqual(confirmationsFor(block("a", {}), found), ["createAnyway"]);
+    assert.equal(cellView(found).candidates.length, 1);
+  });
 });
 
 describe("relecture d'un bloc", () => {
@@ -125,13 +149,34 @@ describe("publier tous les blocs prêts", () => {
       ["partiel", ["translation_absent"]], ["incertain", ["uncertain"]], ["non-relu", ["unreviewed"]], ["en-cours", ["busy"]],
     ]);
     assert.deepEqual(plan.upToDate, ["a-jour"]);
-    assert.deepEqual(plan.confirmations, { uncertain: 1, unreviewed: 1 });
+    assert.deepEqual(plan.confirmations, { uncertain: 1, unreviewed: 1, online: 0 });
+    assert.deepEqual(plan.online, []);
+  });
+
+  test("un article en ligne, programmé, privé ou en attente ne part pas sans la confirmation « online », et il est nommé", () => {
+    const live = {
+      languages: ["ru", "fr"],
+      blocks: [
+        block("en-ligne", { ru: cell("online", { action: "update", article: { postId: 1, status: "publish" } }), fr: cell("draft", { action: "update", article: { postId: 2, status: "draft" } }) }),
+        block("programme", { ru: cell("draft", { action: "update", article: { postId: 3, status: "future" } }), fr: cell("ready", { action: "create" }) }),
+        block("en-ligne-a-jour", { ru: cell("online", { article: { postId: 4, status: "publish" } }), fr: cell("ready", { action: "create" }) }),
+        block("brouillon", { ru: cell("draft", { action: "update", article: { postId: 5, status: "draft" } }), fr: cell("ready", { action: "create" }) }),
+      ],
+    };
+    const cautious = batchPlan(live, { uncertain: true, unreviewed: true });
+    assert.deepEqual(cautious.ready.map((item: any) => item.id), ["en-ligne-a-jour", "brouillon"]);
+    assert.deepEqual(cautious.blocked.map((item: any) => [item.id, item.reasons]), [["en-ligne", [{ code: "online" }]], ["programme", [{ code: "online" }]]]);
+    assert.equal(cautious.confirmations.online, 2);
+    assert.deepEqual(cautious.online, [{ id: "en-ligne", title: "en-ligne", language: "ru", status: "publish" }, { id: "programme", title: "programme", language: "ru", status: "future" }]);
+    const confirmed = batchPlan(live, { online: true });
+    assert.deepEqual(confirmed.ready.map((item: any) => item.id), ["en-ligne", "programme", "en-ligne-a-jour", "brouillon"]);
+    assert.deepEqual(confirmed.online.length, 2, "toujours nommés, même confirmés");
   });
 
   test("une confirmation cochée fait partir les blocs qu'elle concerne", () => {
     assert.deepEqual(batchPlan(view, { uncertain: true }).ready.map((item: any) => item.id), ["pret", "incertain"]);
     assert.deepEqual(batchPlan(view, { uncertain: true, unreviewed: true }).ready.map((item: any) => item.id), ["pret", "incertain", "non-relu"]);
-    assert.deepEqual(batchPlan(undefined, {}), { ready: [], blocked: [], upToDate: [], confirmations: { uncertain: 0, unreviewed: 0 } });
+    assert.deepEqual(batchPlan(undefined, {}), { ready: [], blocked: [], upToDate: [], online: [], confirmations: { uncertain: 0, unreviewed: 0, online: 0 } });
   });
 
   test("rafraîchir tant qu'une publication ou une traduction attend ou tourne", () => {

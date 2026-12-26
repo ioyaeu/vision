@@ -97,7 +97,7 @@ describe("appels", () => {
     const stored = fake.post("ru", created.id)!;
     assert.deepEqual([stored.status, stored.comment_status, stored.ping_status, stored.categories], ["draft", "closed", "closed", [category]]);
     assert.equal(created.link, `${fake.url}/ru/?p=${created.id}`);
-    const updated = await wp.updatePost("/ru", created.id, { title: "Приказъ № 1.", content: "<p>Исправлено.</p>", date: "1928-10-04T12:00:00", categories: [category] });
+    const updated = await wp.updatePost("/ru", created.id, { title: "Приказъ № 1.", content: "<p>Исправлено.</p>", date: "1928-10-04T12:00:00", categories: [category] }, created);
     assert.notEqual(updated.modified, created.modified);
     assert.equal(fake.post("ru", created.id)!.content, "<p>Исправлено.</p>");
     assert.equal("status" in fake.calls.at(-1)!.body, false, "une mise à jour ne touche pas au statut");
@@ -107,6 +107,54 @@ describe("appels", () => {
     fake.seed("ru", { title: "Autre jour", status: "publish", date: "1928-10-05T09:00:00", categories: [category] });
     fake.seed("ru", { title: "Autre rubrique", status: "publish", date: "1928-10-04T09:00:00" });
     assert.deepEqual((await wp.findPosts("/ru", { categories: [category], day: "1928-10-04" })).map((post) => post.title), ["Приказъ № 1.", "Приказ № 2"]);
+  });
+
+  test("mise à jour : le statut est relu juste avant ; hors brouillon, ni date ni statut ne partent", async () => {
+    const fake = await site();
+    const wp = client(fake.url);
+    const fields = { title: "Titre", content: "<p>Nouveau.</p>", date: "1928-10-04T12:00:00", categories: [] };
+    // Article programmé : une date passée le mettrait en ligne.
+    const planned = fake.seed("ru", { title: "Programmé", content: "<p>Ancien.</p>", status: "future", date: "2999-10-04T12:00:00" });
+    const seen = (await wp.getPost("/ru", planned))!;
+    const updated = await wp.updatePost("/ru", planned, fields, seen);
+    assert.deepEqual([updated.status, updated.date, fake.post("ru", planned)!.content], ["future", "2999-10-04T12:00:00", "<p>Nouveau.</p>"]);
+    assert.deepEqual(Object.keys(fake.calls.at(-1)!.body).sort(), ["categories", "comment_status", "content", "ping_status", "title"]);
+    for (const status of ["publish", "private", "pending"]) {
+      const id = fake.seed("ru", { title: status, status, date: "2001-01-01T00:00:00" });
+      const after = await wp.updatePost("/ru", id, fields, (await wp.getPost("/ru", id))!);
+      assert.deepEqual([after.status, after.date], [status, "2001-01-01T00:00:00"], status);
+    }
+    // Un brouillon reçoit sa date.
+    const draft = await wp.createPost("/ru", { ...fields, date: "1928-10-03T12:00:00" });
+    assert.equal((await wp.updatePost("/ru", draft.id, fields, draft)).date, "1928-10-04T12:00:00");
+    // Statut ou date de modification changés depuis la lecture : rien n'est écrit.
+    const moving = await wp.createPost("/ru", fields);
+    fake.edit("ru", moving.id, { status: "future", date: "2999-01-01T00:00:00", content: "<p>Programmé entre-temps.</p>" });
+    const writesBefore = fake.calls.filter((made) => made.method === "POST").length;
+    const error = await failure(wp.updatePost("/ru", moving.id, fields, moving));
+    assert.equal(error.code, "changed");
+    assert.equal(fake.calls.filter((made) => made.method === "POST").length, writesBefore);
+    assert.deepEqual([fake.post("ru", moving.id)!.status, fake.post("ru", moving.id)!.content], ["future", "<p>Programmé entre-temps.</p>"]);
+    assert.equal((await failure(wp.updatePost("/ru", 99999, fields, moving))).code, "not_found");
+  });
+
+  test("titre relu : entités décodées, telles que le site les garde", async () => {
+    const fake = await site();
+    const wp = client(fake.url);
+    const created = await wp.createPost("/ru", { title: "L&#039;ordre &amp; l&#039;&#91;avis&#93; &lt;b&gt; https:&#47;&#47;x", content: "<p>x</p>", date: "1928-10-04T12:00:00", categories: [] });
+    assert.equal(fake.post("ru", created.id)!.title, "L&#039;ordre &amp; l&#039;&#91;avis&#93; &lt;b&gt; https:&#47;&#47;x");
+    assert.equal(created.title, "L'ordre & l'[avis] <b> https://x");
+    assert.equal((await wp.getPost("/ru", created.id))!.title, "L'ordre & l'[avis] <b> https://x");
+  });
+
+  test("brouillons récents d'un site, du plus récemment modifié au plus ancien", async () => {
+    const fake = await site();
+    const wp = client(fake.url);
+    const old = fake.seed("fr", { title: "From ru: A", status: "draft" });
+    fake.seed("fr", { title: "En ligne", status: "publish" });
+    const recent = fake.seed("fr", { title: "From ru: B", status: "draft" });
+    assert.deepEqual((await wp.findDrafts("")).map((post) => post.id), [recent, old]);
+    assert.equal(fake.calls.at(-1)!.method, "GET");
   });
 
   test("liaison des langues : brouillon relié créé sur le site cible", async () => {

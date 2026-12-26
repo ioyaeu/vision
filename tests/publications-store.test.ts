@@ -66,13 +66,26 @@ const record = (documentId: number, blockId: string, language: string, destinati
 });
 
 describe("migration", () => {
+  test("version 10 : table des intentions de liaison ajoutée à une base de version 9, liens et destinations intacts", () => {
+    const created = store.publications.destinations.create({ ...DESTINATION, name: "Avant la version 10" });
+    assert.ok(created.ok);
+    store.close();
+    const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
+    db.exec("DROP TABLE publish_intents; PRAGMA user_version = 9");
+    db.close();
+    store = openStore(dataDir, { profiles });
+    assert.equal(store.publications.destinations.get(created.destination.id)!.name, "Avant la version 10");
+    assert.equal(store.publications.intent(1, "j1:x:1", "fr"), null);
+    store.publications.destinations.delete(created.destination.id);
+  });
+
   test("version 9 : tables créées, opération idempotente, données d'avant intactes", () => {
     const { documentId } = document([segments(["1", "Texte."])]);
     store.close();
     const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 9);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 10);
     // Base revenue à la version 8, sans les tables : la réouverture les recrée sans toucher au reste.
-    db.exec("DROP TABLE publications; DROP TABLE publish_jobs; DROP TABLE destinations; PRAGMA user_version = 8");
+    db.exec("DROP TABLE publications; DROP TABLE publish_jobs; DROP TABLE destinations; DROP TABLE publish_intents; PRAGMA user_version = 8");
     db.close();
     store = openStore(dataDir, { profiles });
     assert.deepEqual(store.publications.destinations.list(), []);
@@ -107,15 +120,25 @@ describe("destinations", () => {
     assert.ok(next.ok && next.destination.id > destination.id);
   });
 
-  test("jeton : seul le chiffré est gardé ; modifier la destination le conserve, la supprimer l'efface", () => {
+  test("jeton : seul le chiffré est gardé ; il ne survit pas à un changement d'origine ou de compte", () => {
     const { destinations } = store.publications;
     const created = destinations.create(DESTINATION);
     const id = (created as Extract<typeof created, { ok: true }>).destination.id;
     assert.equal(destinations.setToken(999, "v1.x.y.z"), null);
     const { updatedAt } = destinations.setToken(id, "v1.x.y.z")!;
     assert.deepEqual(destinations.get(id)!.token, { sealed: "v1.x.y.z", updatedAt });
-    destinations.update(id, { ...DESTINATION, account: "autre" });
-    assert.equal(destinations.get(id)!.token!.sealed, "v1.x.y.z");
+    // Nom, chemin de l'adresse ou sites modifiés : le jeton reste.
+    const renamed = destinations.update(id, { ...DESTINATION, name: "Autre nom", baseUrl: `${DESTINATION.baseUrl}/blog`, sites: {} });
+    assert.deepEqual([renamed.ok && renamed.tokenCleared, destinations.get(id)!.token!.sealed], [false, "v1.x.y.z"]);
+    // Origine (schéma, hôte, port) ou compte modifiés : le jeton est effacé dans la même écriture.
+    for (const change of [{ account: "autre" }, { baseUrl: DESTINATION.baseUrl.replace("https://", "https://autre.") }, { baseUrl: `${new URL(DESTINATION.baseUrl).origin}:8443` }]) {
+      destinations.update(id, DESTINATION);
+      destinations.setToken(id, "v1.x.y.z");
+      const changed = destinations.update(id, { ...DESTINATION, ...change });
+      assert.deepEqual([changed.ok && changed.tokenCleared, destinations.get(id)!.token], [true, null], JSON.stringify(change));
+    }
+    assert.equal((destinations.update(id, DESTINATION) as { tokenCleared?: boolean }).tokenCleared, false, "pas de jeton : rien à effacer");
+    destinations.setToken(id, "v1.x.y.z");
     assert.equal(destinations.deleteToken(id), true);
     assert.equal(destinations.deleteToken(id), false);
     assert.equal(destinations.get(id)!.token, null);
@@ -131,7 +154,8 @@ describe("articles connus", () => {
     publications.saveRecord(record(documentId, "j1-s2", "fr", 1, { postId: 77, sitePath: "", blogId: 1, attached: true }));
     const records = publications.records(documentId);
     assert.equal(records.length, 2);
-    assert.deepEqual(records[0], record(documentId, "j1-s1", "ru", 1, { link: "https://exemple.test/ru/?p=41", remoteStatus: "draft", remoteModified: "2026-01-01T00:00:00", sentSha256: "abc", sentAt: "2026-01-01T00:00:01.000Z" }));
+    assert.ok(Number.isInteger(records[0]!.id) && records[0]!.id !== records[1]!.id, "chaque lien porte sa propre clé");
+    assert.deepEqual({ ...records[0], id: undefined }, record(documentId, "j1-s1", "ru", 1, { id: undefined, link: "https://exemple.test/ru/?p=41", remoteStatus: "draft", remoteModified: "2026-01-01T00:00:00", sentSha256: "abc", sentAt: "2026-01-01T00:00:01.000Z" }));
     assert.deepEqual([records[1]!.attached, records[1]!.postId, records[1]!.sentSha256], [true, 77, undefined]);
     assert.equal(publications.publishedBlocks(documentId), 2);
     assert.equal(publications.countForDestination(1), 2);
@@ -140,6 +164,61 @@ describe("articles connus", () => {
     assert.equal(publications.publishedBlocks(documentId), 1);
     assert.equal(publications.forgetDestination(1), 1);
     assert.deepEqual(publications.records(documentId), []);
+  });
+
+  test("un lien s'oublie par sa propre clé, dans son document seulement", () => {
+    const { documentId } = document([segments(["1", "Un."], ["2", "Deux."])]);
+    const other = document([segments(["3", "Trois."])]);
+    const { publications } = store;
+    publications.saveRecord(record(documentId, "j1-s1", "ru", 1));
+    publications.saveRecord(record(documentId, "j1-s2", "ru", 1, { postId: 42 }));
+    const [first, second] = publications.records(documentId);
+    assert.equal(publications.forgetRecord(other.documentId, first!.id!), false, "pas depuis un autre document");
+    assert.equal(publications.forgetRecord(documentId, first!.id!), true);
+    assert.equal(publications.forgetRecord(documentId, first!.id!), false);
+    assert.deepEqual(publications.records(documentId).map((item) => item.id), [second!.id]);
+    // Remplacer un lien garde sa clé.
+    publications.saveRecord({ ...second!, postId: 43 });
+    assert.deepEqual(publications.records(documentId).map((item) => [item.id, item.postId]), [[second!.id, 43]]);
+  });
+
+  test("rattacher : refusé dans la même transaction si une demande attend ou tourne pour ce bloc, ou si un lien existe", () => {
+    const { documentId } = document([segments(["1", "Un."], ["2", "Deux."])]);
+    const { publications } = store;
+    assert.equal(publications.request(documentId, "j1-s1", { destinationId: 1, languages: ["ru"], confirm: {} }), "queued");
+    assert.equal(publications.attach(record(documentId, "j1-s1", "ru", 1, { attached: true })), "busy");
+    assert.deepEqual(publications.records(documentId), []);
+    assert.equal(publications.attach(record(documentId, "j1-s2", "ru", 1, { attached: true })), "saved", "un autre bloc n'est pas concerné");
+    assert.equal(publications.attach(record(documentId, "j1-s2", "ru", 1, { attached: true, postId: 99 })), "exists");
+    assert.deepEqual(publications.records(documentId).map((item) => item.postId), [41]);
+    assert.equal(publications.cancel(documentId, "j1-s1"), true);
+    assert.equal(publications.attach(record(documentId, "j1-s1", "ru", 1, { attached: true })), "saved");
+  });
+
+  test("intention de liaison : gardée avec sa date jusqu'à ce qu'elle aboutisse, effacée avec le lien, la page ou le document", () => {
+    const { documentId, jobIds } = document([segments(["1", "Un."]), segments(["2", "Deux."])]);
+    const { publications } = store;
+    const [one, two] = [keyOf(documentId, `j${jobIds[0]}-s1`), keyOf(documentId, `j${jobIds[1]}-s1`)];
+    assert.equal(publications.intent(documentId, one, "fr"), null);
+    const saved = publications.saveIntent({ documentId, blockKey: one, language: "fr", destinationId: 1, sourcePostId: 41 });
+    assert.match(saved.startedAt, /^\d{4}-\d\d-\d\dT/);
+    // Un nouvel essai ne rajeunit pas l'intention : sa date borne la recherche du brouillon provisoire.
+    assert.deepEqual(publications.saveIntent({ documentId, blockKey: one, language: "fr", destinationId: 1, sourcePostId: 41 }), saved);
+    assert.deepEqual(publications.intent(documentId, one, "fr"), saved);
+    // Autre article source ou autre destination : c'est une autre liaison.
+    assert.equal(publications.saveIntent({ documentId, blockKey: one, language: "fr", destinationId: 1, sourcePostId: 42 }).sourcePostId, 42);
+    publications.clearIntent(documentId, one, "fr");
+    assert.equal(publications.intent(documentId, one, "fr"), null);
+    publications.saveIntent({ documentId, blockKey: one, language: "fr", destinationId: 1, sourcePostId: 41 });
+    publications.saveIntent({ documentId, blockKey: two, language: "fr", destinationId: 2, sourcePostId: 7 });
+    publications.saveRecord(record(documentId, `j${jobIds[0]}-s1`, "fr", 1));
+    assert.equal(publications.forget(documentId, one, "fr"), true);
+    assert.equal(publications.intent(documentId, one, "fr"), null, "oublier le lien efface l'intention");
+    publications.forgetDestination(2);
+    assert.equal(publications.intent(documentId, two, "fr"), null);
+    publications.saveIntent({ documentId, blockKey: one, language: "fr", destinationId: 1, sourcePostId: 41 });
+    assert.equal(store.deleteDocument(documentId).ok, true);
+    assert.equal(publications.intent(documentId, one, "fr"), null);
   });
 
   test("supprimer le document efface ses liens ; supprimer une page efface ceux des blocs qu'elle ouvrait", () => {

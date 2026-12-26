@@ -1,7 +1,9 @@
 // Gabarit de publication : validation à la lecture du profil et rendu d'un bloc en article.
 // Module pur : ni base, ni réseau, ni champ propre à un profil. Le corps est du HTML élémentaire
 // (paragraphes, ligne horizontale, intertitre) ; tout texte venu d'un document ou d'un modèle est
-// échappé, crochets compris : un code entre crochets laissé tel quel serait exécuté par le site.
+// échappé, crochets compris : un code entre crochets laissé tel quel serait exécuté par le site. Une
+// adresse web y perd son « :// » lisible par le site, qui embarquerait sinon le contenu d'une adresse
+// seule dans son paragraphe.
 import { createHash } from "node:crypto";
 import { isObject } from "../shared/guards.ts";
 import type { AssemblyRules, BlockTransform, ProfileTransform, PublishCategory, PublishLanguage, PublishPart, PublishTemplate } from "../types.ts";
@@ -10,8 +12,12 @@ const ESCAPES: Record<string, string> = {
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;", "[": "&#91;", "]": "&#93;",
 };
 
-/** Texte prêt à être placé dans le HTML d'un article : rien n'y est interprété, ni balise, ni entité, ni code entre crochets. */
-export const escapeText = (text: string): string => text.replace(/[&<>"'[\]]/g, (character) => ESCAPES[character]!);
+/**
+ * Texte prêt à être placé dans le HTML d'un article : rien n'y est interprété, ni balise, ni entité, ni code
+ * entre crochets, ni adresse web (« :// » devient « :&#47;&#47; » : l'affichage est le même, et le site n'y
+ * reconnaît plus une adresse à embarquer).
+ */
+export const escapeText = (text: string): string => text.replace(/[&<>"'[\]]/g, (character) => ESCAPES[character]!).replaceAll("://", ":&#47;&#47;");
 
 /** Un paragraphe par ligne non vide du texte. */
 export const paragraphsOf = (text: string): string[] => text.split(/[\r\n]+/).map((line) => line.trim()).filter((line) => line !== "");
@@ -27,11 +33,24 @@ export function parseBlockDate(value: string | null | undefined): string | null 
   return `${match[3]}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}T12:00:00`;
 }
 
-/** Numéro porté par un titre (« Приказъ № 86. », « Prikaz n° 86 », « Prikaz No. 86 ») ; null s'il n'en a pas. */
-export function titleNumber(title: string): string | null {
-  const marked = /(?:№|n[°ºo]\.?|#)\s*(\d+)/iu.exec(title);
-  return marked?.[1] ?? /\d+/.exec(title)?.[0] ?? null;
+// Un numéro : des chiffres, puis au plus un court suffixe (« 7а », « 12-bis », « 3/2 »), précédés ou non d'une marque (« № », « n° », « No. », « # »).
+const NUMBER_MARK = String.raw`(?:№|n[°ºo]\.?|#)`;
+const NUMBER_BODY = String.raw`\d+(?:\s?[-/]?\s?[\p{L}\d]{1,3})?`;
+const NUMBER = new RegExp(String.raw`^\s*${NUMBER_MARK}?\s*(${NUMBER_BODY})\s*\.?\s*$`, "iu");
+
+/**
+ * Numéro que porte le champ d'un bloc, sans sa marque et tel qu'il est écrit, suffixe compris (« № 7а » →
+ * « 7а », distinct de « 7 ») ; null si le champ est vide ou n'a pas la forme d'un numéro : un texte libre
+ * (« О 2-мъ слетѣ ») n'est jamais réduit à ses premiers chiffres.
+ */
+export function numberOf(value: string | null | undefined): string | null {
+  const match = NUMBER.exec((value ?? "").normalize("NFC"));
+  return match ? match[1]!.replace(/\s+/g, "") : null;
 }
+
+const numberKey = (number: string): string => number.replace(/\s+/g, "").toLowerCase();
+/** Deux numéros désignent-ils le même ordre ? Casse et espaces ignorés, suffixe compris. */
+export const sameNumber = (a: string, b: string): boolean => numberKey(a) === numberKey(b);
 
 // --- Validation du gabarit, à la lecture du profil ---
 
@@ -40,6 +59,8 @@ const PLACEHOLDER = /\{([^{}]*)\}/g;
 const FIELD_PLACEHOLDER = /^([A-Za-z_][A-Za-z0-9_]*)(?:\|([a-z]+))?$/;
 const TRANSFORM_PLACEHOLDER = /^transform:([a-z0-9][a-z0-9-]{0,63})$/;
 const MAX_TEMPLATE = 200;
+/** Longueur d'un titre ou d'un intertitre, au-delà de laquelle l'article n'est pas rendu (une transformation peut rendre n'importe quoi). */
+export const MAX_TITLE = 300;
 
 export interface PublishContext {
   assembly: AssemblyRules | undefined;
@@ -61,7 +82,7 @@ function templateErrors(templates: unknown, where: string, fields: string[], tra
         if (!transforms.includes(transform[1]!)) errors.push(`${where}/${index} : transformation inconnue « ${transform[1]} »`);
       } else if (!field) errors.push(`${where}/${index} : « {${inside}} » n'est ni un champ ni une transformation`);
       else if (!fields.includes(field[1]!)) errors.push(`${where}/${index} : « ${field[1]} » n'est pas un champ gardé avec le bloc (keyFields, extraKeyFields)`);
-      else if (field[2] !== undefined && field[2] !== "digits") errors.push(`${where}/${index} : filtre inconnu « ${field[2]} » (seul « digits » existe)`);
+      else if (field[2] !== undefined && field[2] !== "number") errors.push(`${where}/${index} : filtre inconnu « ${field[2]} » (seul « number » existe : le numéro sans sa marque)`);
     }
     if (template.replace(PLACEHOLDER, "").includes("{") || template.replace(PLACEHOLDER, "").includes("}")) errors.push(`${where}/${index} : accolade non fermée`);
     return errors;
@@ -106,7 +127,7 @@ export function publishErrors(publish: unknown, { assembly, transforms }: Publis
   const where = "/publish";
   if (!isObject(publish)) return [`${where} : un objet est attendu`];
   if (!assembly) return [`${where} : un gabarit publie des blocs et demande « assembly »`];
-  const unknown = Object.keys(publish).find((key) => !["source", "dateField", "languages"].includes(key));
+  const unknown = Object.keys(publish).find((key) => !["source", "dateField", "numberField", "languages"].includes(key));
   if (unknown !== undefined) return [`${where} : champ inconnu « ${unknown} »`];
   const fields = blockFields(assembly);
   const ids = transforms.map((transform) => transform.id);
@@ -117,6 +138,7 @@ export function publishErrors(publish: unknown, { assembly, transforms }: Publis
   if (badLanguage !== undefined) errors.push(`${where}/languages : « ${badLanguage} » n'est pas un code de langue (« ru », « fr », « en »)`);
   if (typeof publish.source !== "string" || !languages.includes(publish.source)) errors.push(`${where}/source : la langue source doit être l'une des langues du gabarit`);
   if (typeof publish.dateField !== "string" || !fields.includes(publish.dateField)) errors.push(`${where}/dateField : le champ de date doit être gardé avec le bloc (keyFields, extraKeyFields)`);
+  if (publish.numberField !== undefined && (typeof publish.numberField !== "string" || !fields.includes(publish.numberField))) errors.push(`${where}/numberField : le champ du numéro doit être gardé avec le bloc (keyFields, extraKeyFields)`);
   for (const [language, declared] of Object.entries(publish.languages)) {
     const at = `${where}/languages/${language}`;
     if (!isObject(declared) || Object.keys(declared).some((key) => !["title", "body", "categories"].includes(key))) {
@@ -129,6 +151,48 @@ export function publishErrors(publish: unknown, { assembly, transforms }: Publis
     errors.push(...categoryErrors(declared.categories, `${at}/categories`));
   }
   return errors;
+}
+
+// --- Titre d'un article déjà sur le site ---
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const titleForms = new WeakMap<PublishTemplate, RegExp[]>();
+
+/**
+ * Formes d'un titre d'ordre, tirées des modèles du gabarit dont le seul champ est le numéro (« Приказъ
+ * {number}. », « Приказ {number} », « Prikaz n° {number|number} »…) : le texte du modèle, le numéro à sa
+ * place, espaces et point final indifférents.
+ */
+function formsOf(template: PublishTemplate): RegExp[] {
+  const known = titleForms.get(template);
+  if (known) return known;
+  const field = template.numberField;
+  const models = field === undefined ? [] : Object.values(template.languages).flatMap((language) =>
+    [...language.title, ...language.body.flatMap((part) => (part.type === "heading" && "templates" in part ? part.templates : []))]);
+  const forms = [...new Set(models)].flatMap((model) => {
+    const placeholders = [...model.matchAll(PLACEHOLDER)];
+    if (placeholders.length !== 1 || FIELD_PLACEHOLDER.exec(placeholders[0]![1]!)?.[1] !== field) return [];
+    const literal = (text: string) => text.normalize("NFC").trim().split(/\s+/).filter(Boolean).map(escapeRegExp).join(String.raw`\s*`);
+    const before = literal(model.slice(0, placeholders[0]!.index));
+    const after = literal(model.slice(placeholders[0]!.index + placeholders[0]![0].length).replace(/\.\s*$/, ""));
+    return [new RegExp(String.raw`^\s*${before}\s*${NUMBER_MARK}?\s*(${NUMBER_BODY})\s*${after}\s*\.?\s*$`, "iu")];
+  });
+  titleForms.set(template, forms);
+  return forms;
+}
+
+/**
+ * Numéro d'un titre relevé sur le site, s'il a la FORME d'un titre d'ordre du gabarit ; null sinon : un
+ * chiffre dans un titre libre, ou un numéro noyé dans une phrase, ne rapproche rien. Rendu sans casse ni
+ * espace, pour être comparé (voir sameNumber).
+ */
+export function orderTitleNumber(template: PublishTemplate, title: string): string | null {
+  const text = title.normalize("NFC");
+  for (const form of formsOf(template)) {
+    const match = form.exec(text);
+    if (match) return numberKey(match[1]!);
+  }
+  return null;
 }
 
 // --- Rendu ---
@@ -144,7 +208,7 @@ export interface ArticleSource {
 export type RenderBlockerCode =
   | "unknown_language" | "missing_text" | "incomplete_text"
   | "translation_absent" | "translation_pending" | "translation_error" | "translation_stale"
-  | "no_title" | "no_heading" | "no_date" | "bad_date";
+  | "no_title" | "no_heading" | "title_too_long" | "no_date" | "bad_date";
 /** Ce qui empêche de rendre l'article d'une langue ; `detail` : champ, transformation ou langue en cause. */
 export interface RenderBlocker { code: RenderBlockerCode; detail: string }
 
@@ -167,6 +231,9 @@ export interface Article {
 export type RenderResult = { ok: true; article: Article } | { ok: false; blockers: RenderBlocker[] };
 
 type Resolved = { text: string } | { blocker: RenderBlocker } | null;
+
+/** Un titre tient sur une ligne : sauts de ligne, séparateurs et caractères de contrôle deviennent une espace. */
+const oneLine = (text: string): string => text.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
 
 /** Texte d'une transformation, s'il est à jour ; sinon ce qui manque. */
 function transformText(source: ArticleSource, id: string): { text: string } | { blocker: RenderBlocker } {
@@ -195,18 +262,18 @@ function resolveTemplates(templates: string[], source: ArticleSource): Resolved 
           blocker ??= found.blocker;
           return "";
         }
-        // Un titre tient sur une ligne.
-        return found.text.replace(/\s+/g, " ");
+        return oneLine(found.text);
       }
       const [, field, filter] = FIELD_PLACEHOLDER.exec(inside) ?? [];
-      const raw = (field === undefined ? "" : source.key[field] ?? "").trim();
-      const value = filter === "digits" ? /\d+/.exec(raw)?.[0] ?? "" : raw.replace(/\s+/g, " ");
+      const raw = oneLine(field === undefined ? "" : source.key[field] ?? "");
+      // « number » : le numéro sans sa marque, tel qu'il est écrit ; un champ qui n'a pas la forme d'un numéro ne donne rien.
+      const value = filter === "number" ? numberOf(raw) ?? "" : raw;
       if (value === "") missing = true;
       return value;
     });
     if (missing) continue;
     if (blocker) return { blocker };
-    if (text.trim() !== "") return { text: text.trim() };
+    if (oneLine(text) !== "") return { text: oneLine(text) };
   }
   return null;
 }
@@ -226,9 +293,11 @@ export function renderArticle(template: PublishTemplate, rules: AssemblyRules, l
   const declared: PublishLanguage | undefined = Object.hasOwn(template.languages, language) ? template.languages[language] : undefined;
   if (!declared) return { ok: false, blockers: [{ code: "unknown_language", detail: language }] };
   const blockers: RenderBlocker[] = [];
+  const tooLong = (found: Resolved): boolean => found !== null && "text" in found && found.text.length > MAX_TITLE;
   const title = resolveTemplates(declared.title, source);
   if (title === null) blockers.push({ code: "no_title", detail: language });
   else if ("blocker" in title) blockers.push(title.blocker);
+  else if (tooLong(title)) blockers.push({ code: "title_too_long", detail: language });
 
   const parts: ArticlePart[] = [];
   const html: string[] = [];
@@ -243,6 +312,8 @@ export function renderArticle(template: PublishTemplate, rules: AssemblyRules, l
         if (!("sameAsTitle" in part)) blockers.push({ code: "no_heading", detail: language });
       } else if ("blocker" in heading) {
         if (!("sameAsTitle" in part)) blockers.push(heading.blocker);
+      } else if (tooLong(heading)) {
+        blockers.push({ code: "title_too_long", detail: language });
       } else {
         parts.push({ type: "heading", text: heading.text });
         html.push(`<h2>${escapeText(heading.text)}</h2>`);

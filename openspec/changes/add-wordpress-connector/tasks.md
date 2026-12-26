@@ -22,6 +22,8 @@
 - [x] 4.4 Glossaire du profil joint aux traductions (fichier `glossary.json`, termes présents dans le texte, péremption) ; glossaire de départ de `prikaz`
 - [x] 4.5 Écran des blocs : transformation retirée sans colonne (volet replié, suppression d'un résultat), pages manquantes relançables ; cadre appliqué une page sur deux
 
+- [x] 4.6 Constats des revues (sécurité, fichier par fichier) : identifiant de la liaison vérifié sur le site visé, statut relu et confirmation `online`, jeton lié à l'origine et au compte, adresses neutralisées, numéro du champ et forme du titre, reprise par intention, lien identifié par sa clé ; faux site fidèle à un réseau (identifiants par site, article programmé, auto-intégration)
+
 ## 5. Vérification
 
 - [ ] 5.1 `npm test`, typecheck, `openspec validate --strict`, revue de sécurité et revue fichier par fichier avant fusion

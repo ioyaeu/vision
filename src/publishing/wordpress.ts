@@ -9,7 +9,7 @@ import { isObject } from "../shared/guards.ts";
 
 export type WordPressErrorCode =
   | "invalid_address" | "unreachable" | "timeout" | "auth" | "forbidden" | "not_found" | "quota" | "server"
-  | "refused" | "redirect" | "invalid_response";
+  | "refused" | "redirect" | "invalid_response" | "changed";
 
 /** Erreur à rendre telle quelle : son message est écrit ici, il ne porte ni jeton ni texte venu du site. */
 export class WordPressError extends Error {
@@ -79,6 +79,7 @@ export interface WordPressAccess {
 
 export interface RemotePost {
   id: number;
+  /** Titre en clair : les entités du titre gardé par le site (« &#039; », « &amp; ») sont décodées, pour le comparer et le montrer en texte. */
   title: string;
   status: string;
   /** Date de publication, heure du site, sans fuseau. */
@@ -89,6 +90,8 @@ export interface RemotePost {
   link?: string;
 }
 export interface PostFields { title: string; content: string; date: string; categories: number[] }
+/** Ce que l'appelant a lu de l'article avant de décider de l'écrire : s'il a changé depuis, rien n'est écrit. */
+export interface PostGuard { status: string; modified: string }
 
 export interface WordPressClient {
   /** Compte reconnu sur ce site et ses rôles ; rien n'est écrit. */
@@ -100,8 +103,15 @@ export interface WordPressClient {
   getPost(sitePath: string, id: number, signal?: AbortSignal): Promise<RemotePost | null>;
   /** Toujours en brouillon, commentaires et rétroliens fermés. */
   createPost(sitePath: string, fields: PostFields, signal?: AbortSignal): Promise<RemotePost>;
-  /** Titre, contenu, date, rubriques, commentaires fermés ; le statut n'est jamais touché. */
-  updatePost(sitePath: string, id: number, fields: PostFields, signal?: AbortSignal): Promise<RemotePost>;
+  /**
+   * Titre, contenu, rubriques, commentaires fermés ; le statut n'est jamais envoyé. L'article est relu juste
+   * avant l'écriture : s'il n'est plus tel que l'appelant l'a vu (`seen`), erreur « changed » et rien n'est
+   * écrit. La date n'est envoyée qu'à un brouillon : sur un article programmé, une date passée le mettrait
+   * en ligne ; sur un article en ligne, elle le redaterait.
+   */
+  updatePost(sitePath: string, id: number, fields: PostFields, seen: PostGuard, signal?: AbortSignal): Promise<RemotePost>;
+  /** Brouillons du site, du plus récemment modifié au plus ancien (cent au plus) ; rien n'est écrit. */
+  findDrafts(sitePath: string, signal?: AbortSignal): Promise<RemotePost[]>;
   /** Articles de ces rubriques publiés (ou prévus, ou en brouillon) à ce jour (« AAAA-MM-JJ »). */
   findPosts(sitePath: string, query: { categories: number[]; day: string }, signal?: AbortSignal): Promise<RemotePost[]>;
   /** Brouillon provisoire créé sur le site cible et relié à l'article source par le module de langues. */
@@ -109,8 +119,8 @@ export interface WordPressClient {
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
-/** Entités d'un nom rendu par le site (« &amp; », « &#8217; ») : décodées pour comparer deux noms, jamais pour afficher du HTML. */
-const decodeEntities = (text: string): string => text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body: string) => {
+/** Entités d'un nom ou d'un titre rendu par le site (« &amp; », « &#8217; ») : décodées une fois, pour comparer ou montrer en texte, jamais pour afficher du HTML. */
+export const decodeEntities = (text: string): string => text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body: string) => {
   if (body[0] !== "#") return ENTITIES[body.toLowerCase()] ?? whole;
   const code = body[1]!.toLowerCase() === "x" ? Number.parseInt(body.slice(2), 16) : Number.parseInt(body.slice(1), 10);
   return Number.isInteger(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
@@ -228,16 +238,18 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
       if (url.origin === base.origin) link = url.href;
     } catch { /* adresse illisible : pas de lien */ }
     return {
-      id: value.id, title: typeof title === "string" ? title : "", status: typeof value.status === "string" ? value.status : "",
+      id: value.id, title: typeof title === "string" ? decodeEntities(title) : "", status: typeof value.status === "string" ? value.status : "",
       date: typeof value.date === "string" ? value.date : "", modified: typeof modified === "string" ? modified : "",
       ...(link !== undefined && { link }),
     };
   }
 
-  const writable = (fields: PostFields) => ({
-    title: fields.title, content: fields.content, date: fields.date, categories: fields.categories,
-    comment_status: "closed", ping_status: "closed",
+  /** Sans date ni statut : ce qui peut s'écrire sur un article quel que soit son statut. */
+  const content = (fields: PostFields) => ({
+    title: fields.title, content: fields.content, categories: fields.categories, comment_status: "closed", ping_status: "closed",
   });
+  const readPost = async (sitePath: string, id: number, signal?: AbortSignal): Promise<RemotePost> =>
+    toPost(await call("GET", address(sitePath, `wp/v2/posts/${id}`, { context: "edit", _fields: POST_FIELDS }), undefined, signal));
 
   return {
     async me(sitePath, signal) {
@@ -263,7 +275,7 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
 
     async getPost(sitePath, id, signal) {
       try {
-        return toPost(await call("GET", address(sitePath, `wp/v2/posts/${id}`, { context: "edit", _fields: POST_FIELDS }), undefined, signal));
+        return await readPost(sitePath, id, signal);
       } catch (error) {
         if (error instanceof WordPressError && error.code === "not_found") return null;
         throw error;
@@ -271,11 +283,24 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
     },
 
     async createPost(sitePath, fields, signal) {
-      return toPost(await call("POST", address(sitePath, "wp/v2/posts"), { ...writable(fields), status: "draft" }, signal));
+      return toPost(await call("POST", address(sitePath, "wp/v2/posts"), { ...content(fields), date: fields.date, status: "draft" }, signal));
     },
 
-    async updatePost(sitePath, id, fields, signal) {
-      return toPost(await call("POST", address(sitePath, `wp/v2/posts/${id}`), writable(fields), signal));
+    async updatePost(sitePath, id, fields, seen, signal) {
+      // Relu au plus près de l'écriture : c'est ce statut-là, pas un statut supposé, qui décide de ce qui part.
+      const current = await readPost(sitePath, id, signal);
+      if (current.status !== seen.status || current.modified !== seen.modified) {
+        throw new WordPressError("changed", "L'article a changé sur le site pendant l'envoi (statut ou modification) : rien n'a été écrit. Relancez l'envoi.");
+      }
+      return toPost(await call("POST", address(sitePath, `wp/v2/posts/${id}`), { ...content(fields), ...(current.status === "draft" && { date: fields.date }) }, signal));
+    },
+
+    async findDrafts(sitePath, signal) {
+      const value = await call("GET", address(sitePath, "wp/v2/posts", {
+        context: "edit", _fields: POST_FIELDS, per_page: 100, status: "draft", orderby: "modified", order: "desc",
+      }), undefined, signal);
+      if (!Array.isArray(value)) throw invalid("articles");
+      return value.map(toPost);
     },
 
     async findPosts(sitePath, { categories, day }, signal) {

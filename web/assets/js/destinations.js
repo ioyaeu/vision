@@ -14,6 +14,7 @@ export function createDestinationsSection(ctx) {
   const locale = ctx.locale;
   let destroyed = false;
   let editing = null; // identifiant de la destination en cours de modification, ou « new »
+  let tokenCleared = null; // destination dont la modification vient d'effacer le jeton : à dire une fois sur sa carte
 
   const cards = h("div", { class: "prefs__cards" });
   const addButton = h("button", { type: "button", class: "btn", text: t("destinations.add"), dataset: { key: "destination-add" }, onclick: () => {
@@ -84,8 +85,11 @@ export function createDestinationsSection(ctx) {
       save.disabled = true;
       message.classList.remove("is-error");
       try {
-        if (destination) await api.updateDestination(destination.id, body);
-        else await api.createDestination(body);
+        if (destination) {
+          // Adresse ou compte modifiés : le service a effacé le jeton, qui avait été saisi pour l'ancien site.
+          const saved = await api.updateDestination(destination.id, body);
+          tokenCleared = saved?.tokenCleared ? destination.id : null;
+        } else await api.createDestination(body);
         if (destroyed) return;
         editing = null;
         await load();
@@ -129,6 +133,7 @@ export function createDestinationsSection(ctx) {
           ].filter(Boolean).join(" · ") }))))
         : h("p", { class: "field__help", text: t("destinations.sites.none") }),
       destination.publications > 0 ? h("p", { class: "field__help", text: t("destinations.publications", { count: destination.publications }) }) : null,
+      tokenCleared === destination.id ? h("p", { class: "notice notice--warning", role: "status", dataset: { key: `destination-token-cleared-${destination.id}` }, text: t("destinations.token.cleared") }) : null,
       h("div", { class: "prefs__keybox" }, status, tokenForm),
       h("div", { class: "prefs__actions" }, testButton,
         h("button", { type: "button", class: "btn", text: t("destinations.edit"), "aria-label": t("destinations.edit.label", { name: destination.name }), dataset: { key: `destination-edit-${destination.id}` }, onclick: () => {
@@ -189,12 +194,15 @@ export function createDestinationsSection(ctx) {
         const result = await api.testDestination(destination.id);
         const lines = (result.sites ?? []).map((site) => h("li", { dir: "auto", text: [
           site.language || t("destinations.site.main"),
-          site.ok ? (site.roles.length > 0 ? t("destinations.test.roles", { roles: site.roles.join(", ") }) : t("destinations.test.noRole")) : site.message ?? site.code,
+          [site.ok ? (site.roles.length > 0 ? t("destinations.test.roles", { roles: site.roles.join(", ") }) : t("destinations.test.noRole")) : site.message ?? site.code,
+            // Correspondance chemin ↔ identifiant de site : prouvée, non vérifiée ou contradictoire.
+            site.blog ? t(`destinations.test.blog.${site.blog}`) : null].filter(Boolean).join(" · "),
         ].join(" : ") }));
         content = h("div", { class: `notice ${result.ok ? "notice--success" : "notice--error"}` },
           h("p", { class: "notice__title", text: result.ok ? t("destinations.test.ok", { account: result.account ?? destination.account }) : t("destinations.test.failed") }),
           result.message ? h("p", { text: result.message }) : null,
-          lines.length > 0 ? h("ul", {}, lines) : null);
+          lines.length > 0 ? h("ul", {}, lines) : null,
+          result.blogIds && result.blogIds !== "verified" ? h("p", { dataset: { key: "destination-test-blogs" }, text: t(`destinations.test.blogIds.${result.blogIds}`) }) : null);
       } catch (error) {
         content = h("p", { class: "notice notice--error", text: errorMessage(t, error) });
       }
@@ -232,6 +240,7 @@ export function createDestinationsSection(ctx) {
       loadError.hidden = true;
       clear(cards).append(...destinations.map((destination) => (editing === destination.id ? form(destination) : card(destination))));
       if (editing === "new") cards.append(form(null));
+      tokenCleared = null;
       if (destinations.length === 0 && editing !== "new") cards.append(h("p", { class: "field__help", text: t("destinations.none") }));
       addButton.hidden = editing !== null;
     } catch (error) {

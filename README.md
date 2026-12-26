@@ -261,10 +261,21 @@ identifiant de site, et au besoin des rubriques propres à ce site (« Mère > F
 Le mot de passe d'application du compte se saisit à part. Il est chiffré par le même coffre que
 les clés d'API (AES-256-GCM, clé maître de `VISION_SECRET_KEY` ou de `secret.key`) ; il n'est
 jamais rendu par l'API, jamais journalisé, et ne quitte le service que vers l'hôte de sa
-destination, en en-tête d'authentification. Tant qu'il n'y a pas de comptes, une destination et
-son jeton ne se règlent que depuis le poste qui héberge le service. « Tester la connexion »
+destination, en en-tête d'authentification. Il est **lié à l'origine du site et au compte** pour
+lesquels il a été saisi : modifier l'adresse (schéma, hôte ou port) ou le compte d'une destination
+efface le jeton dans la même écriture, la réponse le dit (`tokenCleared`) et l'écran affiche
+« Jeton à ressaisir » ; l'origine et le compte entrent en outre dans les données authentifiées du
+chiffré, si bien qu'un jeton ne se déchiffre pas pour une autre adresse, même changée directement
+dans la base (il est alors dit illisible, et rien n'est envoyé). Un jeton enregistré avant cette
+règle est dans ce cas : il se ressaisit une fois. Tant qu'il n'y a pas de comptes, une destination
+et son jeton ne se règlent que depuis le poste qui héberge le service. « Tester la connexion »
 interroge chaque site (`users/me`) et affiche le compte reconnu et ses rôles, ou la cause de
-l'échec ; rien n'est écrit sur le site. Supprimer une destination à laquelle des articles sont
+l'échec ; rien n'est écrit sur le site. Il dit aussi, pour chaque langue, où en est la
+correspondance entre le chemin du site et son identifiant dans le réseau : **vérifiée** (une
+liaison aboutie l'a prouvée), **non vérifiée** (aucune route du site ne la donne sans y écrire ;
+elle est contrôlée à la première liaison, et si elle est fausse l'envoi est refusé sans rien
+écrire), ou **contradictoire** (deux langues sur le même identifiant avec deux chemins, ou
+l'inverse : le test échoue). Supprimer une destination à laquelle des articles sont
 rattachés demande une seconde confirmation : seuls les liens gardés par l'application sont
 oubliés, rien n'est supprimé sur le site.
 
@@ -280,35 +291,68 @@ site (titre, texte commun, séparateur, intertitre, texte de la langue), avec «
 article existant » et « Oublier le lien ». « Publier en brouillon tous les blocs prêts » liste
 d'abord ce qui partira et ce qui est bloqué. Garde-fous :
 
-- **toujours en brouillon** : l'application ne met jamais un article en ligne ; une mise à jour ne
-  touche pas au statut ; commentaires et rétroliens sont fermés ;
+- **créé en brouillon, jamais mis en ligne** : l'application crée des brouillons et n'envoie
+  jamais de statut ; commentaires et rétroliens sont fermés ;
+- **aucune écriture sur un statut supposé** : avant toute mise à jour, l'article est relu sur le
+  site, et relu encore juste avant l'écriture (s'il a changé entre-temps, rien n'est écrit). La
+  date n'est envoyée qu'à un brouillon : sur un article programmé, une date passée le mettrait en
+  ligne. Remplacer le contenu d'un article **en ligne, programmé, privé ou en attente** demande
+  une confirmation à part (`online`), redemandée **à chaque envoi** ; l'écran le dit alors sans
+  détour (« Cet article est en ligne : son contenu public sera remplacé »), le bouton aussi
+  (« Remplacer le contenu en ligne sur … »), et sa date comme son statut ne changent jamais.
+  « Publier en brouillon tous les blocs prêts » nomme ces articles un à un et ne les envoie
+  qu'avec leur case cochée ;
+- **aucune écriture sur un identifiant non vérifié** : l'identifiant que rend le module de langues
+  n'est pas cru sur parole. L'article qu'il désigne **sur le site visé** doit être le brouillon
+  provisoire tout juste créé (brouillon, titré « From ru: <titre source> » ou comme l'article
+  source, modifié à l'instant) ; sinon l'envoi est refusé, rien n'est écrit, et le message nomme
+  le réglage en cause (chemin et identifiant de site de la langue). Sur un réseau, chaque site
+  numérote ses articles à part : avec un identifiant de site mal saisi, le même numéro désigne
+  ailleurs un autre article, parfois en ligne. Un article du site n'appartient qu'à un bloc : il
+  ne se rattache pas à un second ;
 - **texte inoffensif** : tout texte venu d'un document ou d'un modèle est échappé avant d'entrer
   dans l'article, crochets compris (`&#91;`, `&#93;`) : un code de thème ou de module écrit entre
-  crochets serait sinon exécuté par le site. Le corps n'est fait que de `<p>`, `<hr />` et `<h2>` ;
+  crochets serait sinon exécuté par le site. Une adresse web y est écrite `https:&#47;&#47;…` :
+  elle se lit de la même façon, mais le site n'y reconnaît plus une adresse à embarquer (une
+  adresse seule dans son paragraphe devient sinon une vidéo ou un cadre). Le corps n'est fait que
+  de `<p>`, `<hr />` et `<h2>`. Un titre tient sur une ligne, sans caractère de contrôle, en 300
+  caractères au plus ; au-delà, la langue est bloquée avec la raison ;
 - **sans doublon** : republier met l'article à jour. Avant une première création, le site est
-  interrogé : un article de même numéro et de même jour dans la rubrique est proposé au
-  rattachement, rien n'est créé à sa place. Un article rattaché n'est modifié qu'après une
-  confirmation distincte ;
-- **rien n'est écrasé en silence** : avant une mise à jour, l'article est relu sur le site ; s'il y
-  a été modifié depuis le dernier envoi, il faut le confirmer ;
+  interrogé. Le numéro d'un ordre vient du champ du bloc que le gabarit désigne (`numberField`),
+  jamais d'un titre libre, et garde son suffixe (« 7а » n'est pas « 7 ») ; un article du site n'est
+  rapproché que si son titre a la **forme** d'un titre d'ordre du gabarit (« Приказъ № … »,
+  « Приказ № … », « Prikaz n° … », « Prikaz No. … »), avec le même numéro complet et le même jour.
+  Un bloc sans numéro ne se rapproche que d'un titre identique, le même jour. Deux issues, au
+  choix : **rattacher** l'article trouvé, ou **créer quand même** (confirmation `createAnyway`).
+  Un article rattaché n'est modifié qu'après une confirmation distincte ;
+- **rien n'est écrasé en silence** : s'il a été modifié sur le site depuis le dernier envoi, il
+  faut le confirmer. Il en va de même d'un brouillon provisoire repris à la main entre deux essais
+  (complété, mis en ligne, programmé) ; supprimé, il est signalé disparu ;
 - **date de l'ordre** : `JJ/MM/AAAA` devient la date de publication, à midi. Absente ou illisible,
   la publication est refusée : aucune date n'est inventée ;
 - **confirmations explicites** : bloc incertain, page non relue, rubrique à créer sur le site,
-  écrasement — chacune est une case à cocher, le bouton par défaut est « Annuler », et le premier
+  écrasement, contenu qui n'est plus un brouillon, création malgré un équivalent — chacune est une case à cocher, le bouton par défaut est « Annuler », et le premier
   envoi de l'écran se fait par un bouton qui nomme la destination (« Envoyer à … ») ;
 - **langues reliées** : l'article de la langue source est créé d'abord ; les autres sont créés à
   partir de lui par le module Multisite Language Switcher, puis mis à jour. Tant que l'article
   source n'existe pas, les autres langues attendent. Si le module manque ou refuse, l'article est
-  créé quand même et la liaison est signalée « à faire à la main » ;
-- **reprise** : l'état est enregistré à chaque étape. Après un échec ou un arrêt du service, la
-  demande reprend là où elle en était ; un brouillon provisoire est repris, jamais recréé.
+  créé quand même et la liaison est signalée « à faire à la main ». S'il répond que la traduction
+  existe déjà, aucun article non relié n'est créé : le brouillon lié est retrouvé, ou l'envoi
+  s'arrête avec une erreur qui invite à rattacher ;
+- **reprise** : l'état est enregistré à chaque étape, et l'intention de liaison est écrite
+  **avant** l'appel au module. Après un échec, une réponse perdue ou un arrêt du service, la
+  reprise cherche d'abord sur le site cible le brouillon provisoire de l'essai (créé depuis) et
+  poursuit sur lui ; il n'est jamais recréé, et aucun brouillon « From … » ne reste orphelin.
 
 Les publications passent par la file, après les essais de pages et les transformations, une à la
 fois ; la pause les retient, elles s'annulent, un arrêt les remet en attente. Lire l'état d'un
 document n'appelle jamais le site : « Actualiser depuis le site » le fait, sur demande, pour
 relever le statut des articles et voir ceux qui ont été modifiés ou supprimés. Supprimer un
 document ou une page oublie les liens correspondants, sans rien supprimer sur le site ; un
-article dont le bloc n'existe plus (en-tête corrigé) est listé à part.
+article dont le bloc n'existe plus (en-tête corrigé) est listé à part. Chaque lien a sa propre
+clé : « Oublier » un lien orphelin oublie celui-là, jamais celui du bloc qui porte aujourd'hui
+le même identifiant. Rattacher un article est refusé tant qu'un envoi attend ou tourne pour le
+même bloc.
 
 ### Préparer les images : rotation et cadre
 
@@ -370,16 +414,17 @@ elle a changé depuis, un bandeau le dit.
 | `POST /documents/:id/blocks/:blockId/transforms/:transformId/cancel` | annule une transformation en attente ou en cours |
 | `DELETE /documents/:id/blocks/:blockId/transforms/:transformId` | efface le résultat gardé d'une transformation, déclarée ou retirée du profil ; `409 conflict` si elle attend ou tourne, `404` sans résultat |
 | `GET /destinations`, `POST /destinations` | destinations de publication ; corps `{"name", "baseUrl", "account", "sites": {"<langue>": {"path", "blogId", "categories"?}}}` ; `baseUrl` en HTTPS ; le jeton n'est jamais rendu (`token: {present, updatedAt?, unreadable?}`) |
-| `PUT /destinations/:id`, `DELETE /destinations/:id[?publications=forget]` | modifie ou supprime ; `409 destination_in_use` si des articles y sont rattachés, sauf `publications=forget` (les liens sont oubliés, rien n'est supprimé sur le site) |
+| `PUT /destinations/:id`, `DELETE /destinations/:id[?publications=forget]` | modifie ou supprime ; si l'origine de l'adresse ou le compte changent, le jeton est effacé et la réponse porte `tokenCleared: true` ; `409 destination_in_use` si des articles y sont rattachés, sauf `publications=forget` (les liens sont oubliés, rien n'est supprimé sur le site) |
 | `PUT /destinations/:id/token`, `DELETE /destinations/:id/token` | enregistre (`{"token": "…"}`) ou supprime le mot de passe d'application ; comme toute écriture d'une destination, depuis le poste du service seulement |
-| `POST /destinations/:id/test` | compte reconnu et rôles sur chaque site (`{ok, account, sites: [{language, path, ok, roles \| code, message}]}`) ; rien n'est écrit sur le site |
+| `POST /destinations/:id/test` | compte reconnu et rôles sur chaque site (`{ok, account, blogIds, sites: [{language, path, ok, blog, roles \| code, message}]}`) ; `blog` et `blogIds` : correspondance chemin ↔ identifiant de site `verified`, `unverified` ou `conflict` (`ok` est alors faux) ; rien n'est écrit sur le site |
 | `GET /documents/:id/publication[?destination=<id>]` | par bloc et par langue : `state`, titre qui serait envoyé, `blockers`, état de la traduction, article connu, dernière issue non aboutie ; `orphans`, `counts` ; n'appelle jamais le site ; `404 no_publish` si le profil ne publie pas |
 | `POST /documents/:id/publication/refresh` | `{"destinationId"}` : relève sur le site le statut et la date de modification des articles connus, puis rend le même état |
 | `GET /documents/:id/blocks/:blockId/publication/:lang/preview` | le titre, le HTML, la date et les rubriques qui seraient envoyés, et `parts` (les mêmes parties en texte seul) ; `409 not_ready` avec les raisons |
-| `POST /documents/:id/blocks/:blockId/publish` | met en file : `{"destinationId", "languages"?, "confirm"?: {"uncertain"?, "unreviewed"?, "overwrite"?, "createCategories"?, "attach"?}}` ; `202`, `409 confirmation_required` (bloc incertain, page non relue), `409 nothing_to_publish`, `409 no_token` ; `…/publish/cancel` annule |
-| `POST /documents/:id/publish` | tous les blocs prêts, tout ou rien par bloc : `{queued, skipped}` avec les raisons ; `202` si quelque chose part, `200` sinon |
-| `POST /documents/:id/blocks/:blockId/publication/:lang/attach` | `{"destinationId", "postId"}` : rattache un article existant, sans le modifier |
-| `DELETE /documents/:id/blocks/:blockId/publication/:lang` | oublie le lien côté application ; rien n'est supprimé sur le site |
+| `POST /documents/:id/blocks/:blockId/publish` | met en file : `{"destinationId", "languages"?, "confirm"?: {"uncertain"?, "unreviewed"?, "overwrite"?, "createCategories"?, "attach"?, "online"?, "createAnyway"?}}` (`attach` et `createAnyway` s'excluent) ; `202`, `409 confirmation_required` (bloc incertain, page non relue, article connu qui n'est plus un brouillon : `details.confirm` nomme ce qui manque, `details.online` les langues et leur statut), `409 nothing_to_publish`, `409 no_token` ; `…/publish/cancel` annule |
+| `POST /documents/:id/publish` | tous les blocs prêts, tout ou rien par bloc : `{queued, skipped}` avec les raisons (`online` : un article du bloc n'est plus un brouillon et `confirm.online` manque) ; `202` si quelque chose part, `200` sinon |
+| `POST /documents/:id/blocks/:blockId/publication/:lang/attach` | `{"destinationId", "postId"}` : rattache un article existant, sans le modifier ; `409 conflict` si un envoi attend ou tourne pour ce bloc, `409 article_in_use` si l'article est déjà celui d'un autre bloc |
+| `DELETE /documents/:id/blocks/:blockId/publication/:lang` | oublie le lien du bloc courant, côté application ; rien n'est supprimé sur le site |
+| `DELETE /documents/:id/publications/:linkId` | oublie ce lien-là, par sa propre clé (`article.id`, `orphans[].id`) : la seule façon d'oublier un lien dont le bloc n'existe plus |
 | `POST /pages/lookup` | `{"sha256": [...]}` (1000 au plus) : pages déjà connues par l'empreinte de leur image, avec leur document, son profil et sa cible, sans donnée extraite |
 | `GET /jobs` | résumé des travaux et `total` ; filtres `state`, `reviewed=true\|false`, `document=<id>`, `q=<texte>` ; `limit` (1 à 1000) et `offset` facultatifs |
 | `GET /jobs/:id` | la page et son essai retenu : état, avancement, extraction, relectures, différence ; `attempts` : résumé de tous ses essais, sans données (identifiant, cible, état, erreurs, durée, date, `retained`) ; `retainedAttemptId` ; `preparation` de la page et, dans `extraction`, celle avec laquelle elle a été lue et `context`, la provenance du contexte de la page précédente (`{"data": "review" \| "extraction" \| null, "tail": "review" \| "extraction" \| "transcription" \| null}`, sans aucune donnée) |
@@ -773,10 +818,10 @@ propre à un profil n'est dans le code.
 
 ```json
 "publish": {
-  "source": "ru", "dateField": "date",
+  "source": "ru", "dateField": "date", "numberField": "number",
   "languages": {
     "fr": {
-      "title": ["Prikaz n° {number|digits}", "{transform:title-fr}"],
+      "title": ["Prikaz n° {number|number}", "{transform:title-fr}"],
       "body": [
         { "type": "text", "field": "text_old" }, { "type": "separator" },
         { "type": "heading", "sameAsTitle": true }, { "type": "text", "transform": "fr" }
@@ -788,11 +833,15 @@ propre à un profil n'est dans le code.
 ```
 
 Un titre ou un intertitre est une liste de modèles essayés dans l'ordre : le premier dont tous
-les champs ont une valeur est retenu. Un modèle cite un champ gardé avec le bloc (`{number}`), ses
-seuls chiffres (`{number|digits}`) ou le résultat d'une transformation (`{transform:title-fr}`).
+les champs ont une valeur est retenu. Un modèle cite un champ gardé avec le bloc (`{number}`), son
+numéro sans sa marque (`{number|number}` : « № 7а » donne « 7а », suffixe compris ; un champ qui n'a
+pas la forme d'un numéro ne donne rien, et le modèle suivant s'applique) ou le résultat d'une
+transformation (`{transform:title-fr}`).
 Les parties du corps sont, dans l'ordre : un texte du bloc (`field` : le texte assemblé ou un texte
 de `extraTextFields`) ou d'une transformation (`transform`), un séparateur, un intertitre.
-`source` est la langue créée d'abord ; `dateField` le champ qui porte la date ; les rubriques sont
+`source` est la langue créée d'abord ; `dateField` le champ qui porte la date ; `numberField`
+(facultatif) le champ qui porte le numéro du bloc : c'est de lui, et des modèles de titre qui ne
+citent que lui, que vient le rapprochement avec un article déjà sur le site ; les rubriques sont
 désignées par leur nom (`parent` : le nom de leur rubrique mère). Le gabarit est validé au
 chargement : un champ, une transformation ou une forme inconnus empêchent le service de démarrer,
 avec une erreur qui nomme le profil et le point en cause. Une langue dont un texte manque, est

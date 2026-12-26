@@ -2,6 +2,11 @@
 // et par langue, demandes mises en file, et leur traitement (brouillon, mise à jour, rattachement,
 // liaison des langues). Le jeton ne sort d'ici que vers le site de sa destination : jamais dans une
 // réponse, un journal ni un message d'erreur. Lire un état n'appelle jamais le site.
+// Règle des écritures sur le site : aucune ne part d'un identifiant non vérifié ni d'un statut supposé.
+// Un article n'est mis à jour qu'après avoir été relu, par son identifiant, sur le site visé ; un
+// identifiant rendu par le module de langues n'est écrit que si l'article qu'il désigne là est bien le
+// brouillon provisoire attendu ; hors brouillon, le contenu n'est remplacé qu'avec la confirmation
+// « online », à chaque envoi, et ni date ni statut ne partent.
 import { blockKeys } from "../assembly/index.ts";
 import type { PageRef } from "../assembly/index.ts";
 import { VaultError, decrypt, encrypt } from "../secrets/vault.ts";
@@ -11,7 +16,7 @@ import type {
   BlockStore, DestinationSite, DocumentBlock, DocumentBlocks, NewDestination, Profile, Publication, PublicationStore, PublishCategory, PublishConfirm,
   PublishJob, PublishOutcome, PublishTemplate, StoredDestination,
 } from "../types.ts";
-import { renderArticle, titleNumber } from "./template.ts";
+import { numberOf, orderTitleNumber, renderArticle, sameNumber } from "./template.ts";
 import type { Article, ArticlePart, RenderBlocker } from "./template.ts";
 import { WordPressError, checkBaseUrl, checkSitePath, createWordPressClient } from "./wordpress.ts";
 import type { RemotePost, WordPressAccess, WordPressClient } from "./wordpress.ts";
@@ -48,14 +53,28 @@ export interface DestinationView extends NewDestination {
   /** Nombre d'articles connus rattachés à cette destination. */
   publications: number;
   updatedAt: string;
+  /** Réponse à une modification : l'origine ou le compte ont changé, le jeton enregistré a été effacé et doit être ressaisi. */
+  tokenCleared?: true;
 }
+/**
+ * Correspondance entre le chemin d'un site et son identifiant dans le réseau (`blogId`). Aucune route du
+ * site ne la donne sans écrire : elle est « verified » quand une liaison aboutie l'a prouvée (le brouillon
+ * créé pour cet identifiant a été retrouvé à ce chemin), « conflict » quand deux langues se contredisent
+ * (même identifiant sous deux chemins, ou même chemin pour deux identifiants), « unverified » sinon.
+ */
+export type BlogCheck = "verified" | "unverified" | "conflict";
 export type ConnectionTest =
-  | { ok: boolean; account?: string; sites: { language: string; path: string; ok: boolean; roles?: string[]; code?: string; message?: string }[] }
+  | {
+    ok: boolean; account?: string; blogIds: BlogCheck;
+    sites: { language: string; path: string; ok: boolean; blog?: BlogCheck; roles?: string[]; code?: string; message?: string }[];
+  }
   | { ok: false; code: string; message: string };
 
 export type CellState =
   | "to_translate" | "translating" | "translation_stale" | "ready" | "draft" | "online" | "modified" | "attached" | "blocked";
 export interface ArticleView {
+  /** Clé du lien : c'est par elle qu'il s'oublie. */
+  id?: number;
   postId: number; status?: string; link?: string; attached: boolean; provisional: boolean; linked: boolean | null; sentAt?: string;
 }
 export interface LanguageCell {
@@ -94,7 +113,7 @@ export interface PublicationOverview {
   destinationId: number | null;
   blocks: BlockPublication[];
   /** Articles connus dont le bloc n'existe plus (en-tête corrigé, page retirée) : à oublier ou à rattacher à la main. */
-  orphans: { blockId: string; language: string; postId: number; link?: string; destinationId: number }[];
+  orphans: { id?: number; blockId: string; language: string; postId: number; link?: string; destinationId: number }[];
   counts: { blocks: number; published: number };
 }
 export interface ArticlePreview { language: string; title: string; html: string; date: string; categories: PublishCategory[]; parts: ArticlePart[] }
@@ -118,7 +137,10 @@ export interface Publishing {
   requestAll(documentId: number, body: unknown): { queued: { blockId: string; languages: string[] }[]; skipped: { blockId: string; reasons: { code: string; detail?: string }[] }[] };
   cancel(documentId: number, blockId: string): boolean;
   attach(documentId: number, blockId: string, language: string, body: unknown, signal?: AbortSignal): Promise<LanguageCell>;
+  /** Oublie le lien du bloc COURANT de cet identifiant ; un lien orphelin s'oublie par sa clé (forgetRecord). */
   forget(documentId: number, blockId: string, language: string): boolean;
+  /** Oublie ce lien-là, désigné par sa propre clé, que son bloc existe encore ou non. */
+  forgetRecord(documentId: number, recordId: number): boolean;
   /** Relève sur le site le statut et la date de modification des articles connus ; rien n'est écrit sur le site. */
   refresh(documentId: number, body: unknown, signal?: AbortSignal): Promise<PublicationOverview>;
   /** Traite une demande prise dans la file : une issue par langue. Lève seulement sur annulation ou erreur interne. */
@@ -130,9 +152,17 @@ const MAX_SITES = 20;
 const MIN_TOKEN = 8;
 const MAX_TOKEN = 512;
 const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
-const CONFIRM_KEYS = ["uncertain", "unreviewed", "overwrite", "createCategories", "attach"] as const;
+const CONFIRM_KEYS = ["uncertain", "unreviewed", "overwrite", "createCategories", "attach", "online", "createAnyway"] as const;
 const REFRESH_AT_ONCE = 4;
-const tokenName = (id: number) => `destination-token:${id}`;
+/** Marge entre l'horloge de ce poste et celle du site, pour juger qu'un brouillon vient d'être créé. */
+const RECENT_MS = 60 * 60 * 1000;
+/**
+ * Nom du jeton dans le coffre : il entre dans les données authentifiées du chiffré, avec l'origine
+ * (schéma, hôte, port) et le compte pour lesquels le jeton a été saisi. Un chiffré ne se lit donc pas pour
+ * une autre origine ni un autre compte, même si l'adresse est changée directement dans la base.
+ */
+const tokenName = (destination: Pick<StoredDestination, "id" | "baseUrl" | "account">) =>
+  `destination-token:${JSON.stringify([destination.id, new URL(destination.baseUrl).origin, destination.account])}`;
 const invalid = (message: string) => new PublishingError(400, "invalid_request", message);
 const TRANSLATION_STATES: Record<string, NonNullable<LanguageCell["translation"]>> = {
   translation_absent: "absent", translation_pending: "pending", translation_error: "error", translation_stale: "stale",
@@ -183,10 +213,27 @@ function readConfirm(value: unknown): PublishConfirm {
     if (typeof value[key] !== "boolean") throw invalid(`« confirm.${key} » vaut true ou false.`);
     if (value[key]) confirm[key] = true;
   }
+  if (confirm.attach && confirm.createAnyway) throw invalid("« confirm.attach » et « confirm.createAnyway » s'excluent : rattacher l'article trouvé, ou en créer un autre.");
   return confirm;
 }
 
 const sameTitle = (a: string, b: string) => a.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase() === b.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+
+/** Date de modification rendue par le site (temps universel, sans fuseau) ; NaN si elle ne se lit pas. */
+const gmt = (text: string): number => Date.parse(/(?:Z|[+-]\d\d:?\d\d)$/.test(text) ? text : `${text}Z`);
+
+/**
+ * Titre d'un brouillon provisoire créé par le module de langues à partir de l'article source : « From
+ * <langue> : <titre source> » (constaté : « From ru: … »), ou le titre source lui-même.
+ */
+function provisionalTitle(title: string, sourceTitle: string, sourceLanguage: string): boolean {
+  if (sameTitle(title, sourceTitle)) return true;
+  const match = /^from\s+([a-z]{2,3})(?:[_-][a-z0-9]+)*\s*:(.*)$/isu.exec(title.trim());
+  return match !== null && match[1]!.toLowerCase() === sourceLanguage.split("-")[0]!.toLowerCase() && sameTitle(match[2]!, sourceTitle);
+}
+
+/** Le site dit-il que la traduction existe déjà (et non que la route manque ou que la demande est mal formée) ? */
+const translationExists = (error: WordPressError): boolean => error.status === 409 || /exist/i.test(error.remoteCode ?? "");
 
 export function createPublishing(deps: PublishingDeps): Publishing {
   const { publications } = deps.store;
@@ -220,9 +267,10 @@ export function createPublishing(deps: PublishingDeps): Publishing {
   function readToken(destination: StoredDestination): Token {
     if (!destination.token) return { state: "none" };
     try {
-      return { state: "ok", token: decrypt(deps.masterKey, tokenName(destination.id), destination.token.sealed), updatedAt: destination.token.updatedAt };
+      return { state: "ok", token: decrypt(deps.masterKey, tokenName(destination), destination.token.sealed), updatedAt: destination.token.updatedAt };
     } catch (error) {
-      // Clé maître perdue ou changée : le jeton est à ressaisir, le service continue.
+      // Clé maître perdue ou changée, ou chiffré saisi pour une autre origine ou un autre compte : le jeton
+      // est à ressaisir, rien n'est envoyé, le service continue.
       if (error instanceof VaultError) return { state: "unreadable", updatedAt: destination.token.updatedAt };
       throw error;
     }
@@ -250,7 +298,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     if (token.state !== "ok") {
       throw new PublishingError(409, "no_token", token.state === "none"
         ? "Aucun mot de passe d'application n'est enregistré pour cette destination : saisissez-le dans les Réglages."
-        : "Le mot de passe d'application enregistré est illisible avec la clé de chiffrement actuelle : saisissez-le de nouveau dans les Réglages.");
+        : "Le mot de passe d'application enregistré est illisible avec la clé de chiffrement, l'adresse et le compte actuels : saisissez-le de nouveau dans les Réglages.");
     }
     return makeClient({
       baseUrl: destination.baseUrl, account: destination.account, token: token.token, allowLoopbackHttp,
@@ -295,6 +343,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     [...new Map(block.parts.filter((part) => !reviewed.has(part.jobId)).map((part) => [part.jobId, { pageIndex: part.pageIndex, jobId: part.jobId, name: part.name }])).values()];
 
   const articleView = (record: Publication): ArticleView => ({
+    ...(record.id !== undefined && { id: record.id }),
     postId: record.postId,
     ...(record.remoteStatus !== undefined && { status: record.remoteStatus }),
     ...(record.link !== undefined && { link: record.link }),
@@ -332,7 +381,9 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     const sourceKnown = context.records.some((candidate) => candidate.blockKey === key && candidate.language === context.template.source && !candidate.provisional);
     const last = job?.state === "done" ? job.outcomes?.find((candidate) => candidate.language === language && (candidate.result === "blocked" || candidate.result === "failed")) : undefined;
     const lapsed = last !== undefined && ((last.reason === "equivalent_found" && known !== undefined) || (last.reason === "source_first" && sourceKnown)
-      || (last.reason === "attached_untouched" && known?.sentSha256 !== undefined) || (last.reason === "modified_remotely" && state !== "modified"));
+      || (last.reason === "attached_untouched" && known?.sentSha256 !== undefined) || (last.reason === "modified_remotely" && state !== "modified")
+      || (last.reason === "provisional_changed" && !record?.provisional) || (last.reason === "online_article" && (!record || record.remoteStatus === "draft"))
+      || (["site_mismatch", "translation_exists", "provisional_ambiguous"].includes(last.reason ?? "") && known !== undefined));
     const outcome = lapsed ? undefined : last;
     return {
       cell: {
@@ -390,7 +441,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       destinationId: chosen?.id ?? null,
       blocks,
       orphans: context.records.filter((record) => !context.keys.includes(record.blockKey)).map((record) => ({
-        blockId: record.blockId, language: record.language, postId: record.postId, destinationId: record.destinationId, ...(record.link !== undefined && { link: record.link }),
+        ...(record.id !== undefined && { id: record.id }), blockId: record.blockId, language: record.language, postId: record.postId, destinationId: record.destinationId, ...(record.link !== undefined && { link: record.link }),
       })),
       counts: { blocks: blocks.length, published: new Set(context.records.filter((record) => !record.provisional && context.keys.includes(record.blockKey)).map((record) => record.blockKey)).size },
     };
@@ -427,6 +478,15 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     ];
   }
 
+  /**
+   * Langues dont l'article connu n'est plus un brouillon (en ligne, programmé, privé, en attente) et qui
+   * recevraient un envoi : son contenu serait remplacé, ce qui demande la confirmation « online » à chaque
+   * envoi. Jugé ici sur le dernier statut relevé ; l'envoi relit le statut sur le site et rejuge.
+   */
+  const onlineOf = (cells: [string, LanguageCell][]): { language: string; status: string }[] => cells
+    .filter(([, cell]) => cell.action !== null && cell.article?.status !== undefined && cell.article.status !== "draft" && cell.article.status !== "missing")
+    .map(([language, cell]) => ({ language, status: cell.article!.status! }));
+
   function request(documentId: number, blockId: string, body: unknown): { blockId: string; languages: string[] } {
     const context = loaded(documentId);
     const { block, key } = findBlock(context, blockId);
@@ -434,12 +494,14 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     const languages = asked ?? Object.keys(context.template.languages).filter((language) => Object.hasOwn(destination.sites, language));
     const unreviewed = unreviewedOf(block, publications.reviewedJobs(documentId));
     const missing = missingConfirmations(block, unreviewed, confirm);
-    if (missing.length > 0) {
-      throw new PublishingError(409, "confirmation_required",
-        "Ce bloc est incertain ou l'une de ses pages n'est pas relue : sa publication demande une confirmation explicite.",
-        { confirm: missing, uncertain: block.uncertain, unreviewed });
-    }
     const cells = Object.fromEntries(languages.map((language) => [language, cellOf(context, block, key, language, destination, undefined).cell]));
+    const online = confirm.online ? [] : onlineOf(Object.entries(cells));
+    if (missing.length > 0 || online.length > 0) {
+      throw new PublishingError(409, "confirmation_required", [
+        ...(missing.length > 0 ? ["Ce bloc est incertain ou l'une de ses pages n'est pas relue : sa publication demande une confirmation explicite."] : []),
+        ...(online.length > 0 ? [`Un article de ce bloc n'est plus un brouillon sur le site (${online.map((item) => `${item.language} : ${item.status}`).join(", ")}) : remplacer son contenu demande la confirmation « online », à chaque envoi.`] : []),
+      ].join(" "), { confirm: [...missing, ...(online.length > 0 ? ["online" as const] : [])], uncertain: block.uncertain, unreviewed, ...(online.length > 0 && { online }) });
+    }
     if (!languages.some((language) => cells[language]!.action !== null || cells[language]!.article !== undefined)) {
       throw new PublishingError(409, "nothing_to_publish", "Aucune langue de ce bloc ne peut être publiée pour l'instant.",
         { languages: Object.fromEntries(languages.map((language) => [language, cells[language]!.blockers])) });
@@ -464,6 +526,8 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       const cells = languages.map((language) => cellOf(context, block, key, language, destination, undefined).cell);
       // Tout ou rien par bloc : une seule langue bloquée, et le bloc entier attend.
       for (const cell of cells) reasons.push(...cell.blockers);
+      // Un article qui n'est plus un brouillon ne part jamais dans un envoi groupé sans la confirmation « online ».
+      if (!confirm.online) reasons.push(...onlineOf(languages.map((language, at) => [language, cells[at]!])).map((item) => ({ code: "online", detail: item.language })));
       const job = jobs.find((candidate) => candidate.blockKey === key);
       if (job?.state === "pending" || job?.state === "running") reasons.push({ code: "busy" });
       if (reasons.length === 0 && cells.every((cell) => cell.action === null)) reasons.push({ code: "up_to_date" });
@@ -540,9 +604,16 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       sentSha256: article.sha256, sentAt: new Date().toISOString(),
     });
     const noCategories = (missing: string[]) => blocked(language, "categories_missing", "createCategories", { categories: missing });
+    const failed = (reason: string, message: string): PublishOutcome => ({ language, result: "failed", reason, message });
+    const seenAs = (post: RemotePost) => ({ status: post.status, modified: post.modified });
+    const sourceLanguage = context.template.source;
+    // Article de la langue source, d'où partent les autres ; absent pour la langue source elle-même.
+    const source = language === sourceLanguage ? undefined
+      : records.find((candidate) => candidate.blockKey === key && candidate.language === sourceLanguage && !candidate.provisional && candidate.destinationId === destination.id && candidate.remoteStatus !== "missing");
 
-    if (record && !record.provisional) {
-      // Avant d'écraser : l'article est relu sur le site.
+    if (record) {
+      // Avant toute écriture : l'article est relu, par son identifiant, sur le site où il a été vérifié.
+      // Ni son existence, ni son statut, ni son contenu ne sont supposés.
       const remote = await client.getPost(record.sitePath, record.postId, signal);
       if (!remote || remote.status === "trash") {
         publications.saveRecord({ ...record, remoteStatus: "missing" });
@@ -551,68 +622,161 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       const changed = record.remoteModified !== undefined && remote.modified !== record.remoteModified;
       const seen = { ...record, remoteStatus: remote.status, seenModified: remote.modified, ...(remote.link !== undefined && { link: remote.link }) };
       publications.saveRecord(seen);
+      const online = () => blocked(language, "online_article", "online", { status: remote.status });
+
+      if (record.provisional) {
+        // Brouillon provisoire d'un envoi interrompu : il est repris, jamais recréé — s'il est encore ce
+        // brouillon. Complété, mis en ligne ou programmé à la main depuis, il n'est pas écrasé sans confirmation.
+        const sourceTitle = source ? (await client.getPost(source.sitePath, source.postId, signal))?.title : undefined;
+        const untouched = remote.status === "draft" && !changed
+          && (sourceTitle !== undefined ? provisionalTitle(remote.title, sourceTitle, sourceLanguage) : /^from\s+\S+\s*:/i.test(remote.title.trim()));
+        if (!untouched && !confirm.overwrite) return blocked(language, "provisional_changed", "overwrite", { status: remote.status });
+        if (remote.status !== "draft" && !confirm.online) return online();
+        const categories = await resolveCategories(client, site, wanted, confirm.createCategories === true, signal);
+        if ("missing" in categories) return noCategories(categories.missing);
+        const updated = await client.updatePost(record.sitePath, record.postId, fields(categories.ids), seenAs(remote), signal);
+        publications.saveRecord({ ...seen, ...sent(updated), provisional: false });
+        return untouched ? { language, result: "created", ...(record.linked === false && { unlinked: true as const }) } : { language, result: "updated" };
+      }
+
       // Un article rattaché n'a jamais reçu de contenu de l'application : le modifier demande une confirmation distincte.
       if (record.sentSha256 === undefined && !confirm.overwrite) return blocked(language, "attached_untouched", "overwrite");
       if (changed && !confirm.overwrite) return blocked(language, "modified_remotely", "overwrite");
       if (!changed && record.sentSha256 === article.sha256) return { language, result: "unchanged" };
+      // En ligne, programmé, privé ou en attente : remplacer son contenu demande une confirmation nommée, à chaque
+      // envoi. Sa date et son statut ne sont jamais envoyés (voir updatePost).
+      if (remote.status !== "draft" && !confirm.online) return online();
       const categories = await resolveCategories(client, site, wanted, confirm.createCategories === true, signal);
       if ("missing" in categories) return noCategories(categories.missing);
-      const updated = await client.updatePost(record.sitePath, record.postId, fields(categories.ids), signal);
+      const updated = await client.updatePost(record.sitePath, record.postId, fields(categories.ids), seenAs(remote), signal);
       publications.saveRecord({ ...seen, ...sent(updated) });
       return { language, result: "updated" };
     }
 
+    // Une autre langue que la source est créée à partir de l'article source, pour être reliée à lui : tant
+    // qu'il n'existe pas (bloqué, à rattacher, en échec), elle attend plutôt que de naître sans lien. Jugé
+    // avant tout appel : aucune rubrique n'est créée pour un article qui ne partira pas.
+    if (language !== sourceLanguage && !source && Object.hasOwn(destination.sites, sourceLanguage)) return blocked(language, "source_first", sourceLanguage);
     const categories = await resolveCategories(client, site, wanted, confirm.createCategories === true, signal);
     if ("missing" in categories) return noCategories(categories.missing);
+    /** Cet article du site est-il déjà celui d'un autre bloc ou d'une autre langue ? Deux blocs n'écrivent jamais le même article. */
+    const taken = (post: RemotePost) => publications.linkOf(destination.id, site.path, post.id);
 
-    if (record?.provisional) {
-      // Brouillon provisoire d'un envoi interrompu : il est repris, jamais recréé.
-      const updated = await client.updatePost(record.sitePath, record.postId, fields(categories.ids), signal);
-      publications.saveRecord({ ...record, ...sent(updated), provisional: false });
-      return { language, result: "created", ...(record.linked === false && { unlinked: true as const }) };
-    }
-
-    // Première création : un article de même numéro et de même jour est-il déjà sur le site ?
-    const number = titleNumber(article.title);
-    const found = (await client.findPosts(site.path, { categories: categories.ids, day: article.date.slice(0, 10) }, signal)).filter((post) => {
-      const other = titleNumber(post.title);
-      return number !== null ? other === number : other === null && sameTitle(post.title, article.title);
-    });
-    if (found.length > 0) {
-      if (!confirm.attach || found.length > 1) return blocked(language, "equivalent_found", "attach", { candidates: found.slice(0, 5).map(candidateOf) });
-      const [post] = found;
-      // Rattaché tel qu'il est : rien n'est envoyé, et il ne sera pas modifié sans confirmation distincte.
-      publications.saveRecord({
-        ...base, postId: post!.id, ...(post!.link !== undefined && { link: post!.link }), remoteStatus: post!.status, remoteModified: post!.modified, seenModified: post!.modified,
-        attached: true, provisional: false, linked: null,
+    // Première création : un article équivalent est-il déjà sur le site ? Le numéro vient du champ du bloc,
+    // jamais d'un titre libre ; un titre distant ne compte que s'il a la forme d'un titre d'ordre du gabarit,
+    // avec le même numéro complet. Sans numéro : le même titre, exactement. Dans les deux cas, le même jour.
+    if (!confirm.createAnyway) {
+      const number = context.template.numberField === undefined ? null : numberOf(block.key[context.template.numberField]);
+      const found = (await client.findPosts(site.path, { categories: categories.ids, day: article.date.slice(0, 10) }, signal)).filter((post) => {
+        if (number === null) return sameTitle(post.title, article.title);
+        const other = orderTitleNumber(context.template, post.title);
+        return other !== null && sameNumber(other, number);
       });
-      return { language, result: "attached" };
+      if (found.length > 0) {
+        // Deux issues, au choix de l'utilisateur : rattacher (« attach ») ou créer quand même (« createAnyway »).
+        if (!confirm.attach || found.length > 1) return blocked(language, "equivalent_found", "attach", { candidates: found.slice(0, 5).map(candidateOf) });
+        const [post] = found;
+        const other = taken(post!);
+        if (other) {
+          return blocked(language, "equivalent_found", "attach", {
+            candidates: [candidateOf(post!)],
+            message: `Cet article est déjà celui d'un autre bloc (document ${other.documentId}, bloc ${other.blockId}, ${other.language}) : il n'est pas rattaché une seconde fois.`,
+          });
+        }
+        // Rattaché tel qu'il est : rien n'est envoyé, et il ne sera pas modifié sans confirmation distincte.
+        publications.saveRecord({
+          ...base, postId: post!.id, ...(post!.link !== undefined && { link: post!.link }), remoteStatus: post!.status, remoteModified: post!.modified, seenModified: post!.modified,
+          attached: true, provisional: false, linked: null,
+        });
+        return { language, result: "attached" };
+      }
     }
 
-    // Une autre langue que la source est créée à partir de l'article source, pour être reliée à lui : tant
-    // qu'il n'existe pas (bloqué, à rattacher, en échec), elle attend plutôt que de naître sans lien.
-    const source = language === context.template.source ? undefined
-      : publications.records(context.view.documentId).find((candidate) => candidate.blockKey === key && candidate.language === context.template.source && !candidate.provisional && candidate.destinationId === destination.id && candidate.remoteStatus !== "missing");
     if (source) {
-      let translation: { postId: number } | undefined;
-      try {
-        translation = await client.createTranslation(source.sitePath, { sourcePostId: source.postId, sourceBlogId: source.blogId, targetBlogId: site.blogId }, signal);
-      } catch (error) {
-        // Module absent ou liaison refusée : l'article est créé quand même, la liaison reste à faire.
-        if (!(error instanceof WordPressError) || !["not_found", "refused", "forbidden"].includes(error.code)) throw error;
+      const sourcePost = await client.getPost(source.sitePath, source.postId, signal);
+      if (!sourcePost || sourcePost.status === "trash") {
+        publications.saveRecord({ ...source, remoteStatus: "missing" });
+        return blocked(language, "source_first", sourceLanguage);
       }
-      if (translation) {
-        // L'état est écrit avant la mise à jour : un échec entre les deux se reprend sur ce brouillon.
-        const provisional: Publication = { ...base, postId: translation.postId, attached: false, provisional: true, linked: true };
+      const where = { documentId: context.view.documentId, blockKey: key, language };
+      const earlier = publications.intent(where.documentId, key, language);
+      const resumed = earlier !== null && earlier.destinationId === destination.id && earlier.sourcePostId === source.postId;
+      // L'intention est écrite AVANT l'appel : si la réponse se perd ou si le service s'arrête, la reprise
+      // sait qu'un brouillon a peut-être été créé sur le site, et le cherche au lieu d'en demander un second.
+      const intent = publications.saveIntent({ ...where, destinationId: destination.id, sourcePostId: source.postId });
+      /** Le brouillon que le module crée à partir de l'article source : brouillon, titre provisoire, modifié depuis `since`. */
+      const isDraftOf = (post: RemotePost, since: number | null) =>
+        post.status === "draft" && provisionalTitle(post.title, sourcePost.title, sourceLanguage) && (since === null || gmt(post.modified) >= since);
+      const search = async (since: number | null) => (await client.findDrafts(site.path, signal)).filter((post) => isDraftOf(post, since) && !taken(post));
+      // L'identifiant de site de la source est celui des réglages actuels si son chemin n'a pas changé : une
+      // faute corrigée dans les réglages vaut aussitôt, sans attendre que le lien soit refait.
+      const sourceSite = Object.hasOwn(destination.sites, sourceLanguage) ? destination.sites[sourceLanguage] : undefined;
+      const sourceBlogId = sourceSite && sourceSite.path === source.sitePath ? sourceSite.blogId : source.blogId;
+      const ambiguous = () => failed("provisional_ambiguous",
+        `Plusieurs brouillons provisoires de cet article existent sur le site « ${language} » : aucun n'est choisi d'office. Supprimez ceux qui sont en trop sur le site, ou rattachez celui qui convient.`);
+
+      let draft: RemotePost | undefined;
+      /** L'identifiant rendu par la liaison a été retrouvé sur le site visé : chemin et identifiant de site concordent. */
+      let proven = false;
+      if (resumed) {
+        const found = await search(Date.parse(intent.startedAt) - RECENT_MS);
+        if (found.length > 1) return ambiguous();
+        draft = found[0];
+      }
+      let unlinked = false;
+      if (!draft) {
+        const since = Date.now() - RECENT_MS;
+        let translation: { postId: number } | undefined;
+        try {
+          translation = await client.createTranslation(source.sitePath, { sourcePostId: source.postId, sourceBlogId, targetBlogId: site.blogId }, signal);
+        } catch (error) {
+          if (!(error instanceof WordPressError) || !["not_found", "refused", "forbidden"].includes(error.code)) throw error;
+          if (error.code === "refused") {
+            // Refus : la traduction existe peut-être déjà. Jamais de création non reliée sans avoir cherché
+            // l'article lié ; s'il existe et reste introuvable, l'envoi s'arrête là.
+            const found = await search(null);
+            if (found.length > 1) return ambiguous();
+            draft = found[0];
+            if (!draft && translationExists(error)) {
+              return failed("translation_exists",
+                `Le module de langues indique qu'une traduction de cet article existe déjà sur le site « ${language} », mais son brouillon n'y a pas été retrouvé : aucun article non relié n'est créé. Rattachez l'article lié (« Rattacher à un article existant »), ou retirez la liaison sur le site.`);
+            }
+          }
+          // Module absent ou liaison impossible : l'article est créé quand même, la liaison reste à faire.
+          unlinked = !draft;
+        }
+        if (translation) {
+          // L'identifiant rendu n'est pas cru sur parole : l'article qu'il désigne SUR LE SITE VISÉ doit être le
+          // brouillon provisoire tout juste créé. Avec un identifiant de site mal réglé, le brouillon est né
+          // ailleurs, et ce même identifiant désigne ici un autre article, peut-être en ligne.
+          const remote = await client.getPost(site.path, translation.postId, signal);
+          if (!remote || !isDraftOf(remote, since) || taken(remote)) {
+            return failed("site_mismatch",
+              `La liaison a rendu l'article ${translation.postId}, qui n'est pas, sur le site « ${language} » (chemin « ${site.path === "" ? "/" : site.path} », identifiant de site ${site.blogId}), le brouillon qu'elle vient de créer : rien n'y a été écrit. Vérifiez, dans les réglages de la destination, le chemin et l'identifiant de site (« blogId ») des langues « ${language} » et « ${sourceLanguage} ». Si un brouillon « From … » est apparu sur un autre site du réseau, supprimez-le à la main.`);
+          }
+          draft = remote;
+          proven = true;
+        }
+      }
+      if (draft) {
+        // L'état est écrit avant la mise à jour : un échec entre les deux se reprend sur ce brouillon. Quand
+        // l'identifiant rendu par la liaison a été retrouvé ici (et non le brouillon cherché par son titre),
+        // la correspondance chemin ↔ identifiant de site des deux langues est prouvée.
+        const provisional: Publication = {
+          ...base, postId: draft.id, ...(draft.link !== undefined && { link: draft.link }), remoteStatus: draft.status, remoteModified: draft.modified, seenModified: draft.modified,
+          attached: false, provisional: true, linked: true, ...(proven && { siteVerified: true }),
+        };
         publications.saveRecord(provisional);
-        const updated = await client.updatePost(site.path, translation.postId, fields(categories.ids), signal);
+        if (proven && !source.siteVerified) publications.saveRecord({ ...source, blogId: sourceBlogId, siteVerified: true });
+        publications.clearIntent(where.documentId, key, language);
+        const updated = await client.updatePost(site.path, draft.id, fields(categories.ids), seenAs(draft), signal);
         publications.saveRecord({ ...provisional, ...sent(updated), provisional: false });
         return { language, result: "created" };
       }
+      if (unlinked) publications.clearIntent(where.documentId, key, language);
     }
-    if (language !== context.template.source && !source && Object.hasOwn(destination.sites, context.template.source)) return blocked(language, "source_first", context.template.source);
     const created = await client.createPost(site.path, fields(categories.ids), signal);
-    const unlinked = language !== context.template.source;
+    const unlinked = language !== sourceLanguage;
     publications.saveRecord({ ...base, ...sent(created), attached: false, provisional: false, linked: unlinked ? false : null });
     return { language, result: "created", ...(unlinked && { unlinked: true as const }) };
   }
@@ -653,9 +817,10 @@ export function createPublishing(deps: PublishingDeps): Publishing {
 
     updateDestination(id, body) {
       findDestination(id);
+      // Origine ou compte modifiés : le jeton est effacé dans la même écriture (voir le magasin), et la réponse le dit.
       const result = destinations.update(id, readDestination(body));
       if (!result.ok) throw result.reason === "name_taken" ? new PublishingError(409, "name_taken", "Une destination porte déjà ce nom.") : new PublishingError(404, "not_found", "Destination introuvable.");
-      return toView(result.destination);
+      return { ...toView(result.destination), ...(result.tokenCleared && { tokenCleared: true as const }) };
     },
 
     deleteDestination(id, options = {}) {
@@ -671,13 +836,13 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     },
 
     setToken(id, token) {
-      findDestination(id);
+      const destination = findDestination(id);
       const value = typeof token === "string" ? token.trim() : "";
       // La valeur refusée n'est jamais reprise dans le message.
       if (value.length < MIN_TOKEN || value.length > MAX_TOKEN || /[^\x20-\x7e]/.test(value)) {
         throw invalid(`« token » doit être un mot de passe d'application de ${MIN_TOKEN} à ${MAX_TOKEN} caractères, sans caractère accentué.`);
       }
-      destinations.setToken(id, encrypt(deps.masterKey, tokenName(id), value));
+      destinations.setToken(id, encrypt(deps.masterKey, tokenName(destination), value));
       return toView(findDestination(id));
     },
 
@@ -696,7 +861,16 @@ export function createPublishing(deps: PublishingDeps): Publishing {
         throw error;
       }
       // Chaque site du réseau a ses rôles ; sans correspondance, le site principal est essayé.
-      const targets = Object.entries(destination.sites).map(([language, site]) => ({ language, path: site.path }));
+      // Correspondance chemin ↔ identifiant de site : contredite par les réglages eux-mêmes, prouvée par une
+      // liaison aboutie, ou non vérifiée — aucune route du site ne la donne sans y écrire.
+      const declared = Object.values(destination.sites);
+      const proven = publications.verifiedSites(destination.id);
+      const blogOf = (site: DestinationSite): BlogCheck =>
+        declared.some((other) => other !== site && (other.blogId === site.blogId) !== (other.path === site.path)) ? "conflict"
+          : proven.some((known) => known.sitePath === site.path && known.blogId === site.blogId) ? "verified" : "unverified";
+      const targets: { language: string; path: string; blog?: BlogCheck }[] = Object.entries(destination.sites).map(([language, site]) => ({ language, path: site.path, blog: blogOf(site) }));
+      const blogIds: BlogCheck = targets.some((target) => target.blog === "conflict") ? "conflict"
+        : targets.length > 0 && targets.every((target) => target.blog === "verified") ? "verified" : "unverified";
       if (targets.length === 0) targets.push({ language: "", path: "" });
       let account: string | undefined;
       const sites = [];
@@ -710,7 +884,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
           sites.push({ ...target, ok: false, code: error.code, message: error.message });
         }
       }
-      return { ok: sites.every((site) => site.ok), ...(account !== undefined && { account }), sites };
+      return { ok: sites.every((site) => site.ok) && blogIds !== "conflict", ...(account !== undefined && { account }), blogIds, sites };
     },
 
     overview,
@@ -756,9 +930,11 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       const destination = findDestination(body.destinationId as number);
       const site = Object.hasOwn(destination.sites, language) ? destination.sites[language] : undefined;
       if (!site) throw new PublishingError(409, "no_site", "Cette destination n'a pas de site pour cette langue.");
-      if (context.records.some((record) => record.blockKey === key && record.language === language)) {
-        throw new PublishingError(409, "already_published", "Ce bloc a déjà un article dans cette langue : oubliez d'abord le lien.");
-      }
+      const exists = () => new PublishingError(409, "already_published", "Ce bloc a déjà un article dans cette langue : oubliez d'abord le lien.");
+      const busy = () => new PublishingError(409, "conflict", "Une publication est en attente ou en cours pour ce bloc : attendez sa fin, ou annulez-la, avant d'y rattacher un article.");
+      if (context.records.some((record) => record.blockKey === key && record.language === language)) throw exists();
+      // Pendant un envoi du même bloc, le rattachement écraserait ou verrait écraser l'état que l'envoi écrit.
+      if (publications.jobs(documentId).some((job) => job.blockKey === key && (job.state === "pending" || job.state === "running"))) throw busy();
       const client = clientOf(destination);
       let post: RemotePost | null;
       try {
@@ -768,20 +944,32 @@ export function createPublishing(deps: PublishingDeps): Publishing {
         throw error;
       }
       if (!post || post.status === "trash") throw new PublishingError(404, "remote_missing", "Cet article n'existe pas sur le site.");
-      publications.saveRecord({
+      const other = publications.linkOf(destination.id, site.path, post.id);
+      if (other) {
+        throw new PublishingError(409, "article_in_use",
+          `Cet article est déjà celui d'un autre bloc (document ${other.documentId}, bloc ${other.blockId}, ${other.language}) : oubliez d'abord ce lien.`, other);
+      }
+      // Revérifié dans la transaction d'écriture : une demande a pu être mise en file pendant la lecture du site.
+      const saved = publications.attach({
         documentId, blockKey: key, blockId: block.id, language, destinationId: destination.id, sitePath: site.path, blogId: site.blogId, postId: post.id,
         ...(post.link !== undefined && { link: post.link }), remoteStatus: post.status, remoteModified: post.modified, seenModified: post.modified,
         attached: true, provisional: false, linked: null,
       });
+      if (saved !== "saved") throw saved === "busy" ? busy() : exists();
       return cellOf(loaded(documentId), block, key, language, destination, undefined).cell;
     },
 
     forget(documentId, blockId, language) {
       const context = loaded(documentId);
-      // Un lien dont le bloc n'existe plus s'oublie par l'identifiant gardé avec lui.
+      // Le bloc courant seulement. Un lien dont le bloc n'existe plus garde l'identifiant d'écran de son
+      // ancien bloc, qu'un autre bloc peut porter depuis : il ne s'oublie que par sa propre clé.
       const index = context.view.blocks.findIndex((candidate) => candidate.id === blockId);
-      const key = index !== -1 ? context.keys[index]! : context.records.find((record) => record.blockId === blockId && record.language === language && !context.keys.includes(record.blockKey))?.blockKey;
-      return key !== undefined && publications.forget(documentId, key, language);
+      return index !== -1 && publications.forget(documentId, context.keys[index]!, language);
+    },
+
+    forgetRecord(documentId, recordId) {
+      loaded(documentId);
+      return publications.forgetRecord(documentId, recordId);
     },
 
     async refresh(documentId, body, signal) {
@@ -789,7 +977,8 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       if (!isObject(body) || typeof body.destinationId !== "number" || Object.keys(body).some((name) => name !== "destinationId")) throw invalid("« destinationId » doit être un identifiant de destination.");
       const destination = findDestination(body.destinationId);
       const client = clientOf(destination);
-      const pending = context.records.filter((record) => record.destinationId === destination.id && !record.provisional);
+      // Brouillons provisoires compris : leur statut a pu changer sur le site, et l'écran doit le dire avant l'envoi.
+      const pending = context.records.filter((record) => record.destinationId === destination.id);
       const next = async (): Promise<void> => {
         for (let record = pending.shift(); record; record = pending.shift()) {
           const remote = await client.getPost(record.sitePath, record.postId, signal);

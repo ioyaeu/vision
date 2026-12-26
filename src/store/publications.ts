@@ -1,9 +1,9 @@
-// Destinations, articles connus et demandes de publication : tables de la version 9 et leurs accès.
+// Destinations, articles connus et demandes de publication : tables des versions 9 et 10 et leurs accès.
 // La base ne voit jamais un jeton en clair : seul son chiffré y est écrit (voir secrets/vault.ts).
 import { blockKeys } from "../assembly/index.ts";
 import type {
   DestinationResult, DestinationSite, DestinationStore, DocumentBlocks, JobState, NewDestination, Publication, PublicationStore, PublishConfirm,
-  PublishJob, PublishOutcome, QueueStatus, StoredDestination,
+  PublishIntent, PublishJob, PublishOutcome, QueueStatus, StoredDestination,
 } from "../types.ts";
 
 // Version 9. « destinations » : AUTOINCREMENT, pour qu'un identifiant supprimé ne soit jamais réattribué.
@@ -64,6 +64,32 @@ CREATE TABLE IF NOT EXISTS publish_jobs (
 CREATE INDEX IF NOT EXISTS publish_jobs_state ON publish_jobs (state, requested_at, id);
 `;
 
+// Version 10. « publish_intents » : une liaison demandée au module de langues et pas encore aboutie, écrite
+// avant l'appel. Ajoutée « si absente » : une base de version 9 garde ses destinations et ses liens.
+// « publications.site_verified » (ajoutée par la migration, voir store.ts) : une liaison aboutie a prouvé
+// que l'identifiant de site de ce lien correspond à son chemin ; un lien d'avant la version 10 ne le prouve pas.
+export const INTENT_TABLES = `
+CREATE TABLE IF NOT EXISTS publish_intents (
+  id INTEGER PRIMARY KEY,
+  document_id INTEGER NOT NULL REFERENCES documents(id),
+  block_key TEXT NOT NULL,
+  language TEXT NOT NULL,
+  destination_id INTEGER NOT NULL,
+  source_post_id INTEGER NOT NULL,
+  started_at TEXT NOT NULL,
+  UNIQUE (document_id, block_key, language)
+);
+`;
+
+/** Origine d'une adresse (schéma, hôte, port) ; l'adresse elle-même si elle ne se lit pas : toute différence compte alors. */
+function originOf(address: string): string {
+  try {
+    return new URL(address).origin;
+  } catch {
+    return address;
+  }
+}
+
 /** Publication prise dans la file : le bloc est retrouvé par son identité au moment du traitement. */
 export interface PublishTask {
   id: number;
@@ -114,9 +140,9 @@ interface DestinationRow {
   id: number; name: string; base_url: string; account: string; sites: string; token_sealed: string | null; token_updated_at: string | null; updated_at: string;
 }
 interface PublicationRow {
-  document_id: number; block_key: string; block_id: string; language: string; destination_id: number; site_path: string; blog_id: number; post_id: number;
+  id: number; document_id: number; block_key: string; block_id: string; language: string; destination_id: number; site_path: string; blog_id: number; post_id: number;
   link: string | null; remote_status: string | null; remote_modified: string | null; seen_modified: string | null; sent_sha256: string | null; sent_at: string | null;
-  attached: number; provisional: number; linked: number | null;
+  attached: number; provisional: number; linked: number | null; site_verified: number;
 }
 interface JobRow {
   id: number; document_id: number; block_key: string; block_id: string; destination_id: number; languages: string; confirm: string; state: JobState;
@@ -143,11 +169,11 @@ export function createPublicationStore(ctx: PublicationContext): { publications:
   });
   const destinationRow = (id: number) => get<DestinationRow>("SELECT * FROM destinations WHERE id = ?", id);
   // La contrainte d'unicité porte sur le nom sans casse : son refus (code SQLite 19) est un nom déjà pris.
-  function writeDestination(write: () => number | null): DestinationResult {
+  function writeDestination(write: () => { id: number; tokenCleared: boolean } | null): DestinationResult {
     try {
-      const id = write();
-      const row = id === null ? undefined : destinationRow(id);
-      return row ? { ok: true, destination: toDestination(row) } : { ok: false, reason: "missing" };
+      const written = write();
+      const row = written === null ? undefined : destinationRow(written.id);
+      return row ? { ok: true, destination: toDestination(row), tokenCleared: written!.tokenCleared } : { ok: false, reason: "missing" };
     } catch (error) {
       if (((error as { errcode?: number }).errcode ?? 0) % 256 === 19) return { ok: false, reason: "name_taken" };
       throw error;
@@ -162,11 +188,22 @@ export function createPublicationStore(ctx: PublicationContext): { publications:
       const row = destinationRow(id);
       return row ? toDestination(row) : null;
     },
-    create: (destination) => writeDestination(() => Number(run(
-      "INSERT INTO destinations (name, name_key, base_url, account, sites, updated_at) VALUES (?, ?, ?, ?, ?, ?)", ...columns(destination)).lastInsertRowid)),
-    update: (id, destination) => writeDestination(() => (Number(run(
-      "UPDATE destinations SET name = ?, name_key = ?, base_url = ?, account = ?, sites = ?, updated_at = ? WHERE id = ?", ...columns(destination), id).changes) > 0 ? id : null)),
-    delete: (id) => Number(run("DELETE FROM destinations WHERE id = ?", id).changes) > 0,
+    create: (destination) => writeDestination(() => ({ tokenCleared: false, id: Number(run(
+      "INSERT INTO destinations (name, name_key, base_url, account, sites, updated_at) VALUES (?, ?, ?, ?, ?, ?)", ...columns(destination)).lastInsertRowid) })),
+    // Sous le verrou : l'adresse et le compte d'avant sont comparés à ceux qu'on écrit, et le jeton est effacé
+    // dans la même transaction si l'origine ou le compte changent. Il ne part jamais vers un hôte pour lequel il n'a pas été saisi.
+    update: (id, destination) => writeDestination(() => transaction(() => {
+      const before = destinationRow(id);
+      if (!before) return null;
+      const moved = originOf(before.base_url) !== originOf(destination.baseUrl) || before.account !== destination.account;
+      run(`UPDATE destinations SET name = ?, name_key = ?, base_url = ?, account = ?, sites = ?, updated_at = ?${moved ? ", token_sealed = NULL, token_updated_at = NULL" : ""} WHERE id = ?`,
+        ...columns(destination), id);
+      return { id, tokenCleared: moved && before.token_sealed !== null };
+    })),
+    delete: (id) => transaction(() => {
+      run("DELETE FROM publish_intents WHERE destination_id = ?", id);
+      return Number(run("DELETE FROM destinations WHERE id = ?", id).changes) > 0;
+    }),
     setToken(id, sealed) {
       const updatedAt = now();
       return Number(run("UPDATE destinations SET token_sealed = ?, token_updated_at = ? WHERE id = ?", sealed, updatedAt, id).changes) > 0 ? { updatedAt } : null;
@@ -175,7 +212,7 @@ export function createPublicationStore(ctx: PublicationContext): { publications:
   };
 
   const toRecord = (row: PublicationRow): Publication => ({
-    documentId: row.document_id, blockKey: row.block_key, blockId: row.block_id, language: row.language, destinationId: row.destination_id,
+    id: row.id, documentId: row.document_id, blockKey: row.block_key, blockId: row.block_id, language: row.language, destinationId: row.destination_id,
     sitePath: row.site_path, blogId: row.blog_id, postId: row.post_id,
     ...(row.link !== null && { link: row.link }),
     ...(row.remote_status !== null && { remoteStatus: row.remote_status }),
@@ -184,6 +221,7 @@ export function createPublicationStore(ctx: PublicationContext): { publications:
     ...(row.sent_sha256 !== null && { sentSha256: row.sent_sha256 }),
     ...(row.sent_at !== null && { sentAt: row.sent_at }),
     attached: row.attached === 1, provisional: row.provisional === 1, linked: row.linked === null ? null : row.linked === 1,
+    ...(row.site_verified === 1 && { siteVerified: true }),
   });
 
   const toJob = (row: JobRow): PublishJob => {
@@ -209,25 +247,75 @@ export function createPublicationStore(ctx: PublicationContext): { publications:
     "UPDATE publish_jobs SET state = 'error', error_code = ?, error_message = ?, error_at = ?, finished_at = ? WHERE id = ? AND state = 'running'",
     error.code, error.message, now(), now(), id);
 
+  interface IntentRow { document_id: number; block_key: string; language: string; destination_id: number; source_post_id: number; started_at: string }
+  const intentRow = (documentId: number, blockKey: string, language: string) =>
+    get<IntentRow>("SELECT * FROM publish_intents WHERE document_id = ? AND block_key = ? AND language = ?", documentId, blockKey, language);
+  const toIntent = (row: IntentRow): PublishIntent => ({
+    documentId: row.document_id, blockKey: row.block_key, language: row.language, destinationId: row.destination_id, sourcePostId: row.source_post_id, startedAt: row.started_at,
+  });
+  const clearIntent = (documentId: number, blockKey: string, language: string) =>
+    void run("DELETE FROM publish_intents WHERE document_id = ? AND block_key = ? AND language = ?", documentId, blockKey, language);
+
   const publications: PublicationStore = {
     destinations,
     records: (documentId) => all<PublicationRow>("SELECT * FROM publications WHERE document_id = ? ORDER BY id", documentId).map(toRecord),
+    attach: (record) => transaction(() => {
+      // Sous le verrou : une demande mise en file pendant la lecture de l'article sur le site est vue ici.
+      const job = get<{ state: string }>("SELECT state FROM publish_jobs WHERE document_id = ? AND block_key = ?", record.documentId, record.blockKey);
+      if (job?.state === "pending" || job?.state === "running") return "busy";
+      if (get("SELECT 1 FROM publications WHERE document_id = ? AND block_key = ? AND language = ?", record.documentId, record.blockKey, record.language)) return "exists";
+      publications.saveRecord(record);
+      return "saved";
+    }),
     saveRecord(record) {
       run(`INSERT INTO publications (document_id, block_key, block_id, language, destination_id, site_path, blog_id, post_id, link, remote_status,
-             remote_modified, seen_modified, sent_sha256, sent_at, attached, provisional, linked)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             remote_modified, seen_modified, sent_sha256, sent_at, attached, provisional, linked, site_verified)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (document_id, block_key, language) DO UPDATE SET
              block_id = excluded.block_id, destination_id = excluded.destination_id, site_path = excluded.site_path, blog_id = excluded.blog_id,
              post_id = excluded.post_id, link = excluded.link, remote_status = excluded.remote_status, remote_modified = excluded.remote_modified, seen_modified = excluded.seen_modified,
-             sent_sha256 = excluded.sent_sha256, sent_at = excluded.sent_at, attached = excluded.attached, provisional = excluded.provisional, linked = excluded.linked`,
+             sent_sha256 = excluded.sent_sha256, sent_at = excluded.sent_at, attached = excluded.attached, provisional = excluded.provisional, linked = excluded.linked,
+             site_verified = excluded.site_verified`,
         record.documentId, record.blockKey, record.blockId, record.language, record.destinationId, record.sitePath, record.blogId, record.postId,
         record.link ?? null, record.remoteStatus ?? null, record.remoteModified ?? null, record.seenModified ?? null, record.sentSha256 ?? null, record.sentAt ?? null,
-        record.attached ? 1 : 0, record.provisional ? 1 : 0, record.linked === null ? null : record.linked ? 1 : 0);
+        record.attached ? 1 : 0, record.provisional ? 1 : 0, record.linked === null ? null : record.linked ? 1 : 0, record.siteVerified ? 1 : 0);
     },
-    forget: (documentId, blockKey, language) =>
-      Number(run("DELETE FROM publications WHERE document_id = ? AND block_key = ? AND language = ?", documentId, blockKey, language).changes) > 0,
+    linkOf(destinationId, sitePath, postId) {
+      const row = get<{ document_id: number; block_id: string; language: string }>(
+        "SELECT document_id, block_id, language FROM publications WHERE destination_id = ? AND site_path = ? AND post_id = ? ORDER BY id LIMIT 1", destinationId, sitePath, postId);
+      return row ? { documentId: row.document_id, blockId: row.block_id, language: row.language } : null;
+    },
+    verifiedSites: (destinationId) => all<{ site_path: string; blog_id: number }>(
+      "SELECT DISTINCT site_path, blog_id FROM publications WHERE destination_id = ? AND site_verified = 1 AND provisional = 0", destinationId)
+      .map((row) => ({ sitePath: row.site_path, blogId: row.blog_id })),
+    forget: (documentId, blockKey, language) => transaction(() => {
+      clearIntent(documentId, blockKey, language);
+      return Number(run("DELETE FROM publications WHERE document_id = ? AND block_key = ? AND language = ?", documentId, blockKey, language).changes) > 0;
+    }),
+    forgetRecord: (documentId, id) => transaction(() => {
+      const row = get<{ block_key: string; language: string }>("DELETE FROM publications WHERE id = ? AND document_id = ? RETURNING block_key, language", id, documentId);
+      if (row) clearIntent(documentId, row.block_key, row.language);
+      return row !== undefined;
+    }),
+    intent(documentId, blockKey, language) {
+      const row = intentRow(documentId, blockKey, language);
+      return row ? toIntent(row) : null;
+    },
+    saveIntent: (intent) => transaction(() => {
+      const known = intentRow(intent.documentId, intent.blockKey, intent.language);
+      if (known && known.destination_id === intent.destinationId && known.source_post_id === intent.sourcePostId) return toIntent(known);
+      run(`INSERT INTO publish_intents (document_id, block_key, language, destination_id, source_post_id, started_at) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (document_id, block_key, language) DO UPDATE SET
+             destination_id = excluded.destination_id, source_post_id = excluded.source_post_id, started_at = excluded.started_at`,
+        intent.documentId, intent.blockKey, intent.language, intent.destinationId, intent.sourcePostId, now());
+      return toIntent(intentRow(intent.documentId, intent.blockKey, intent.language)!);
+    }),
+    clearIntent,
     countForDestination: (destinationId) => get<{ n: number }>("SELECT COUNT(*) AS n FROM publications WHERE destination_id = ?", destinationId)!.n,
-    forgetDestination: (destinationId) => Number(run("DELETE FROM publications WHERE destination_id = ?", destinationId).changes),
+    forgetDestination: (destinationId) => transaction(() => {
+      run("DELETE FROM publish_intents WHERE destination_id = ?", destinationId);
+      return Number(run("DELETE FROM publications WHERE destination_id = ?", destinationId).changes);
+    }),
     jobs: (documentId) => all<JobRow>("SELECT * FROM publish_jobs WHERE document_id = ? ORDER BY id", documentId).map(toJob),
     request(documentId, blockId, request) {
       const queued = transaction(() => {
@@ -307,6 +395,7 @@ export function createPublicationStore(ctx: PublicationContext): { publications:
       const running = all<{ id: number }>("SELECT id FROM publish_jobs WHERE document_id = ? AND state = 'running'", documentId).map((row) => row.id);
       run("DELETE FROM publish_jobs WHERE document_id = ?", documentId);
       run("DELETE FROM publications WHERE document_id = ?", documentId);
+      run("DELETE FROM publish_intents WHERE document_id = ?", documentId);
       return running;
     },
     pageDeleted(documentId, jobId) {
@@ -314,6 +403,7 @@ export function createPublicationStore(ctx: PublicationContext): { publications:
       run("UPDATE publish_jobs SET state = 'cancelled', finished_at = ? WHERE document_id = ? AND state IN ('pending', 'running')", now(), documentId);
       run("DELETE FROM publish_jobs WHERE document_id = ? AND block_key LIKE ?", documentId, `j${jobId}:%`);
       run("DELETE FROM publications WHERE document_id = ? AND block_key LIKE ?", documentId, `j${jobId}:%`);
+      run("DELETE FROM publish_intents WHERE document_id = ? AND block_key LIKE ?", documentId, `j${jobId}:%`);
       return running;
     },
     abort(ids) {

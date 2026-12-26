@@ -39,6 +39,20 @@ export function blockWord(label, locale, count) {
   return typeof form === "string" && form !== "" ? form : null;
 }
 
+const ONLINE = ["publish", "future", "private", "pending"];
+
+/**
+ * Statut d'un article qui n'est plus un brouillon, tel que l'écran le nomme : « publish » (en ligne),
+ * « future » (programmé), « private », « pending », « other » pour tout autre statut ; null pour un
+ * brouillon, un article disparu ou inconnu. Le statut relu au dernier envoi l'emporte sur celui gardé.
+ */
+export function onlineKind(cell) {
+  const late = cell?.outcome?.reason === "online_article" || cell?.outcome?.reason === "provisional_changed" ? cell.outcome.status : undefined;
+  const status = typeof late === "string" ? late : cell?.article?.status;
+  if (typeof status !== "string" || status === "" || status === "draft" || status === "missing") return null;
+  return ONLINE.includes(status) ? status : "other";
+}
+
 /**
  * Ce qu'il faut montrer d'une langue pour un bloc : état, pastille, raisons (blocages puis dernière issue
  * non aboutie), articles équivalents trouvés, et ce qu'on peut faire.
@@ -61,6 +75,8 @@ export function cellView(cell) {
     /** L'article existe et son contenu a changé depuis le dernier envoi. */
     outdated: cell?.action === "update" && Boolean(cell?.article) && state !== "attached",
     canPublish: cell?.action === "create" || cell?.action === "update",
+    /** L'article n'est plus un brouillon : un envoi remplacerait un contenu en ligne, programmé, privé ou en attente. */
+    online: onlineKind(cell),
     /** « run » : à traduire ; « redo » : une traduction existe ; null : rien à lancer (aucune traduction, ou en cours). */
     translate: translation === null || translation === "pending" ? null : translation === "absent" || translation === "error" ? "run" : "redo",
     article: cell?.article ?? null,
@@ -74,8 +90,12 @@ export function confirmationsFor(block, cell) {
   return [
     ...(block?.uncertain ? ["uncertain"] : []),
     ...((block?.unreviewed ?? []).length > 0 ? ["unreviewed"] : []),
-    ...(cell?.state === "modified" || reason === "modified_remotely" || reason === "attached_untouched" || (cell?.state === "attached" && article?.attached) ? ["overwrite"] : []),
+    ...(cell?.state === "modified" || reason === "modified_remotely" || reason === "attached_untouched" || reason === "provisional_changed" || (cell?.state === "attached" && article?.attached) ? ["overwrite"] : []),
+    // Remplacer un contenu qui n'est plus un brouillon : confirmation nommée, redemandée à chaque envoi.
+    ...(cell?.action && onlineKind(cell) !== null ? ["online"] : []),
     ...(reason === "categories_missing" ? ["createCategories"] : []),
+    // Un équivalent existe sur le site : en créer un autre quand même se confirme (le rattacher se fait par son bouton).
+    ...(reason === "equivalent_found" && !article ? ["createAnyway"] : []),
   ];
 }
 
@@ -91,7 +111,7 @@ export function reviewView(block) {
  * `confirm` : confirmations cochées ; `confirmations` : nombre de blocs que chacune ferait partir.
  */
 export function batchPlan(view, confirm) {
-  const plan = { ready: [], blocked: [], upToDate: [], confirmations: { uncertain: 0, unreviewed: 0 } };
+  const plan = { ready: [], blocked: [], upToDate: [], online: [], confirmations: { uncertain: 0, unreviewed: 0, online: 0 } };
   const languages = Array.isArray(view?.languages) ? view.languages : [];
   for (const block of Array.isArray(view?.blocks) ? view.blocks : []) {
     const cells = languages.map((language) => block.languages?.[language]).filter(Boolean);
@@ -101,7 +121,11 @@ export function batchPlan(view, confirm) {
       plan.upToDate.push(block.id);
       continue;
     }
-    const needs = reasons.length > 0 ? [] : [...(block.uncertain ? ["uncertain"] : []), ...((block.unreviewed ?? []).length > 0 ? ["unreviewed"] : [])];
+    // Articles du bloc qui ne sont plus des brouillons et qu'un envoi remplacerait : nommés, jamais envoyés sans « online ».
+    const live = reasons.length > 0 ? [] : languages.filter((language) => block.languages?.[language]?.action && onlineKind(block.languages[language]) !== null)
+      .map((language) => ({ id: block.id, title: block.title, language, status: block.languages[language].article?.status ?? "" }));
+    plan.online.push(...live);
+    const needs = reasons.length > 0 ? [] : [...(block.uncertain ? ["uncertain"] : []), ...((block.unreviewed ?? []).length > 0 ? ["unreviewed"] : []), ...(live.length > 0 ? ["online"] : [])];
     for (const need of needs) plan.confirmations[need] += 1;
     const missing = needs.filter((need) => !confirm?.[need]);
     if (reasons.length === 0 && missing.length === 0) {

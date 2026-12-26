@@ -39,13 +39,16 @@ export interface GlossaryLine { source: string; target: string; note?: string }
  * Gabarit de publication (src/publishing) : pour chaque langue de destination, le titre, les parties du
  * corps dans l'ordre et les rubriques. Un titre ou un intertitre est une liste de modèles essayés dans
  * l'ordre : le premier dont tous les champs ont une valeur est retenu. Un modèle cite un champ gardé
- * avec le bloc (« {number} »), ses seuls chiffres (« {number|digits} ») ou le résultat d'une
- * transformation (« {transform:title-fr} »). `source` : langue dont l'article est créé d'abord, et d'où
- * partent les autres ; `dateField` : champ du bloc qui porte la date de publication (JJ/MM/AAAA).
+ * avec le bloc (« {number} »), son numéro sans sa marque (« {number|number} » : « № 7а » donne « 7а ») ou
+ * le résultat d'une transformation (« {transform:title-fr} »). `source` : langue dont l'article est créé
+ * d'abord, et d'où partent les autres ; `dateField` : champ du bloc qui porte la date de publication
+ * (JJ/MM/AAAA) ; `numberField` : champ du bloc qui porte son numéro, d'où vient le rapprochement avec un
+ * article déjà sur le site (sans lui, seul un titre identique rapproche).
  */
 export interface PublishTemplate {
   source: string;
   dateField: string;
+  numberField?: string;
   languages: Record<string, PublishLanguage>;
 }
 export interface PublishLanguage { title: string[]; body: PublishPart[]; categories: PublishCategory[] }
@@ -493,11 +496,13 @@ export interface StoredDestination extends NewDestination {
   token: { sealed: string; updatedAt: string } | null;
   updatedAt: string;
 }
-export type DestinationResult = { ok: true; destination: StoredDestination } | { ok: false; reason: "name_taken" | "missing" };
+/** `tokenCleared` : l'origine (schéma, hôte, port) ou le compte ont changé, et le jeton enregistré a été effacé dans la même écriture. */
+export type DestinationResult = { ok: true; destination: StoredDestination; tokenCleared: boolean } | { ok: false; reason: "name_taken" | "missing" };
 export interface DestinationStore {
   list(): StoredDestination[];
   get(id: number): StoredDestination | null;
   create(destination: NewDestination): DestinationResult;
+  /** Un jeton ne survit pas à un changement d'origine ou de compte : il serait envoyé à un autre hôte, ou pour un autre compte. */
   update(id: number, destination: NewDestination): DestinationResult;
   /** Supprime la destination et son jeton ; les liens vers ses articles doivent avoir été oubliés avant. */
   delete(id: number): boolean;
@@ -508,6 +513,8 @@ export interface DestinationStore {
 }
 /** Article distant d'un bloc dans une langue : ce que l'application en sait, jamais son contenu. */
 export interface Publication {
+  /** Clé propre du lien, donnée par la base : c'est elle qui désigne un lien dont le bloc n'existe plus. */
+  id?: number;
   documentId: number;
   /** Identité stable du bloc (voir blockKeys), la même que pour les transformations. */
   blockKey: string;
@@ -520,7 +527,7 @@ export interface Publication {
   link?: string;
   /** Statut distant connu (« draft », « publish »…). */
   remoteStatus?: string;
-  /** Date de modification relevée sur le site après le dernier envoi ou au rattachement. */
+  /** Date de modification relevée sur le site après le dernier envoi, au rattachement, ou à la vérification d'un brouillon provisoire. */
   remoteModified?: string;
   /** Dernière date de modification vue sur le site ; différente de `remoteModified` : l'article y a été modifié depuis. */
   seenModified?: string;
@@ -533,9 +540,17 @@ export interface Publication {
   provisional: boolean;
   /** Liaison avec l'article de la langue source : faite, à faire à la main, ou sans objet (null). */
   linked: boolean | null;
+  /** Une liaison aboutie a prouvé que cet identifiant de site correspond bien à ce chemin (voir le test de connexion). */
+  siteVerified?: boolean;
 }
-/** Confirmations explicites passées avec une demande de publication. */
-export interface PublishConfirm { uncertain?: boolean; unreviewed?: boolean; overwrite?: boolean; createCategories?: boolean; attach?: boolean }
+/**
+ * Confirmations explicites passées avec une demande de publication. `online` : remplacer le contenu d'un
+ * article qui n'est plus un brouillon (en ligne, programmé, privé, en attente), exigée à chaque envoi ;
+ * `createAnyway` : créer un article bien qu'un équivalent existe sur le site (exclut `attach`).
+ */
+export interface PublishConfirm {
+  uncertain?: boolean; unreviewed?: boolean; overwrite?: boolean; createCategories?: boolean; attach?: boolean; online?: boolean; createAnyway?: boolean;
+}
 export type PublishOutcomeResult = "created" | "updated" | "unchanged" | "attached" | "blocked" | "failed";
 /** Issue de la publication d'un bloc dans une langue. `reason` : code du blocage ou de l'erreur. */
 export interface PublishOutcome {
@@ -551,7 +566,14 @@ export interface PublishOutcome {
   candidates?: { postId: number; title: string; status: string; link?: string }[];
   /** La liaison avec l'article source n'a pas pu être faite : elle reste à faire à la main. */
   unlinked?: true;
+  /** Statut de l'article relu sur le site (blocages « online_article », « provisional_changed »). */
+  status?: string;
 }
+/**
+ * Liaison demandée au module de langues et pas encore aboutie : écrite avant l'appel, pour qu'une réponse
+ * perdue ou un arrêt se reprenne sur le brouillon que le site a peut-être créé, sans en créer un second.
+ */
+export interface PublishIntent { documentId: number; blockKey: string; language: string; destinationId: number; sourcePostId: number; startedAt: string }
 export interface PublishRequest { destinationId: number; languages: string[]; confirm: PublishConfirm }
 /** Dernière demande de publication d'un bloc. */
 export interface PublishJob extends PublishRequest {
@@ -572,8 +594,24 @@ export interface PublicationStore {
   records(documentId: number): Publication[];
   /** Crée ou remplace l'article connu du bloc dans cette langue. */
   saveRecord(record: Publication): void;
+  /**
+   * Enregistre un article rattaché, sous le verrou d'écriture : « busy » si une demande attend ou tourne pour
+   * ce bloc, « exists » si le bloc a déjà un article dans cette langue ; rien n'est alors écrit.
+   */
+  attach(record: Publication): "saved" | "busy" | "exists";
   /** Oublie le lien, sans rien toucher sur le site ; false s'il n'y en avait pas. */
   forget(documentId: number, blockKey: string, language: string): boolean;
+  /** Oublie le lien désigné par sa propre clé, s'il est bien de ce document. */
+  forgetRecord(documentId: number, id: number): boolean;
+  /** Liaison en cours pour ce bloc dans cette langue ; null s'il n'y en a pas. */
+  intent(documentId: number, blockKey: string, language: string): PublishIntent | null;
+  /** Garde l'intention existante (et sa date) si elle vise la même destination et le même article source ; sinon la remplace. */
+  saveIntent(intent: Omit<PublishIntent, "startedAt">): PublishIntent;
+  clearIntent(documentId: number, blockKey: string, language: string): void;
+  /** Bloc et langue auxquels cet article du site est déjà lié, dans n'importe quel document ; null s'il ne l'est pas. */
+  linkOf(destinationId: number, sitePath: string, postId: number): { documentId: number; blockId: string; language: string } | null;
+  /** Couples chemin ↔ identifiant de site qu'une liaison aboutie a prouvés pour cette destination. */
+  verifiedSites(destinationId: number): { sitePath: string; blogId: number }[];
   /** Nombre d'articles connus rattachés à une destination, et leur oubli en bloc. */
   countForDestination(destinationId: number): number;
   forgetDestination(destinationId: number): number;

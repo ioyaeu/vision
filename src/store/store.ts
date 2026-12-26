@@ -21,7 +21,7 @@ import { createDataDir } from "./data-dir.ts";
 import { diffData, type FieldDiff } from "./diff.ts";
 import { readImage, saveImage } from "./images.ts";
 import { createPreparedCache } from "./prepared.ts";
-import { PUBLICATION_TABLES, createPublicationStore } from "./publications.ts";
+import { INTENT_TABLES, PUBLICATION_TABLES, createPublicationStore } from "./publications.ts";
 import type { PublishTask } from "./publications.ts";
 import type { PrepareImage } from "./prepared.ts";
 
@@ -270,6 +270,8 @@ CREATE INDEX block_transforms_state ON block_transforms (state, requested_at, id
 const SCHEMA_VERSION = 8;
 // Version 9 : destinations de publication, articles connus et demandes de publication (voir publications.ts).
 const PUBLICATIONS_VERSION = 9;
+// Version 10 : liaisons demandées au module de langues et pas encore abouties (voir publications.ts).
+const INTENTS_VERSION = 10;
 /** Identité d'une ligne dont le bloc n'a pas pu être établi : elle ne correspond à aucun bloc. */
 const ORPHAN = "orphan:";
 
@@ -630,6 +632,16 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       if (version() >= PUBLICATIONS_VERSION) return;
       db.exec(PUBLICATION_TABLES); // « si absent » : sans effet sur une base qui porte déjà ces tables
       db.exec(`PRAGMA user_version = ${PUBLICATIONS_VERSION}`);
+    });
+  }
+  if (version() < INTENTS_VERSION) {
+    transaction(() => {
+      if (version() >= INTENTS_VERSION) return;
+      db.exec(INTENT_TABLES); // « si absente » : destinations, liens et demandes de la version 9 ne sont pas touchés
+      if (!all<{ name: string }>("PRAGMA table_info(publications)").some((column) => column.name === "site_verified")) {
+        db.exec("ALTER TABLE publications ADD COLUMN site_verified INTEGER NOT NULL DEFAULT 0");
+      }
+      db.exec(`PRAGMA user_version = ${INTENTS_VERSION}`);
     });
   }
   // Une déclaration de suppression ne survit jamais à sa transaction ; une ligne posée à la main est retirée.

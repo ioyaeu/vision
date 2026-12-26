@@ -9,7 +9,9 @@ export interface CellView {
   candidates: { postId: number; title: string; status: string; link?: string }[];
   categories: string[];
   outdated: boolean; canPublish: boolean; translate: "run" | "redo" | null; article: Record<string, unknown> | null;
+  online: "publish" | "future" | "private" | "pending" | "other" | null;
 }
+export function onlineKind(cell: unknown): CellView["online"];
 export function cellView(cell: unknown): CellView;
 export function confirmationsFor(block: unknown, cell: unknown): string[];
 export function reviewView(block: unknown): { state: string; badge: string; pages: number };
@@ -17,7 +19,8 @@ export function batchPlan(view: unknown, confirm: Record<string, boolean | undef
   ready: { id: string; title: string; languages: string[] }[];
   blocked: { id: string; title: string; reasons: { code: string; detail?: string }[] }[];
   upToDate: string[];
-  confirmations: { uncertain: number; unreviewed: number };
+  online: { id: string; title: string; language: string; status: string }[];
+  confirmations: { uncertain: number; unreviewed: number; online: number };
 };
 export function isBusy(view: unknown): boolean;
 export function safeLink(link: unknown): string | null;

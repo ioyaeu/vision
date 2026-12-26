@@ -1,7 +1,9 @@
 // Onglet « Publication » d'un document : un tableau, une ligne par bloc, une colonne « relecture » puis
 // une colonne par langue. Une case ouvre le bloc dans cette langue, présenté comme sur le site. Le HTML
 // de l'aperçu n'est jamais injecté : ses parties sont rendues en texte. Toute publication part vers un
-// site externe : le premier envoi de l'écran se fait par un bouton qui nomme la destination.
+// site externe : le premier envoi de l'écran se fait par un bouton qui nomme la destination. Un article
+// qui n'est plus un brouillon (en ligne, programmé, privé, en attente) n'est jamais présenté comme un
+// brouillon : le texte, le bouton et la confirmation disent que son contenu sera remplacé.
 import { append, badge, clear, h } from "../dom.js";
 import { labelOf, targetView } from "../lib/blocks.js";
 import { formatDateTime } from "../lib/format.js";
@@ -81,6 +83,7 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
   const destination = () => view?.destinations.find((candidate) => candidate.id === view.destinationId) ?? null;
   const languageName = (language) => (t.has(`publication.language.${language}`) ? t(`publication.language.${language}`) : language.toUpperCase());
   const titleOf = (block) => (block.title !== "" ? block.title : t("blocks.untitled"));
+  const statusName = (status) => (t.has(`publication.status.${status}`) ? t(`publication.status.${status}`) : status);
   const reasonText = (reason) => {
     const key = `publication.reason.${reason.code}`;
     const text = t.has(key) ? t(key, { detail: reason.detail ?? "" }) : reason.code;
@@ -146,7 +149,7 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
     }
     const usable = Boolean(target?.ready);
     refreshButton.disabled = !usable || view.counts.published === 0;
-    const plan = batchPlan(view, { uncertain: true, unreviewed: true });
+    const plan = batchPlan(view, { uncertain: true, unreviewed: true, online: true });
     publishAllButton.disabled = !usable || plan.ready.length === 0;
     publishAllButton.textContent = t("publication.all");
     const label = view.blockLabel ?? profile?.assembly?.blockLabel;
@@ -182,8 +185,9 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
           return h("li", { class: "publication__orphan" },
             h("span", { text: `${orphan.blockId} · ${languageName(orphan.language)} · ${t("publication.article", { id: orphan.postId })} ` }),
             link ? h("a", { class: "link", href: link, target: "_blank", rel: "noopener noreferrer", text: t("publication.view") }) : null,
-            h("button", { type: "button", class: "btn btn--small", text: t("publication.forget"), dataset: { key: `orphan-${orphan.blockId}-${orphan.language}` },
-              onclick: () => forget(orphan.blockId, orphan.language, orphan.blockId) }));
+            // Ce lien-là, par sa propre clé : son ancien identifiant de bloc peut désigner aujourd'hui un autre bloc.
+            h("button", { type: "button", class: "btn btn--small", text: t("publication.forget"), dataset: { key: `orphan-${orphan.id}` },
+              onclick: () => forget(orphan.id, orphan.language, `${orphan.blockId} · ${t("publication.article", { id: orphan.postId })}`) }));
         }))));
     }
     if (focused) root.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
@@ -245,9 +249,11 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
     await act(() => api.refreshPublication(documentId, target.id), t("publication.refreshed"));
   }
 
-  function forget(blockId, language, name) {
+  /** Oublie un lien, désigné par sa propre clé (jamais par l'identifiant d'un bloc). */
+  function forget(recordId, language, name) {
+    if (!Number.isInteger(recordId)) return null;
     if (!window.confirm(t("publication.forget.confirm", { block: name, language: languageName(language) }))) return null;
-    return act(() => api.forgetArticle(documentId, blockId, language), t("publication.forgotten"));
+    return act(() => api.forgetPublication(documentId, recordId), t("publication.forgotten"));
   }
 
   /** Bloc dans une langue, présenté comme sur le site, avec ce qu'on peut en faire. */
@@ -266,12 +272,15 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
       const close = h("button", { type: "button", class: "btn", text: t("publication.close"), onclick: () => settle(null) });
       const boxes = needed.map((name) => {
         const box = h("input", { type: "checkbox", id: `${id}-${name}`, dataset: { confirm: name }, onchange: () => refresh() });
-        const label = name === "createCategories" ? t("publication.confirm.createCategories", { categories: shown.categories.join(", ") }) : t(`publication.confirm.${name}`);
+        const label = name === "createCategories" ? t("publication.confirm.createCategories", { categories: shown.categories.join(", ") })
+          : name === "online" ? t(`publication.confirm.online.${shown.online}`) : t(`publication.confirm.${name}`);
         return h("div", { class: "check" }, box, h("label", { for: `${id}-${name}`, text: label }));
       });
       const confirmed = () => Object.fromEntries([...element.querySelectorAll("input[data-confirm]")].filter((box) => box.checked).map((box) => [box.dataset.confirm, true]));
       const publish = shown.canPublish && target?.ready ? h("button", {
-        type: "button", class: "btn btn--primary", text: sendLabel(t(shown.article && !shown.article.provisional ? "publication.update" : "publication.publish")),
+        // Hors brouillon, le bouton dit ce qu'il fait : remplacer un contenu en ligne, programmé, privé ou en attente.
+        type: "button", class: "btn btn--primary", text: shown.online ? t(`publication.replace.${shown.online}`, { destination: target.name })
+          : sendLabel(t(shown.article && !shown.article.provisional ? "publication.update" : "publication.publish")),
         dataset: { key: "article-publish" },
         onclick: () => settle({ action: "publish", confirm: confirmed() }),
       }) : null;
@@ -310,7 +319,7 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
         h("ul", {}, shown.candidates.map((candidate) => {
           const address = safeLink(candidate.link);
           return h("li", { class: "publication__orphan" },
-            h("span", { dir: "auto", text: `${candidate.title} · ${t.has(`publication.status.${candidate.status}`) ? t(`publication.status.${candidate.status}`) : candidate.status} ` }),
+            h("span", { dir: "auto", text: `${candidate.title} · ${statusName(candidate.status)} ` }),
             address ? h("a", { class: "link", href: address, target: "_blank", rel: "noopener noreferrer", text: t("publication.view") }) : null,
             h("button", { type: "button", class: "btn btn--small", text: t("publication.attach"), dataset: { key: `attach-${candidate.postId}` },
               onclick: () => settle({ action: "attach", postId: candidate.postId }) }));
@@ -318,7 +327,7 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
 
       const facts = shown.article ? [
         t("publication.article", { id: shown.article.postId }),
-        shown.article.status && t.has(`publication.status.${shown.article.status}`) ? t(`publication.status.${shown.article.status}`) : shown.article.status,
+        shown.article.status ? statusName(shown.article.status) : null,
         shown.article.sentAt ? t("publication.sentAt", { date: formatDateTime(shown.article.sentAt, locale) }) : null,
         shown.article.attached ? t("publication.fact.attached") : null,
         shown.article.linked === false ? t("publication.fact.unlinked") : null,
@@ -331,7 +340,9 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
         shown.reasons.length > 0 ? h("ul", { class: "notice block__reasons" }, shown.reasons.map((reason) => h("li", { text: reasonText(reason) }))) : null,
         candidates, preview,
         boxes.length > 0 ? h("div", { class: "confirm__reviews" }, h("p", { class: "notice notice--warning", text: t("publication.confirm.intro") }), boxes) : null,
-        target && publish ? h("p", { class: "block__target block__target--remote", text: t("publication.target", { destination: target.name }) }) : null,
+        target && publish ? (shown.online
+          ? h("p", { class: "notice notice--warning", dataset: { key: "article-online" }, text: t(`publication.target.${shown.online}`, { destination: target.name }) })
+          : h("p", { class: "block__target block__target--remote", text: t("publication.target", { destination: target.name }) })) : null,
         h("div", { class: "confirm__actions" }, close, actions, publish)]);
 
       // Aperçu : titre, texte commun, séparateur, intertitre, texte de la langue — en texte seul.
@@ -363,7 +374,7 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
       if (choice.provider) providerConsents.add(choice.provider);
       await act(() => api.startTransform(documentId, blockId, choice.transformId));
     } else if (choice.action === "cancel") await act(() => api.cancelPublish(documentId, blockId));
-    else if (choice.action === "forget") await forget(blockId, language, title);
+    else if (choice.action === "forget") await forget(shown.article?.id, language, title);
     back();
   }
 
@@ -376,7 +387,7 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
       const cancel = h("button", { type: "button", class: "btn", text: t("delete.cancel"), onclick: () => settle(null) });
       const send = h("button", { type: "button", class: "btn btn--primary", dataset: { key: "publication-all-confirm" }, onclick: () => settle(confirmed()) });
       const base = batchPlan(view, {});
-      const boxes = ["uncertain", "unreviewed"].filter((name) => base.confirmations[name] > 0).map((name) => {
+      const boxes = ["uncertain", "unreviewed", "online"].filter((name) => base.confirmations[name] > 0).map((name) => {
         const box = h("input", { type: "checkbox", id: `${id}-${name}`, dataset: { confirm: name }, onchange: () => refresh() });
         return h("div", { class: "check" }, box, h("label", { for: `${id}-${name}`, text: t(`publication.all.confirm.${name}`, { count: base.confirmations[name] }) }));
       });
@@ -395,13 +406,19 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
           plan.upToDate.length > 0 ? h("p", { class: "field__help", text: t("publication.all.upToDate", { count: plan.upToDate.length }) }) : null,
         ]);
         send.disabled = plan.ready.length === 0;
-        send.textContent = consents.has(target.id) ? t("publication.all.send", { count: plan.ready.length }) : t("publication.send.to", { destination: target.name });
+        // Des articles en ligne partent avec le lot : le bouton ne parle plus de brouillon.
+        send.textContent = confirmed().online ? t("publication.all.send.online", { count: plan.ready.length, destination: target.name })
+          : consents.has(target.id) ? t("publication.all.send", { count: plan.ready.length }) : t("publication.send.to", { destination: target.name });
       }
       refresh();
       append(element, [
         h("h2", { class: "confirm__title", id: `${id}-title`, text: t("publication.all") }),
-        h("p", { class: "confirm__text", text: t("publication.all.intro", { destination: target.name }) }),
+        h("p", { class: "confirm__text", text: t(base.online.length > 0 ? "publication.all.intro.online" : "publication.all.intro", { destination: target.name }) }),
         lists,
+        // Articles qui ne sont plus des brouillons : nommés un à un ; ils ne partent qu'avec la case cochée.
+        base.online.length > 0 ? h("div", { class: "notice notice--warning", dataset: { key: "publication-all-online" } },
+          h("p", { class: "notice__title", text: t("publication.all.online", { count: base.online.length }) }),
+          listOf(base.online, (item) => `${item.title || t("blocks.untitled")} — ${languageName(item.language)} (${statusName(item.status)})`)) : null,
         boxes.length > 0 ? h("div", { class: "confirm__reviews" }, boxes) : null,
         h("div", { class: "confirm__actions" }, cancel, send)]);
       return cancel;

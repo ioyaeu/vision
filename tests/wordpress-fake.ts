@@ -1,7 +1,11 @@
 // Faux site WordPress multisite pour les essais (aucun test ici) : trois sites, authentification
 // Basic, articles, rubriques et route de liaison du module de langues, avec le comportement constaté
 // sur le site de destination (brouillon « From ru: … », date du jour, rubrique par défaut, liens
-// réciproques). Données fictives ; rien ne sort de la boucle locale.
+// réciproques). Comme sur un vrai réseau : chaque site numérote ses articles et ses rubriques à part
+// (un même identifiant désigne donc un autre article sur le site voisin) ; un article programmé dont
+// la date devient passée est mis en ligne par le site ; un paragraphe réduit à une adresse web est
+// transformé en contenu embarqué ; un titre est rendu tel qu'il a été envoyé, entités comprises.
+// Données fictives ; rien ne sort de la boucle locale.
 import { createServer } from "node:http";
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -21,7 +25,7 @@ export interface FakePost {
   translations: Record<number, number>;
 }
 export interface FakeCategory { id: number; name: string; parent: number }
-export interface FakeSite { path: string; blogId: number; language: string; posts: FakePost[]; categories: FakeCategory[]; roles: string[] }
+export interface FakeSite { path: string; blogId: number; language: string; posts: FakePost[]; categories: FakeCategory[]; roles: string[]; nextPostId: number; nextTermId: number }
 export interface FakeCall { method: string; path: string; query: URLSearchParams; headers: IncomingHttpHeaders; body: any }
 
 export interface FakeWordPressOptions {
@@ -31,6 +35,10 @@ export interface FakeWordPressOptions {
   executeShortcodes?: boolean;
   /** Faux : le module de langues n'est pas installé (la route de liaison répond 404). */
   languageSwitcher?: boolean;
+  /** Vrai : une adresse seule dans un paragraphe est « embarquée » : la requête échoue (le fait est toujours consigné dans `embedded`). */
+  failOnEmbed?: boolean;
+  /** Premier identifiant d'article de chaque site, par langue ; par défaut 100 partout : les identifiants se recoupent d'un site à l'autre. */
+  firstPostId?: Record<string, number>;
 }
 
 export interface FakeWordPress {
@@ -41,6 +49,8 @@ export interface FakeWordPress {
   calls: FakeCall[];
   /** Contenus reçus avec un crochet non neutralisé (mode « exécute les crochets »). */
   executed: string[];
+  /** Adresses que le site a transformées en contenu embarqué (paragraphe ou ligne réduits à une adresse http(s)). */
+  embedded: string[];
   site(language: string): FakeSite;
   post(language: string, id: number): FakePost | undefined;
   /** Article déjà présent sur le site (saisi à la main) ; rend son identifiant. */
@@ -50,6 +60,8 @@ export interface FakeWordPress {
   edit(language: string, id: number, changes?: Partial<FakePost>): void;
   /** Réponse imposée à la prochaine requête qui satisfait `match` (panne simulée), une seule fois. */
   failNext(match: (call: FakeCall) => boolean, status: number, body?: unknown): void;
+  /** La prochaine requête qui satisfait `match` est traitée par le site, mais sa réponse est perdue : l'appelant reçoit une erreur. */
+  loseNext(match: (call: FakeCall) => boolean, status?: number): void;
   /** Toutes les réponses d'erreur répètent l'en-tête d'authentification reçu (essais de non-fuite). */
   echoCredentials: boolean;
   /** Redirection imposée à toutes les requêtes (essais) ; null : aucune. */
@@ -64,17 +76,26 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
   const token = options.token ?? "abcd EFGH 1234 ijkl MNOP 5678";
   const sites: FakeSite[] = [
     { path: "", blogId: 1, language: "fr" }, { path: "/ru", blogId: 2, language: "ru" }, { path: "/en", blogId: 3, language: "en" },
-  ].map((site) => ({ ...site, posts: [], categories: [{ id: DEFAULT_CATEGORY, name: "Non classé", parent: 0 }], roles: ["editor"] }));
+  ].map((site) => ({
+    ...site, posts: [], categories: [{ id: DEFAULT_CATEGORY, name: "Non classé", parent: 0 }], roles: ["editor"],
+    nextPostId: options.firstPostId?.[site.language] ?? 100, nextTermId: 2,
+  }));
   const calls: FakeCall[] = [];
   const executed: string[] = [];
+  const embedded: string[] = [];
   const failures: { match: (call: FakeCall) => boolean; status: number; body?: unknown }[] = [];
-  let nextId = 100;
   let tick = 0;
-  // Horloge du site : chaque écriture avance d'une seconde, pour que « modified » change toujours.
-  const now = () => new Date(Date.UTC(2026, 11, 26, 10, 0, tick++)).toISOString().slice(0, 19);
-  const today = () => "2026-12-26T10:00:00";
+  // Horloge du site, en temps universel : l'heure réelle, et chaque écriture avance d'une seconde pour que
+  // « modified » change toujours.
+  const started = Math.floor(Date.now() / 1000) * 1000;
+  const now = () => new Date(started + 1000 * tick++).toISOString().slice(0, 19);
+  const today = () => new Date(started + 1000 * tick).toISOString().slice(0, 19);
 
+  const losses: { match: (call: FakeCall) => boolean; status: number }[] = [];
+  let lost: number | null = null;
   const send = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) => {
+    // Réponse perdue : le site a fait le travail, l'appelant n'en sait rien.
+    if (lost !== null) [status, body, lost] = [lost, { code: "gateway_timeout", message: "Réponse perdue." }, null];
     const payload = JSON.stringify(body);
     res.writeHead(status, { "content-type": "application/json; charset=UTF-8", ...headers });
     res.end(payload);
@@ -96,6 +117,17 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
     return false;
   }
 
+  /** Auto-intégration : une adresse http(s) seule sur sa ligne ou dans son paragraphe est transformée par le site. */
+  function checkEmbeds(res: ServerResponse, content: unknown): boolean {
+    if (typeof content !== "string") return true;
+    const found = [...content.matchAll(/^[ \t]*(https?:\/\/[^\s<>"]+)[ \t]*$/gim), ...content.matchAll(/<p(?: [^>]*)?>\s*(https?:\/\/[^\s<>"]+)\s*<\/p>/gi)].map((match) => match[1]!);
+    if (found.length === 0) return true;
+    embedded.push(...found);
+    if (!options.failOnEmbed) return true;
+    send(res, 500, { code: "embed_executed", message: "Une adresse a été transformée en contenu embarqué." });
+    return false;
+  }
+
   function writePost(site: FakeSite, post: FakePost, body: Record<string, unknown>): string | null {
     if (body.categories !== undefined) {
       const ids = body.categories as number[];
@@ -108,6 +140,10 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
     if (typeof body.date === "string") post.date = body.date;
     if (typeof body.comment_status === "string") post.comment_status = body.comment_status;
     if (typeof body.ping_status === "string") post.ping_status = body.ping_status;
+    // Règle de WordPress : un article programmé dont la date est passée est mis en ligne ; un article en
+    // ligne daté dans l'avenir devient programmé. Un brouillon reste un brouillon.
+    if (post.status === "future" && post.date <= today()) post.status = "publish";
+    else if (post.status === "publish" && post.date > today()) post.status = "future";
     post.modified = now();
     return null;
   }
@@ -118,6 +154,8 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       const [{ status, body }] = failures.splice(failure, 1);
       return send(res, status, body ?? { code: "simulated_failure", message: "Panne simulée." });
     }
+    const loss = losses.findIndex((candidate) => candidate.match(call));
+    if (loss !== -1) lost = losses.splice(loss, 1)[0]!.status;
     if (fake.redirectTo !== null) {
       res.writeHead(302, { location: fake.redirectTo });
       return void res.end();
@@ -147,7 +185,7 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       const name = String(body.name ?? "");
       const parent = Number(body.parent ?? 0);
       if (site.categories.some((category) => category.name === name && category.parent === parent)) return fail(400, "term_exists");
-      const category = { id: nextId++, name, parent };
+      const category = { id: site.nextTermId++, name, parent };
       site.categories.push(category);
       return send(res, 201, { ...category, slug: `c${category.id}` });
     }
@@ -159,12 +197,13 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       const found = site.posts.filter((post) =>
         (wanted.length === 0 || post.categories.some((id) => wanted.includes(id))) && statuses.includes(post.status) &&
         (after === null || post.date > after) && (before === null || post.date < before));
-      return send(res, 200, found.map((post) => view(site, post)));
+      if (call.query.get("orderby") === "modified") found.sort((a, b) => (a.modified < b.modified ? 1 : -1) * (call.query.get("order") === "asc" ? -1 : 1));
+      return send(res, 200, found.slice(0, Number(call.query.get("per_page") ?? 10)).map((post) => view(site, post)));
     }
     if (route === "wp/v2/posts" && call.method === "POST") {
-      if (!checkShortcodes(res, body.title, body.content)) return;
+      if (!checkShortcodes(res, body.title, body.content) || !checkEmbeds(res, body.content)) return;
       const post: FakePost = {
-        id: nextId++, title: "", content: "", status: "draft", date: today(), modified: "", categories: [DEFAULT_CATEGORY],
+        id: site.nextPostId++, title: "", content: "", status: "draft", date: today(), modified: "", categories: [DEFAULT_CATEGORY],
         comment_status: "open", ping_status: "open", translations: {},
       };
       const refusal = writePost(site, post, body);
@@ -178,7 +217,7 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       if (!post) return fail(404, "rest_post_invalid_id");
       if (call.method === "GET") return send(res, 200, view(site, post));
       if (call.method === "POST") {
-        if (!checkShortcodes(res, body.title, body.content)) return;
+        if (!checkShortcodes(res, body.title, body.content) || !checkEmbeds(res, body.content)) return;
         const refusal = writePost(site, post, body);
         if (refusal) return fail(400, refusal);
         return send(res, 200, view(site, post));
@@ -190,9 +229,11 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       const target = sites.find((candidate) => candidate.blogId === body.target_blog_id);
       const original = source?.posts.find((candidate) => candidate.id === body.source_post_id);
       if (!source || !target || !original || source === target) return fail(400, "msls_invalid_request");
-      if (original.translations[target.blogId] !== undefined) return fail(409, "msls_translation_exists");
+      // Supprimer un article retire ses liens (constaté sur le site) : un lien vers un article disparu ne compte plus.
+      if (target.posts.some((candidate) => candidate.id === original.translations[target.blogId])) return fail(409, "msls_translation_exists");
+      delete original.translations[target.blogId];
       const post: FakePost = {
-        id: nextId++, title: `From ${source.language}: ${original.title}`, content: original.content, status: "draft", date: today(), modified: now(),
+        id: target.nextPostId++, title: `From ${source.language}: ${original.title}`, content: original.content, status: "draft", date: today(), modified: now(),
         categories: [DEFAULT_CATEGORY], comment_status: "open", ping_status: "open", translations: {},
       };
       target.posts.push(post);
@@ -224,17 +265,19 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
   const siteOf = (language: string) => sites.find((site) => site.language === language)!;
   const fake: FakeWordPress = {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    account, token, sites, calls, executed,
+    account, token, sites, calls, executed, embedded,
     echoCredentials: false,
     redirectTo: null,
     site: siteOf,
     post: (language, id) => siteOf(language).posts.find((post) => post.id === id),
     seed(language, post) {
+      const site = siteOf(language);
       const created: FakePost = {
-        id: nextId++, content: "", status: "publish", date: today(), modified: now(), categories: [DEFAULT_CATEGORY],
+        id: site.nextPostId++, content: "", status: "publish", date: today(), modified: now(), categories: [DEFAULT_CATEGORY],
         comment_status: "closed", ping_status: "closed", translations: {}, ...post,
       };
-      siteOf(language).posts.push(created);
+      site.nextPostId = Math.max(site.nextPostId, created.id + 1);
+      site.posts.push(created);
       return created.id;
     },
     category(language, name, parent) {
@@ -242,7 +285,7 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       const parentId = parent === undefined ? 0 : site.categories.find((category) => category.name === parent)!.id;
       const known = site.categories.find((category) => category.name === name && category.parent === parentId);
       if (known) return known.id;
-      const category = { id: nextId++, name, parent: parentId };
+      const category = { id: site.nextTermId++, name, parent: parentId };
       site.categories.push(category);
       return category.id;
     },
@@ -251,6 +294,7 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       Object.assign(post, changes, { modified: now() });
     },
     failNext: (match, status, body) => void failures.push({ match, status, body }),
+    loseNext: (match, status = 504) => void losses.push({ match, status }),
     close: () => {
       server.closeAllConnections();
       return new Promise<void>((resolve) => server.close(() => resolve()));

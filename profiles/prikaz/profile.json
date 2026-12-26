@@ -89,6 +89,7 @@
   "publish": {
     "source": "ru",
     "dateField": "date",
+    "numberField": "number",
     "languages": {
       "ru": {
         "title": [
@@ -123,7 +124,7 @@
       },
       "fr": {
         "title": [
-          "Prikaz n° {number|digits}",
+          "Prikaz n° {number|number}",
           "{transform:title-fr}"
         ],
         "body": [
@@ -151,7 +152,7 @@
       },
       "en": {
         "title": [
-          "Prikaz No. {number|digits}",
+          "Prikaz No. {number|number}",
           "{transform:title-en}"
         ],
         "body": [

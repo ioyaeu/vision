@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { loadProfiles } from "../src/profiles/index.ts";
-import { escapeText, paragraphsOf, parseBlockDate, renderArticle, titleNumber } from "../src/publishing/template.ts";
+import { escapeText, numberOf, orderTitleNumber, paragraphsOf, parseBlockDate, renderArticle } from "../src/publishing/template.ts";
 import type { ArticleSource } from "../src/publishing/template.ts";
 import type { AssemblyRules, BlockTransform, PublishTemplate } from "../src/types.ts";
 
@@ -14,7 +14,7 @@ const RULES: AssemblyRules = {
   textField: "text", continuesField: "suite", keyFields: ["number", "date"], extraKeyFields: ["title", "title_old"], extraTextFields: ["text_old"],
 };
 const TEMPLATE: PublishTemplate = {
-  source: "ru", dateField: "date",
+  source: "ru", dateField: "date", numberField: "number",
   languages: {
     ru: {
       title: ["Приказъ {number}.", "{title_old}"],
@@ -25,7 +25,7 @@ const TEMPLATE: PublishTemplate = {
       categories: [{ name: "Приказы" }],
     },
     fr: {
-      title: ["Prikaz n° {number|digits}", "{transform:title-fr}"],
+      title: ["Prikaz n° {number|number}", "{transform:title-fr}"],
       body: [{ type: "text", field: "text_old" }, { type: "separator" }, { type: "heading", sameAsTitle: true }, { type: "text", transform: "fr" }],
       categories: [{ name: "Prikazy" }],
     },
@@ -80,13 +80,27 @@ describe("date et numéro", () => {
     }
   });
 
-  test("numéro tiré d'un titre, quelle que soit sa forme", () => {
-    for (const title of ["Приказъ № 86.", "Приказ № 86", "Prikaz n° 86", "Prikaz No. 86", "PRIKAZ N°86", "Приказ №86 от 4 октября 1928 г."]) {
-      assert.equal(titleNumber(title), "86", title);
+  test("numéro d'un bloc : sa marque retirée, son suffixe gardé ; un texte libre n'est pas un numéro", () => {
+    for (const [value, number] of [["№ 86", "86"], ["№86.", "86"], [" 86 ", "86"], ["N° 86", "86"], ["No. 86", "86"], ["# 86", "86"], ["№ 7а", "7а"], ["№ 7 А", "7А"], ["№ 12-bis", "12-bis"], ["№ 3/2", "3/2"]]) {
+      assert.equal(numberOf(value), number, value);
     }
-    assert.equal(titleNumber("Приказ 1928 года № 5"), "5");
-    assert.equal(titleNumber("Приказ 12"), "12");
-    assert.equal(titleNumber("Предисловие"), null);
+    for (const value of ["", null, undefined, "О 2-мъ слетѣ", "Приказ 12", "№", "12 октября 1928 г.", "№ 7 а б в г"]) assert.equal(numberOf(value as string | null), null, String(value));
+  });
+
+  test("titre distant : son numéro n'est lu que s'il a la forme d'un titre d'ordre du gabarit", () => {
+    const wide: PublishTemplate = { ...TEMPLATE, languages: { ...TEMPLATE.languages, en: { ...TEMPLATE.languages.fr!, title: ["Prikaz No. {number|number}"] } } };
+    for (const title of ["Приказъ № 86.", "Приказ № 86", "Prikaz n° 86", "Prikaz No. 86", "PRIKAZ N°86", "приказъ №86", "  Приказ   № 86. "]) {
+      assert.equal(orderTitleNumber(wide, title), "86", title);
+    }
+    assert.equal(orderTitleNumber(wide, "Приказъ № 7а."), "7а");
+    assert.equal(orderTitleNumber(wide, "Prikaz n° 7А"), "7а", "comparé sans tenir compte de la casse");
+    // Un chiffre dans un titre libre, un numéro noyé dans une phrase, une date : ce ne sont pas des titres d'ordre.
+    for (const title of ["О 2-мъ слетѣ", "Приказ №86 от 4 октября 1928 г.", "Приказ 1928 года № 5", "Отчётъ о приказѣ № 7", "Prikaz", "86", "Предисловие", ""]) {
+      assert.equal(orderTitleNumber(wide, title), null, title);
+    }
+    // Sans champ de numéro déclaré, aucun titre n'a de numéro.
+    const { numberField: _none, ...bare } = wide;
+    assert.equal(orderTitleNumber(bare, "Приказъ № 86."), null);
   });
 });
 
@@ -106,7 +120,42 @@ describe("rendu d'un article", () => {
     assert.match(rendered.sha256, /^[0-9a-f]{64}$/);
   });
 
-  test("français : numéro en chiffres, intertitre identique au titre, traduction", () => {
+  test("le numéro passe tel quel dans les titres de toutes les langues, suffixe compris", () => {
+    const lettered = block({ key: { number: "№ 7а", date: "04/10/1928", title: null, title_old: null } });
+    assert.deepEqual([article("ru", lettered).title, article("fr", lettered).title], ["Приказъ № 7а.", "Prikaz n° 7а"]);
+    assert.notEqual(article("fr", lettered).title, article("fr", block({ key: { number: "№ 7", date: "04/10/1928", title: null, title_old: null } })).title);
+    // Un champ « numéro » qui porte un texte libre n'est pas réduit à ses premiers chiffres : le modèle suivant s'applique.
+    const free = block({ key: { number: "О 2-мъ слетѣ", date: "04/10/1928", title: "О слете", title_old: null }, transforms: [done("fr", "Texte."), done("title-fr", "Du rassemblement")] });
+    assert.equal(article("fr", free).title, "Du rassemblement");
+  });
+
+  test("adresse web : jamais telle quelle dans le contenu, où le site l'embarquerait", () => {
+    assert.equal(escapeText("https://exemple.test/a?b=1&c=2"), "https:&#47;&#47;exemple.test/a?b=1&amp;c=2");
+    assert.equal(escapeText("ftp://x et HTTP://Y"), "ftp:&#47;&#47;x et HTTP:&#47;&#47;Y");
+    const linked = block({
+      key: { number: null, date: "04/10/1928", title: "http://exemple.test/titre", title_old: "https://exemple.test/titre-ancien" },
+      text: "https://exemple.test/seule\n   https://exemple.test/entouree   \nVoir à la fin https://exemple.test/fin",
+    });
+    const rendered = article("ru", linked);
+    assert.equal(rendered.html.includes("://"), false, rendered.html);
+    assert.equal(rendered.titleHtml, "https:&#47;&#47;exemple.test/titre-ancien");
+    assert.match(rendered.html, /<h2>http:&#47;&#47;exemple\.test\/titre<\/h2>/);
+    assert.match(rendered.html, /<p>https:&#47;&#47;exemple\.test\/seule<\/p>\n<p>https:&#47;&#47;exemple\.test\/entouree<\/p>\n<p>Voir à la fin https:&#47;&#47;exemple\.test\/fin<\/p>$/);
+    // Ce qu'un écran montre reste le texte tel qu'il est écrit.
+    assert.deepEqual(rendered.parts.at(-1), { type: "text", paragraphs: ["https://exemple.test/seule", "https://exemple.test/entouree", "Voir à la fin https://exemple.test/fin"] });
+    assert.equal(rendered.title, "https://exemple.test/titre-ancien");
+  });
+
+  test("titre : une ligne, sans caractère de contrôle, 300 caractères au plus", () => {
+    const messy = block({ key: { number: null, date: "04/10/1928", title: "О лагере", title_old: null }, transforms: [done("fr", "Texte."), done("title-fr", "Du\u0000 camp\r\n\td'été\u2028suite\u007f")] });
+    assert.equal(article("fr", messy).title, "Du camp d'été suite");
+    const long = (length: number) => block({ key: { number: null, date: "04/10/1928", title: "О лагере", title_old: null }, transforms: [done("fr", "Texte."), done("title-fr", "x".repeat(length))] });
+    assert.equal(article("fr", long(300)).title.length, 300);
+    assert.deepEqual(blockers("fr", long(301)), [{ code: "title_too_long", detail: "fr" }]);
+    assert.deepEqual(blockers("ru", block({ key: { number: null, date: "04/10/1928", title: "О лагере", title_old: "ѣ".repeat(5000) } })), [{ code: "title_too_long", detail: "ru" }]);
+  });
+
+  test("français : numéro sans sa marque, intertitre identique au titre, traduction", () => {
     const rendered = article("fr");
     assert.equal(rendered.title, "Prikaz n° 86");
     assert.equal(rendered.html, [
@@ -130,7 +179,8 @@ describe("rendu d'un article", () => {
       key: { number: `№ 7 <b>[x]</b>`, date: "04/10/1928", title: null, title_old: null },
       text: `Texte <img src=x onerror="alert(1)"> [fusion_text]exécuté[/fusion_text] & fin.`,
       extraTexts: { text_old: { text: "Ancien [gallery] &amp; <hr />", complete: true, missing: [] } },
-      transforms: [done("fr", `Traduction <script>x</script> [vc_row] "cité" 'cité'`)],
+      // Le champ du numéro, pollué, n'a plus la forme d'un numéro : le titre français vient de la transformation, hostile elle aussi.
+      transforms: [done("fr", `Traduction <script>x</script> [vc_row] "cité" 'cité'`), done("title-fr", "Titre <i>[y]</i> & fin")],
     });
     for (const language of ["ru", "fr"]) {
       const rendered = article(language, hostile);
@@ -143,6 +193,7 @@ describe("rendu d'un article", () => {
     assert.match(article("fr", hostile).html, /&lt;script&gt;x&lt;\/script&gt; &#91;vc_row&#93; &quot;cité&quot; &#039;cité&#039;/);
     assert.equal(article("ru", hostile).titleHtml, "Приказъ № 7 &lt;b&gt;&#91;x&#93;&lt;/b&gt;.");
     assert.equal(article("ru", hostile).title, "Приказъ № 7 <b>[x]</b>.");
+    assert.equal(article("fr", hostile).titleHtml, "Titre &lt;i&gt;&#91;y&#93;&lt;/i&gt; &amp; fin");
   });
 
   test("texte manquant, incomplet, traduction absente, en attente, en erreur ou périmée : la langue n'est pas rendue", () => {
@@ -221,6 +272,9 @@ describe("gabarit déclaré par le profil", () => {
     const cases: [unknown, RegExp][] = [
       [{ ...TEMPLATE, source: "de" }, /\/publish\/source/],
       [{ ...TEMPLATE, dateField: "inconnu" }, /\/publish\/dateField/],
+      [{ ...TEMPLATE, numberField: "inconnu" }, /\/publish\/numberField/],
+      [{ ...TEMPLATE, numberField: 7 }, /\/publish\/numberField/],
+      [withRu({ ...ru, title: ["Prikaz {number|digits}"] }), /\/publish\/languages\/ru\/title.*digits.*number/],
       [{ ...TEMPLATE, languages: {} }, /\/publish\/languages/],
       [{ ...TEMPLATE, languages: { "Français !": ru, ru } }, /\/publish\/languages/],
       [withRu({ ...ru, title: [] }), /\/publish\/languages\/ru\/title/],
