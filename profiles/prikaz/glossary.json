@@ -20,5 +20,7 @@
   {"source": "сбор", "targets": {"fr": "réunion", "en": "meeting"}, "note": "à valider — réunion d'une unité, pas une collecte"},
   {"source": "будь готов", "targets": {"fr": "Toujours prêt", "en": "Be Prepared"}, "note": "devise scoute"},
   {"source": "всегда готов", "targets": {"fr": "Toujours prêt", "en": "Be Prepared"}, "note": "réponse à la devise"},
-  {"source": "Пантюхов", "targets": {"fr": "Pantukhoff", "en": "Pantuhoff"}, "note": "anglais à valider — Oleg Ivanovitch Pantukhoff, nom fixé par l'usage et non translittéré"}
+  {"source": "Пантюхов", "targets": {"fr": "Pantukhoff", "en": "Pantuhoff"}, "note": "anglais à valider — Oleg Ivanovitch Pantukhoff, nom fixé par l'usage et non translittéré"},
+  {"source": "ровер", "variants": ["ровер-скаут"], "targets": {"fr": "routier", "en": "rover-scout"}, "note": "pluriel : les routiers / rover-scouts"},
+  {"source": "роверинг", "targets": {"fr": "la Route", "en": "Rovering"}, "note": "la branche aînée du scoutisme ; ne pas confondre avec ровер (routier)"}
 ]

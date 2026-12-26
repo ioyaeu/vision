@@ -224,7 +224,17 @@ describe("glossaire de départ du profil prikaz", () => {
     assert.deepEqual(entry("будь готов"), { source: "будь готов", targets: { fr: "Toujours prêt", en: "Be Prepared" }, note: "devise scoute" });
     assert.deepEqual(entry("всегда готов"), { source: "всегда готов", targets: { fr: "Toujours prêt", en: "Be Prepared" }, note: "réponse à la devise" });
     for (const spelling of ["будь готов", "всегда готов"]) assert.deepEqual(both(spelling), ["Toujours prêt", "Be Prepared"], spelling);
-    const decided = ["скаутмастер", "скаутмастор", "старший скаутмастер", "старший скаутмастор", "ст. скаутмастер", "ст. скаутмастор", "старший скаут", "герль-гайд", "герл-гайд", "звено", "отряд", "патруль", "будь готов", "всегда готов"];
+    // Les routiers et la Route : toutes les formes déclinées, l'orthographe ancienne, la forme composée ; « роверинг »
+    // n'est pas pris pour « ровер » suivi d'une terminaison.
+    assert.deepEqual(both("ровер"), ["routier", "rover-scout"]);
+    assert.deepEqual(both("ровер-скаут"), ["routier", "rover-scout"]);
+    assert.deepEqual(both("роверинг"), ["la Route", "Rovering"]);
+    for (const form of ["ровер", "ровера", "роверу", "ровером", "ровере", "роверы", "роверов", "роверам", "роверами", "роверах", "РОВЕРА", "роверъ", "роверовъ", "роверамъ", "роверахъ"]) assert.deepEqual(targets(form), ["routier"], form);
+    for (const form of ["роверинг", "Роверинг", "роверинга", "роверингу", "роверингом", "роверинге", "роверингъ"]) assert.deepEqual(targets(form), ["la Route"], form);
+    assert.deepEqual(targets("Цель Роверинга — братство; роверы избирают предводителя."), ["routier", "la Route"]);
+    assert.deepEqual(targets("Роверинг и ровер."), ["routier", "la Route"]);
+    assert.ok(!targets("Ровер-скауты собрались.").includes("la Route"));
+    const decided = ["скаутмастер", "скаутмастор", "старший скаутмастер", "старший скаутмастор", "ст. скаутмастер", "ст. скаутмастор", "старший скаут", "герль-гайд", "герл-гайд", "звено", "отряд", "патруль", "будь готов", "всегда готов", "ровер", "ровер-скаут", "роверинг"];
     const carried = glossary.flatMap((item) => [item.source, ...(item.variants ?? [])]);
     for (const spelling of decided) assert.equal(carried.filter((candidate) => candidate === spelling).length, 1, spelling);
     for (const item of glossary) {

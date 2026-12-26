@@ -168,7 +168,7 @@ function patternOf(spelling: string): RegExp | null {
   let pattern = patterns.get(spelling);
   if (pattern === undefined) {
     const words = wordsOf(spelling);
-    pattern = words.length === 0 ? null : new RegExp(`(?<!\\p{L})${words.map(wordPattern).join("[\\s\\-\\u2010]+")}(?!\\p{L})`, "u");
+    pattern = words.length === 0 ? null : new RegExp(`(?<!\\p{L})${words.map(wordPattern).join("[\\s\\-\\u2010]+")}(?!\\p{L})`, "gu");
     // Cache plafonné : le motif le moins récemment employé cède sa place.
     if (patterns.size >= MAX_PATTERNS) patterns.delete(patterns.keys().next().value!);
   } else patterns.delete(spelling);
@@ -179,11 +179,46 @@ function patternOf(spelling: string): RegExp | null {
 /** Nombre de motifs gardés (pour les essais). */
 export const patternCacheSize = () => patterns.size;
 
-/** Passage du texte (déjà plié) où la graphie figure, casse ignorée ; null si elle n'y figure pas. */
-const found = (spelling: string, folded: string): string | null => patternOf(spelling)?.exec(folded)?.[0] ?? null;
+/** Tous les passages du texte (déjà plié) où la graphie figure, casse ignorée : début et fin de chacun. */
+function hitsOf(spelling: string, folded: string): { start: number; end: number }[] {
+  const pattern = patternOf(spelling);
+  if (!pattern) return [];
+  const hits: { start: number; end: number }[] = [];
+  pattern.lastIndex = 0;
+  for (let match = pattern.exec(folded); match !== null; match = pattern.exec(folded)) {
+    hits.push({ start: match.index, end: match.index + match[0].length });
+    if (match[0].length === 0) pattern.lastIndex += 1;
+  }
+  return hits;
+}
 
-/** Graphies de l'entrée présentes dans le texte, le terme d'abord. */
-const present = (entry: GlossaryEntry, folded: string) => spellings(entry).filter((spelling) => found(spelling, folded) !== null);
+interface Recognised { entry: GlossaryEntry; spelling: string; passage: string }
+
+/**
+ * Graphies reconnues dans le texte (déjà plié), entrées et graphies dans l'ordre du glossaire, avec le premier
+ * passage qui vaut pour chacune. Un passage ne vaut pas pour une graphie quand une AUTRE entrée reconnaît, au
+ * même endroit, un passage plus long ou, à longueur égale, par une graphie plus longue : « роверинг » est le
+ * terme « роверинг », pas « ровер » suivi d'une terminaison.
+ */
+function recognise(glossary: readonly GlossaryEntry[], folded: string): Recognised[] {
+  const all = glossary.flatMap((entry, index) => spellings(entry).flatMap((spelling) => hitsOf(spelling, folded).map((hit) => ({ index, spelling, ...hit }))));
+  const best = new Map<number, { end: number; size: number; index: number }>();
+  for (const hit of all) {
+    const known = best.get(hit.start);
+    if (!known || hit.end > known.end || (hit.end === known.end && hit.spelling.length > known.size)) best.set(hit.start, { end: hit.end, size: hit.spelling.length, index: hit.index });
+  }
+  const first = new Map<string, string>();
+  for (const hit of all) {
+    const winner = best.get(hit.start)!;
+    const shadowed = winner.index !== hit.index && (winner.end > hit.end || (winner.end === hit.end && winner.size > hit.spelling.length));
+    const key = `${hit.index}\u0000${hit.spelling}`;
+    if (!shadowed && !first.has(key)) first.set(key, folded.slice(hit.start, hit.end));
+  }
+  return glossary.flatMap((entry, index) => spellings(entry).flatMap((spelling) => {
+    const passage = first.get(`${index}\u0000${spelling}`);
+    return passage === undefined ? [] : [{ entry, spelling, passage }];
+  }));
+}
 
 /**
  * Lignes utiles à la traduction de ce texte vers cette langue : pour chaque entrée qui a une cible, une
@@ -191,26 +226,23 @@ const present = (entry: GlossaryEntry, folded: string) => spellings(entry).filte
  */
 export function applicableGlossary(glossary: readonly GlossaryEntry[] | undefined, language: string, text: string): GlossaryLine[] {
   const folded = fold(text);
-  return (glossary ?? []).flatMap((entry) => {
+  return recognise(glossary ?? [], folded).flatMap(({ entry, spelling }) => {
     const target = Object.hasOwn(entry.targets, language) ? entry.targets[language] : undefined;
     if (target === undefined) return [];
-    return present(entry, folded).map((source) => ({ source, target, ...(entry.note !== undefined && entry.note.trim() !== "" && { note: entry.note }) }));
+    return [{ source: spelling, target, ...(entry.note !== undefined && entry.note.trim() !== "" && { note: entry.note }) }];
   });
 }
 
 /** Graphies du glossaire présentes dans le texte mais sans équivalent fixé pour cette langue : le modèle les traduit librement. */
 export function unsetGlossary(glossary: readonly GlossaryEntry[] | undefined, language: string, text: string): string[] {
   const folded = fold(text);
-  return (glossary ?? []).flatMap((entry) => (Object.hasOwn(entry.targets, language) ? [] : present(entry, folded)));
+  return recognise(glossary ?? [], folded).flatMap(({ entry, spelling }) => (Object.hasOwn(entry.targets, language) ? [] : [spelling]));
 }
 
 /** Essai de reconnaissance : entrées reconnues dans le texte, quelle que soit la langue, avec la graphie trouvée et le passage du texte. */
 export function matchGlossary(glossary: readonly GlossaryEntry[] | undefined, text: string): GlossaryMatch[] {
   const folded = fold(text);
-  return (glossary ?? []).flatMap((entry) => spellings(entry).flatMap((spelling) => {
-    const passage = found(spelling, folded);
-    return passage === null ? [] : [{ source: entry.source, found: spelling, text: passage }];
-  }));
+  return recognise(glossary ?? [], folded).map(({ entry, spelling, passage }) => ({ source: entry.source, found: spelling, text: passage }));
 }
 
 /** Glossaire au format du fichier d'un profil (glossary.json) : une entrée par ligne. */
