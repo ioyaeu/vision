@@ -231,3 +231,16 @@
   border-top: 0;
   padding-top: 0;
 }
+
+/* Destinations : correspondance des sites par langue. */
+.destinations__sites .input {
+  min-width: 90px;
+}
+
+.destinations__site td {
+  padding: var(--space-1) var(--space-2) var(--space-1) 0;
+}
+
+.destinations__sites th:nth-child(n) {
+  width: auto;
+}

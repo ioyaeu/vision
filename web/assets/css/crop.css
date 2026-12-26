@@ -195,7 +195,7 @@
   font-size: var(--text-small);
 }
 
-.prep .btn:hover {
+.prep .btn:not(.btn--primary):not(.btn--destructive):not(.btn--quiet):not(.btn--trash):not(.btn--rerun):hover {
   background: var(--elevated);
 }
 
@@ -205,4 +205,13 @@
 
 .prep .btn--quiet:hover {
   background: var(--hover);
+}
+
+.prep__apply {
+  align-items: center;
+}
+
+.prep__apply-label {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
 }

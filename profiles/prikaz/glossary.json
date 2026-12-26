@@ -1,0 +1,20 @@
+[
+  {"source": "скаут", "targets": {"fr": "scout", "en": "scout"}, "note": "à valider"},
+  {"source": "разведчик", "targets": {"fr": "éclaireur", "en": "scout"}, "note": "à valider — au sens scout du mot"},
+  {"source": "скаутмастер", "targets": {"fr": "scoutmestre", "en": "scoutmaster"}},
+  {"source": "Старший Русский Скаут", "targets": {"fr": "Grand Chef Scout russe", "en": "Chief Russian Scout"}, "note": "anglais à valider"},
+  {"source": "дружина", "targets": {"fr": "groupe", "en": "group"}, "note": "anglais à valider — unité réunissant plusieurs troupes d'un même lieu, entre la troupe (отряд) et la section (отдел) ; ne pas l'appliquer au mot courant \"группа\""},
+  {"source": "отряд", "targets": {"fr": "troupe", "en": "troop"}},
+  {"source": "звено", "targets": {"fr": "patrouille", "en": "patrol"}},
+  {"source": "патруль", "targets": {"fr": "patrouille", "en": "patrol"}, "note": "synonyme de звено dans ce recueil"},
+  {"source": "волчата", "targets": {"fr": "louveteaux", "en": "wolf cubs"}, "note": "anglais à valider"},
+  {"source": "волчонок", "targets": {"fr": "louveteau", "en": "wolf cub"}, "note": "à valider"},
+  {"source": "птенчики", "targets": {"fr": "petites ailes"}, "note": "les plus jeunes filles — à valider"},
+  {"source": "герль-гайд", "targets": {"fr": "guides", "en": "girl-guides"}},
+  {"source": "герл-гайд", "targets": {"fr": "guides", "en": "girl-guides"}},
+  {"source": "отдел", "targets": {"fr": "section", "en": "section"}, "note": "anglais à valider — branche territoriale de l'organisation (« Начальникам Отделов »), pas une branche d'âge"},
+  {"source": "лагерь", "targets": {"fr": "camp", "en": "camp"}, "note": "à valider"},
+  {"source": "поход", "targets": {"en": "hike"}, "note": "à valider — équivalent français à fixer"},
+  {"source": "сбор", "targets": {"fr": "réunion", "en": "meeting"}, "note": "à valider — réunion d'une unité, pas une collecte"},
+  {"source": "будь готов", "targets": {"fr": "Sois prêt", "en": "Be Prepared"}, "note": "à valider — devise scoute"}
+]

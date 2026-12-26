@@ -15,6 +15,8 @@ import { integer, WEB_DIR } from "./config.ts";
 import { detectImageMime } from "./images.ts";
 import { isLocalHostHeader, isLoopbackAddress } from "./loopback.ts";
 import type { ServiceStore } from "./modules.ts";
+import { PublishingError } from "../publishing/service.ts";
+import type { Publishing } from "../publishing/service.ts";
 import { SettingsError } from "./settings.ts";
 import type { ProviderSettings } from "./settings.ts";
 import { CONTENT_SECURITY_POLICY, DATA_SECURITY_POLICY, readAsset, readIndex } from "./static.ts";
@@ -39,6 +41,8 @@ export interface ApiDeps {
   settings?: ProviderSettings;
   /** Montages nommés ; sans eux, ces routes répondent 404. */
   presets?: PresetStore;
+  /** Destinations et publication des blocs ; sans elle, ces routes répondent 404. */
+  publishing?: Publishing;
   /** Adresse du client, à la place de celle de sa connexion (essais). */
   remoteAddress?: (req: IncomingMessage) => string | undefined;
 }
@@ -629,15 +633,16 @@ async function settled<T>(work: () => T | Promise<T>): Promise<T> {
     return await work();
   } catch (error) {
     if (error instanceof SettingsError) throw new HttpError(error.status, error.code, error.message);
+    if (error instanceof PublishingError) throw new HttpError(error.status, error.code, error.message, error.details);
     throw error;
   }
 }
 
 /** Tant qu'il n'y a pas de comptes, une clé ne s'écrit et ne se supprime que depuis ce poste. */
-function assertLocalClient({ deps, req }: Context): void {
+function assertLocalClient({ deps, req }: Context, what = "Les clés d'API ne se règlent"): void {
   const address = deps.remoteAddress ? deps.remoteAddress(req) : req.socket.remoteAddress;
   if (!isLoopbackAddress(address)) {
-    throw new HttpError(403, "local_only", "Les clés d'API ne se règlent que depuis le poste qui héberge le service.");
+    throw new HttpError(403, "local_only", `${what} que depuis le poste qui héberge le service.`);
   }
 }
 
@@ -787,7 +792,8 @@ const requestTransform: Handler = async (context) => {
   const unknown = Object.keys(body).find((key) => !TRANSFORM_KEYS.includes(key));
   if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
   const target = transformTarget(context.deps, view, transform, targetFields(body));
-  if (block.text === "") throw new HttpError(409, "empty_block", "Ce bloc n'a pas de texte à transformer.");
+  const source = transform.source === undefined ? block.text : block.key[transform.source] ?? "";
+  if (source === "") throw new HttpError(409, "empty_block", "Ce bloc n'a pas de texte à transformer.");
   const outcome = blocksOf(context.deps).request(view.documentId, block.id, transform.id, target);
   if (outcome === "missing") throw notFound("Bloc introuvable : les pages ont peut-être changé depuis.");
   if (outcome === "busy") throw new HttpError(409, "conflict", "Cette transformation est déjà en attente ou en cours pour ce bloc.");
@@ -802,14 +808,63 @@ const cancelTransform: Handler = (context) => {
   return [200, transformReply(context.deps, view.documentId, block.id, transform.id)];
 };
 
+/** Efface le résultat gardé d'une transformation, déclarée ou retirée ; rien n'est relancé. */
+const deleteTransformResult: Handler = (context) => {
+  const view = findBlocks(context);
+  const [, blockId, transformId] = context.params;
+  if (!BLOCK_ID.test(blockId) || !TRANSFORM_ID.test(transformId)) throw notFound("Aucun résultat gardé pour cette transformation.");
+  const outcome = blocksOf(context.deps).deleteResult(view.documentId, blockId, transformId);
+  if (outcome === "missing") throw notFound("Aucun résultat gardé pour cette transformation.");
+  if (outcome === "busy") throw new HttpError(409, "conflict", "Cette transformation attend ou tourne : annulez-la d'abord.");
+  return [200, transformReply(context.deps, view.documentId, blockId, transformId)];
+};
+
 const exportBlocks: Handler = (context) => {
   const view = findBlocks(context);
   const format = context.params[1];
-  const text = format === "txt" ? exportText(view) : `${JSON.stringify(exportJson(view), null, 2)}\n`;
+  // Les résultats de transformations retirées du profil ne sont repris que sur demande.
+  const options = { retired: flag(context.query, "retired") };
+  const text = format === "txt" ? exportText(view, options) : `${JSON.stringify(exportJson(view, options), null, 2)}\n`;
   return [200, new Raw(format === "txt" ? "text/plain; charset=utf-8" : "application/json; charset=utf-8", Buffer.from(text), {
     "content-disposition": `attachment; filename="blocs-document-${view.documentId}.${format}"`,
   })];
 };
+
+// --- Destinations et publication ---
+
+const LANGUAGE_PARAM = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
+const MAX_PUBLISH_BYTES = 16 * 1024;
+
+function publishingOf(deps: ApiDeps): Publishing {
+  if (!deps.publishing) throw notFound("Publication indisponible.");
+  return deps.publishing;
+}
+const destinationId = (text: string): number => {
+  if (!ID.test(text)) throw notFound("Destination introuvable.");
+  return Number(text);
+};
+/** Tant qu'il n'y a pas de comptes, une destination et son jeton ne se règlent que depuis ce poste. */
+const destinationWrite = (work: (publishing: Publishing, context: Context, body: unknown) => Result | Promise<Result>, withBody = true): Handler => (context) => settled(async () => {
+  const publishing = publishingOf(context.deps);
+  assertLocalClient(context, "Les destinations ne se règlent");
+  return work(publishing, context, withBody ? await readJson(context.req, MAX_SETTINGS_BYTES) : undefined);
+});
+/** Document d'une route de publication ; 404 s'il n'en a pas la forme. */
+const publicationDocument = ({ params }: Context): number => {
+  if (!ID.test(params[0])) throw notFound(`Document introuvable : ${params[0]}`);
+  return Number(params[0]);
+};
+/** Bloc et, au besoin, langue désignés par l'adresse : leur forme seulement, le service dit s'ils existent. */
+function publicationBlock(context: Context): { documentId: number; blockId: string; language: string } {
+  const documentId = publicationDocument(context);
+  const [, blockId, language = ""] = context.params;
+  // Le profil d'abord : un document qui ne publie pas répond « no_publish », quel que soit le bloc.
+  if (publishingOf(context.deps).overview(documentId) === null) throw notFound(`Document introuvable : ${documentId}`);
+  if (!BLOCK_ID.test(blockId) || (context.params.length > 2 && !LANGUAGE_PARAM.test(language))) throw notFound("Bloc ou langue introuvable.");
+  return { documentId, blockId, language };
+}
+const published = (work: (publishing: Publishing, context: Context) => Result | Promise<Result>): Handler => (context) =>
+  settled(() => work(publishingOf(context.deps), context));
 
 const routes: [RegExp, Record<string, Handler>][] = [
   [/^\/$/, { GET: async ({ deps }) => servedFile(await readIndex(deps.webDir ?? WEB_DIR)) }],
@@ -817,9 +872,11 @@ const routes: [RegExp, Record<string, Handler>][] = [
   [/^\/profiles$/, {
     GET: ({ deps }) => [200, {
       // La consigne d'une transformation reste au service, comme celle du profil.
-      profiles: [...deps.profiles.values()].map(({ id, version, settings, schema, labels, assembly, transforms }) => ({
+      profiles: [...deps.profiles.values()].map(({ id, version, settings, schema, labels, assembly, transforms, publish }) => ({
         id, version, settings, schema, labels: labels ?? {},
         ...(assembly && { assembly }),
+        // Du gabarit de publication, l'interface ne reçoit que ses langues : c'est le service qui rend les articles.
+        ...(publish && { publish: { source: publish.source, languages: Object.keys(publish.languages) } }),
         ...(transforms && { transforms: transforms.map(({ prompt: _prompt, ...transform }) => transform) }),
       })),
     }],
@@ -868,7 +925,11 @@ const routes: [RegExp, Record<string, Handler>][] = [
     GET: ({ deps, params }) => {
       const document = ID.test(params[0]) ? deps.store.getDocument(Number(params[0])) : null;
       if (!document) throw notFound(`Document introuvable : ${params[0]}`);
-      return [200, withPasses(deps, document)];
+      // Profil qui publie : nombre de blocs et de blocs publiés, pour la file et l'en-tête du document.
+      const publication = deps.publishing?.counts(document.id) ?? null;
+      // Profil qui assemble : nombre de blocs, pour l'en-tête de l'écran du document.
+      const blocks = deps.profiles.get(document.profileId)?.assembly ? deps.store.blocks?.list(document.id)?.blocks.length : undefined;
+      return [200, { ...withPasses(deps, document), ...(blocks !== undefined && { blocks }), ...(publication && { publication }) }];
     },
     DELETE: deleteDocument,
   }],
@@ -882,8 +943,98 @@ const routes: [RegExp, Record<string, Handler>][] = [
     },
   }],
   [/^\/documents\/([^/]+)\/blocks\.(txt|json)$/, { GET: exportBlocks }],
-  [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)$/, { POST: requestTransform }],
+  [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)$/, { POST: requestTransform, DELETE: deleteTransformResult }],
   [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)\/cancel$/, { POST: cancelTransform }],
+  [/^\/destinations$/, {
+    GET: ({ deps }) => [200, { destinations: publishingOf(deps).destinations() }],
+    POST: destinationWrite((publishing, _context, body) => [201, publishing.createDestination(body)]),
+  }],
+  [/^\/destinations\/([^/]+)$/, {
+    PUT: destinationWrite((publishing, { params }, body) => [200, publishing.updateDestination(destinationId(params[0]), body)]),
+    DELETE: destinationWrite((publishing, { params, query }) => {
+      const forget = query.get("publications");
+      if (forget !== null && forget !== "forget") throw invalid("« publications » ne vaut que « forget ».");
+      publishing.deleteDestination(destinationId(params[0]), { forgetPublications: forget === "forget" });
+      return [204, undefined];
+    }, false),
+  }],
+  [/^\/destinations\/([^/]+)\/token$/, {
+    PUT: destinationWrite((publishing, { params }, body) => [200, publishing.setToken(destinationId(params[0]), isObject(body) ? body.token : undefined)]),
+    DELETE: destinationWrite((publishing, { params }) => {
+      const view = publishing.deleteToken(destinationId(params[0]));
+      if (!view) throw notFound("Aucun mot de passe d'application enregistré pour cette destination.");
+      return [200, view];
+    }, false),
+  }],
+  [/^\/destinations\/([^/]+)\/test$/, { POST: published(async (publishing, { params }) => [200, await publishing.test(destinationId(params[0]))]) }],
+  [/^\/documents\/([^/]+)\/publication$/, {
+    GET: published((publishing, context) => {
+      const documentId = publicationDocument(context);
+      const destination = context.query.get("destination");
+      if (destination !== null && !ID.test(destination)) throw invalid("« destination » doit être un identifiant de destination.");
+      const view = publishing.overview(documentId, destination === null ? undefined : Number(destination));
+      if (!view) throw notFound(`Document introuvable : ${documentId}`);
+      return [200, view];
+    }),
+  }],
+  [/^\/documents\/([^/]+)\/publication\/refresh$/, {
+    POST: published(async (publishing, context) => {
+      const documentId = publicationDocument(context);
+      if (publishing.overview(documentId) === null) throw notFound(`Document introuvable : ${documentId}`);
+      return [200, await publishing.refresh(documentId, await readJson(context.req, MAX_PUBLISH_BYTES))];
+    }),
+  }],
+  [/^\/documents\/([^/]+)\/publish$/, {
+    POST: published(async (publishing, context) => {
+      const documentId = publicationDocument(context);
+      if (publishing.overview(documentId) === null) throw notFound(`Document introuvable : ${documentId}`);
+      const result = publishing.requestAll(documentId, await readJson(context.req, MAX_PUBLISH_BYTES));
+      // 202 : des demandes sont en file ; 200 : rien n'est parti, la réponse dit pourquoi.
+      return [result.queued.length > 0 ? 202 : 200, result];
+    }),
+  }],
+  [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/publish$/, {
+    POST: published(async (publishing, context) => {
+      const { documentId, blockId } = publicationBlock(context);
+      return [202, publishing.request(documentId, blockId, await readJson(context.req, MAX_PUBLISH_BYTES))];
+    }),
+  }],
+  [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/publish\/cancel$/, {
+    POST: published((publishing, context) => {
+      const { documentId, blockId } = publicationBlock(context);
+      if (!publishing.cancel(documentId, blockId)) throw new HttpError(409, "conflict", "Seule une publication en attente ou en cours peut être annulée.");
+      return [200, { blockId, cancelled: true }];
+    }),
+  }],
+  [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/publication\/([^/]+)\/preview$/, {
+    GET: published((publishing, context) => {
+      const { documentId, blockId, language } = publicationBlock(context);
+      return [200, publishing.preview(documentId, blockId, language)];
+    }),
+  }],
+  [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/publication\/([^/]+)\/attach$/, {
+    POST: published(async (publishing, context) => {
+      const { documentId, blockId, language } = publicationBlock(context);
+      return [200, await publishing.attach(documentId, blockId, language, await readJson(context.req, MAX_PUBLISH_BYTES))];
+    }),
+  }],
+  [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/publication\/([^/]+)$/, {
+    // Oublie le lien côté application ; rien n'est supprimé sur le site.
+    DELETE: published((publishing, context) => {
+      const { documentId, blockId, language } = publicationBlock(context);
+      if (!publishing.forget(documentId, blockId, language)) throw notFound("Aucun article connu pour ce bloc dans cette langue.");
+      return [200, { blockId, language, forgotten: true }];
+    }),
+  }],
+  [/^\/documents\/([^/]+)\/publications\/([^/]+)$/, {
+    // Oublie ce lien-là, désigné par sa propre clé (un lien orphelin n'a plus de bloc) ; rien n'est supprimé sur le site.
+    DELETE: published((publishing, context) => {
+      const documentId = publicationDocument(context);
+      if (publishing.overview(documentId) === null) throw notFound(`Document introuvable : ${documentId}`);
+      if (!ID.test(context.params[1]!) || !publishing.forgetRecord(documentId, Number(context.params[1]))) throw notFound("Lien de publication introuvable pour ce document.");
+      return [200, { id: Number(context.params[1]), forgotten: true }];
+    }),
+  }],
   [/^\/pages\/lookup$/, { POST: lookupPages }],
   [/^\/queue$/, { GET: ({ deps }) => [200, deps.store.queueStatus()] }],
   [/^\/queue\/pause$/, { POST: setPaused(true) }],

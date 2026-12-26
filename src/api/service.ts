@@ -6,6 +6,7 @@ import { assertLoopbackHost, listenLoopback } from "./loopback.ts";
 import type { Modules, ServiceStore } from "./modules.ts";
 import { loadMasterKey } from "../secrets/vault.ts";
 import { dataDirWarning } from "../store/data-dir.ts";
+import { createPublishing } from "../publishing/service.ts";
 import { createApiServer } from "./server.ts";
 import { createProviderSettings } from "./settings.ts";
 
@@ -14,6 +15,8 @@ export interface Service { url: string; stop(): Promise<void> }
 export interface ServiceOptions {
   /** Environnement où lire la clé maître et les clés VISION_… des fournisseurs (par défaut celui du processus). */
   env?: Record<string, string | undefined>;
+  /** Essais sur un faux site local : admet une destination en HTTP vers la boucle locale. Jamais en service réel. */
+  allowLoopbackDestinations?: boolean;
 }
 
 export async function startService(config: Config, modules: Modules, options: ServiceOptions = {}): Promise<Service> {
@@ -39,16 +42,23 @@ export async function startService(config: Config, modules: Modules, options: Se
     const { getProvider, listProviders, DEFAULT_PROVIDER } = modules;
     // Clé maître chargée au démarrage (VISION_SECRET_KEY, sinon secret.key du dossier de données) :
     // une variable invalide empêche de démarrer, une clé changée rend seulement les clés enregistrées illisibles.
+    const masterKey = store.secrets || store.publications ? loadMasterKey({ env, dataDir: config.dataDir }) : undefined;
     const settings = store.secrets && createProviderSettings({
-      secrets: store.secrets, masterKey: loadMasterKey({ env, dataDir: config.dataDir }), env,
+      secrets: store.secrets, masterKey: masterKey!, env,
       listProviders, ollamaUrl: config.ollamaUrl,
+    });
+    // Publication : le jeton d'une destination est gardé par le même coffre que les clés d'API.
+    const publishing = store.blocks && store.publications && createPublishing({
+      store: { blocks: store.blocks, publications: store.publications }, profiles, masterKey: masterKey!,
+      ...(options.allowLoopbackDestinations && { allowLoopbackHttp: true }),
     });
     const runner = modules.createRunner(store, {
       profiles, getProvider, ollamaUrl: config.ollamaUrl, ...(settings && { resolveKey: settings.resolveKey }),
+      ...(publishing && { publish: publishing.run }),
     });
     const server = createApiServer({
       store, profiles, listProviders, getProvider, defaultProvider: DEFAULT_PROVIDER,
-      origins: config.origins, maxImageBytes: config.maxImageBytes, settings, presets: store.presets,
+      origins: config.origins, maxImageBytes: config.maxImageBytes, settings, presets: store.presets, ...(publishing && { publishing }),
     });
     const url = await listenLoopback(server, config.host, config.port);
     runner.start();

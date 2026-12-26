@@ -6,3 +6,4 @@ export { createRunner, DEFAULT_TIMEOUT_MS } from "./runner.ts";
 export type { RunnerDeps } from "./runner.ts";
 export { diffData } from "./diff.ts";
 export type { FieldDiff } from "./diff.ts";
+export type { PublishTask } from "./publications.ts";

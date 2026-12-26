@@ -112,12 +112,12 @@ describe("transformations d'un profil", () => {
 
 describe("profil prikaz", () => {
   const prikaz = () => loadProfiles(join(import.meta.dirname, "..", "profiles")).get("prikaz")!;
-  const FIELDS = ["number", "title", "date", "place", "text", "text_old", "continues_previous", "continues_next", "signature"];
+  const FIELDS = ["number", "title", "title_old", "date", "place", "text", "text_old", "continues_previous", "continues_next", "signature"];
   // Segment entièrement fictif.
   const segment = (overrides: Record<string, unknown> = {}) =>
-    ({ number: null, title: null, date: null, place: null, text: "Текст вымышленного приказа.", text_old: "Текстъ вымышленнаго приказа.", continues_previous: false, continues_next: false, signature: null, ...overrides });
+    ({ number: null, title: null, title_old: null, date: null, place: null, text: "Текст вымышленного приказа.", text_old: "Текстъ вымышленнаго приказа.", continues_previous: false, continues_next: false, signature: null, ...overrides });
 
-  test("liste de segments aux neuf champs, tous requis", () => {
+  test("liste de segments aux dix champs, tous requis", () => {
     const schema = prikaz().schema as { type: string; items: { properties: Record<string, { type: unknown }>; required: string[]; additionalProperties: boolean } };
     assert.equal(schema.type, "array");
     assert.deepEqual(Object.keys(schema.items.properties), FIELDS);
@@ -146,6 +146,7 @@ describe("profil prikaz", () => {
     assert.deepEqual(profile.assembly, {
       textField: "text", continuesField: "continues_previous", continuesNextField: "continues_next",
       keyFields: ["number", "date", "place"], headingFields: ["number"], closingFields: ["date", "place"], extraTextFields: ["text_old"],
+      extraKeyFields: ["title", "title_old"], blockLabel: { fr: { one: "ordre", other: "ordres" }, en: { one: "order", other: "orders" } },
     });
   });
 
@@ -157,9 +158,9 @@ describe("profil prikaz", () => {
     assert.match(prompt, /Do NOT copy/);
   });
 
-  test("orthographe ancienne : réécrite dans le même appel (champ text_old), plus de transformation déclarée", () => {
+  test("orthographe ancienne : réécrite dans le même appel (champ text_old), la réécriture n'est plus une transformation", () => {
     const profile = prikaz();
-    assert.equal(profile.transforms, undefined);
+    assert.deepEqual(profile.transforms!.map((transform) => transform.id), ["fr", "en", "title-fr", "title-en"], "des traductions, plus de réécriture");
     assert.match(profile.prompt, /"text_old"/);
     for (const letter of ["ѣ", "і", "ъ", "ѳ", "ѵ", "-аго", "-ыя", "ея", "онѣ"]) assert.ok(profile.prompt.includes(letter), letter);
   });

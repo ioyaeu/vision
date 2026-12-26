@@ -219,7 +219,7 @@ describe("POST /documents/:id/blocks/:blockId/transforms/:transformId", () => {
     assert.equal(raw.status, 400);
     assert.equal(store.queueStatus().transforms, undefined);
     const wrong = await call(`${url}${base}/j1-s1/transforms/capitales`);
-    assert.deepEqual([wrong.status, wrong.headers.allow], [405, "POST"]);
+    assert.deepEqual([wrong.status, wrong.headers.allow], [405, "POST, DELETE"]);
   });
 
   test("bloc sans texte : refusé", async () => {
@@ -306,5 +306,24 @@ describe("exports", () => {
     }]);
     assert.deepEqual(second.uncertain.map((u: any) => [u.reason, u.name]), [["continuation_after_end", "page-3.png"]]);
     assert.deepEqual([second.transforms[0].stale, second.transforms[0].uncertain], [false, true]);
+  });
+});
+
+describe("DELETE /documents/:id/blocks/:blockId/transforms/:transformId", () => {
+  test("supprime le résultat gardé ; refuse pendant un calcul ; 404 sans résultat", async () => {
+    const { documentId } = await submit([1]);
+    const path = `/documents/${documentId}/blocks/j1-s1/transforms/capitales`;
+    assert.equal((await call(`${url}${path}`, { method: "DELETE" })).status, 404);
+    store.setPaused(true);
+    assert.equal((await post(path, {})).status, 202);
+    const busy = await call(`${url}${path}`, { method: "DELETE" });
+    assert.deepEqual([busy.status, busy.body.error.code], [409, "conflict"]);
+    store.setPaused(false);
+    await runner.drain();
+    const removed = await call(`${url}${path}`, { method: "DELETE" });
+    assert.deepEqual([removed.status, removed.body], [200, { blockId: "j1-s1", transform: { id: "capitales", state: "absent" } }]);
+    const view = (await call(`${url}/documents/${documentId}/blocks`)).body;
+    assert.deepEqual(view.blocks[0].transforms[0], { id: "capitales", state: "absent" });
+    assert.equal((await call(`${url}/documents/${documentId}/blocks/j9-s9/transforms/capitales`, { method: "DELETE" })).status, 404);
   });
 });

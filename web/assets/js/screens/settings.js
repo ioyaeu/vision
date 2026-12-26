@@ -4,6 +4,7 @@ import { badge, clear, h } from "../dom.js";
 import { formatBytes, formatDateTime } from "../lib/format.js";
 import { errorMessage } from "../lib/messages.js";
 import { keyState, keyVariable } from "../lib/models.js";
+import { createDestinationsSection } from "../destinations.js";
 import { createModelPicker } from "../model-picker.js";
 
 const KEY_BADGE = { none: "neutral", env: "accent", stored: "success", unreadable: "danger" };
@@ -315,7 +316,9 @@ export function mount(root, ctx) {
     }
   });
 
-  root.append(h("div", { class: "page prefs" }, heading, loadError, providersSection, presetsSection));
+  // Destinations de publication, sous les fournisseurs.
+  const destinations = createDestinationsSection(ctx);
+  root.append(h("div", { class: "page prefs" }, heading, loadError, providersSection, destinations.element, presetsSection));
 
   async function load() {
     try {
@@ -327,6 +330,7 @@ export function mount(root, ctx) {
       loadError.textContent = errorMessage(t, error);
       loadError.hidden = false;
     }
+    destinations.load();
     // Les montages se décrivent avec la liste des fournisseurs du sélecteur.
     await picker.ready.catch(() => {});
     if (!destroyed) await loadPresets();
@@ -336,6 +340,7 @@ export function mount(root, ctx) {
   return {
     destroy() {
       destroyed = true;
+      destinations.destroy();
       picker.destroy();
     },
   };

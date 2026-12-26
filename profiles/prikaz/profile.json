@@ -1,5 +1,5 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "settings": {
     "timeoutMs": 900000,
     "textField": "text",
@@ -12,9 +12,172 @@
     "textField": "text",
     "continuesField": "continues_previous",
     "continuesNextField": "continues_next",
-    "keyFields": ["number", "date", "place"],
-    "headingFields": ["number"],
-    "closingFields": ["date", "place"],
-    "extraTextFields": ["text_old"]
+    "keyFields": [
+      "number",
+      "date",
+      "place"
+    ],
+    "headingFields": [
+      "number"
+    ],
+    "closingFields": [
+      "date",
+      "place"
+    ],
+    "extraTextFields": [
+      "text_old"
+    ],
+    "extraKeyFields": [
+      "title",
+      "title_old"
+    ],
+    "blockLabel": {
+      "fr": {
+        "one": "ordre",
+        "other": "ordres"
+      },
+      "en": {
+        "one": "order",
+        "other": "orders"
+      }
+    }
+  },
+  "transforms": [
+    {
+      "id": "fr",
+      "label": {
+        "fr": "Traduction française",
+        "en": "French translation"
+      },
+      "prompt": "translate-fr.md",
+      "glossary": true,
+      "language": "fr"
+    },
+    {
+      "id": "en",
+      "label": {
+        "fr": "Traduction anglaise",
+        "en": "English translation"
+      },
+      "prompt": "translate-en.md",
+      "glossary": true,
+      "language": "en"
+    },
+    {
+      "id": "title-fr",
+      "label": {
+        "fr": "Titre en français",
+        "en": "Title in French"
+      },
+      "prompt": "title-fr.md",
+      "source": "title",
+      "glossary": true,
+      "language": "fr"
+    },
+    {
+      "id": "title-en",
+      "label": {
+        "fr": "Titre en anglais",
+        "en": "Title in English"
+      },
+      "prompt": "title-en.md",
+      "source": "title",
+      "glossary": true,
+      "language": "en"
+    }
+  ],
+  "publish": {
+    "source": "ru",
+    "dateField": "date",
+    "numberField": "number",
+    "languages": {
+      "ru": {
+        "title": [
+          "Приказъ {number}.",
+          "{title_old}"
+        ],
+        "body": [
+          {
+            "type": "text",
+            "field": "text_old"
+          },
+          {
+            "type": "separator"
+          },
+          {
+            "type": "heading",
+            "templates": [
+              "Приказ {number}",
+              "{title}"
+            ]
+          },
+          {
+            "type": "text",
+            "field": "text"
+          }
+        ],
+        "categories": [
+          {
+            "name": "Приказы"
+          }
+        ]
+      },
+      "fr": {
+        "title": [
+          "Prikaz n° {number|number}",
+          "{transform:title-fr}"
+        ],
+        "body": [
+          {
+            "type": "text",
+            "field": "text_old"
+          },
+          {
+            "type": "separator"
+          },
+          {
+            "type": "heading",
+            "sameAsTitle": true
+          },
+          {
+            "type": "text",
+            "transform": "fr"
+          }
+        ],
+        "categories": [
+          {
+            "name": "Prikazy"
+          }
+        ]
+      },
+      "en": {
+        "title": [
+          "Prikaz No. {number|number}",
+          "{transform:title-en}"
+        ],
+        "body": [
+          {
+            "type": "text",
+            "field": "text_old"
+          },
+          {
+            "type": "separator"
+          },
+          {
+            "type": "heading",
+            "sameAsTitle": true
+          },
+          {
+            "type": "text",
+            "transform": "en"
+          }
+        ],
+        "categories": [
+          {
+            "name": "Prikazy"
+          }
+        ]
+      }
+    }
   }
 }

@@ -99,3 +99,53 @@ describe("fichiers de l'interface", () => {
     assert.doesNotMatch(css, /text-decoration:\s*underline/);
   });
 });
+
+// Survol d'un bouton dans un conteneur (carte, boîte modale, outil) : une règle « conteneur .btn:hover »
+// pèse autant ou plus que « .btn--primary:hover ». Si elle fixe un fond sans écarter les variantes, le
+// bouton principal perd sa couleur au survol : texte blanc sur fond presque blanc en thème clair.
+describe("survol des boutons", () => {
+  const VARIANTS = ["btn--primary", "btn--destructive", "btn--quiet", "btn--trash", "btn--rerun"];
+  const sheets = files.filter((path) => path.endsWith(".css"));
+  /** Règles d'une feuille : sélecteurs et déclarations, commentaires retirés ; les blocs @media sont aplatis. */
+  function rules(css: string): { selectors: string[]; body: string }[] {
+    const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    return [...clean.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({
+      selectors: selector!.split(",").map((part) => part.trim()).filter((part) => part !== "" && !part.startsWith("@")), body: body!,
+    }));
+  }
+  const setsBackground = (body: string) => /(^|;|\s)background(-color)?\s*:/.test(body);
+  /** Sélecteur qui vise tout bouton survolé dans un conteneur : le dernier élément est « .btn » nu, avec « :hover ». */
+  const generic = (selector: string) => {
+    const last = selector.split(/\s+|>/).at(-1) ?? "";
+    return selector.trim().split(/\s+|>/).length > 1 && /^\.btn(?![\w-])/.test(last) && last.includes(":hover") && !/\.btn--/.test(last.replace(/:not\([^)]*\)/g, ""));
+  };
+
+  test("aucune règle « conteneur .btn:hover » ne fixe un fond sans écarter les variantes", () => {
+    const found: string[] = [];
+    for (const path of sheets) {
+      for (const { selectors, body } of rules(read(path))) {
+        if (!setsBackground(body)) continue;
+        for (const selector of selectors.filter(generic)) {
+          const missing = VARIANTS.filter((variant) => !selector.includes(`:not(.${variant})`));
+          if (missing.length > 0) found.push(`${name(path)} : « ${selector} » n'écarte pas ${missing.join(", ")}`);
+        }
+      }
+    }
+    assert.deepEqual(found, []);
+  });
+
+  test("le contrôle reconnaît le défaut d'origine et la forme corrigée", () => {
+    const check = (css: string) => rules(css).flatMap(({ selectors, body }) => (setsBackground(body) ? selectors.filter(generic) : []))
+      .filter((selector) => VARIANTS.some((variant) => !selector.includes(`:not(.${variant})`)));
+    assert.deepEqual(check(".confirm .btn:hover { background: var(--elevated); }"), [".confirm .btn:hover"]);
+    assert.deepEqual(check(".prep .btn:hover,\n.x > .btn:hover:not(:disabled) { color: red; background-color: #fff }").length, 2);
+    assert.deepEqual(check(`.confirm .btn${VARIANTS.map((variant) => `:not(.${variant})`).join("")}:hover { background: var(--elevated); }`), []);
+    assert.deepEqual(check(".btn:hover { background: var(--surface); } .confirm .btn--primary:hover { background: blue; } .confirm .btn:hover { color: red; }"), []);
+  });
+
+  test("le bouton principal et le bouton destructif gardent leur couleur de survol, où qu'ils soient", () => {
+    const css = sheets.map(read).join("\n");
+    assert.match(css, /\.btn--primary:hover[^{]*\{[^}]*background:\s*var\(--accent-hover\)/);
+    assert.match(css, /\.btn--destructive:hover[^{]*\{[^}]*background:\s*#A61F16/);
+  });
+});

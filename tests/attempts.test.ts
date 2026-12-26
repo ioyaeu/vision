@@ -409,7 +409,7 @@ describe("migration depuis « un travail = une proposition »", () => {
       store.close();
     }
     const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 8);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 10);
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
     assert.equal((db.prepare("PRAGMA integrity_check").get() as { integrity_check: string }).integrity_check, "ok");
     assert.throws(() => db.exec("DELETE FROM extractions"), /immuable/);

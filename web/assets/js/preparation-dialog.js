@@ -10,8 +10,9 @@ let serial = 0;
 /**
  * `pages()` rend les pages du dossier ({ name, file, rotation, crop }) ; `canEdit(page)` dit si la page
  * peut encore être préparée ; `detect(page, rotation)` propose un cadre. `onChange(page)` est appelé quand
- * la préparation d'une page change, `onApply(kind, page)` (« crop » ou « rotation ») pour l'étendre à
- * toutes les pages : il rend le nombre de pages touchées.
+ * la préparation d'une page change, `onApply(kind, page, scope)` (« crop » ou « rotation ») pour l'étendre à
+ * toutes les pages (« all ») ou à une page sur deux à partir de celle-ci (« alternate » : les pages du même
+ * côté d'un livre) : il rend le nombre de pages touchées.
  */
 export function createPreparationDialog({ t, locale, pages, canEdit, detect, onChange, onApply }) {
   const id = `prep-${++serial}`;
@@ -28,8 +29,15 @@ export function createPreparationDialog({ t, locale, pages, canEdit, detect, onC
   const feedback = h("p", { class: "prep__feedback", role: "status", "aria-live": "polite" });
   const previous = h("button", { type: "button", class: "btn", text: t("prepare.previous"), onclick: () => show(index - 1) });
   const next = h("button", { type: "button", class: "btn", text: t("prepare.next"), onclick: () => show(index + 1) });
-  const applyCrop = h("button", { type: "button", class: "btn", text: t("prepare.applyCrop"), onclick: () => apply("crop") });
-  const applyRotation = h("button", { type: "button", class: "btn", text: t("prepare.applyRotation"), onclick: () => apply("rotation") });
+  // Deux portées par réglage : toutes les pages, ou celles du même côté que la page affichée (une sur deux).
+  const applyButton = (kind, scope) => h("button", {
+    type: "button", class: "btn btn--small", text: t(`prepare.apply.${scope}`), "aria-label": t(`prepare.apply.${kind}.${scope}`),
+    dataset: { key: `apply-${kind}-${scope}` }, onclick: () => apply(kind, scope),
+  });
+  const applyCrop = [applyButton("crop", "all"), applyButton("crop", "alternate")];
+  const applyRotation = [applyButton("rotation", "all"), applyButton("rotation", "alternate")];
+  const applyGroup = (kind, buttons) => h("div", { class: "prep__apply", role: "group", "aria-label": t(`prepare.apply.${kind}`) },
+    h("span", { class: "prep__apply-label", text: t(`prepare.apply.${kind}`) }), buttons);
   const done = h("button", { type: "button", class: "btn btn--primary", text: t("prepare.done"), onclick: () => close() });
   const help = h("p", { class: "field__help prep__help", id: `${id}-help`, text: t("prepare.help") });
 
@@ -38,7 +46,7 @@ export function createPreparationDialog({ t, locale, pages, canEdit, detect, onC
     body, help,
     h("footer", { class: "prep__foot" },
       h("div", { class: "prep__pager" }, previous, next),
-      h("div", { class: "prep__apply" }, applyCrop, applyRotation),
+      applyGroup("crop", applyCrop), applyGroup("rotation", applyRotation),
       feedback, done));
 
   const current = () => pages()[index] ?? null;
@@ -56,8 +64,8 @@ export function createPreparationDialog({ t, locale, pages, canEdit, detect, onC
     previous.disabled = index <= 0;
     next.disabled = index >= list.length - 1;
     // Sans cadre, « appliquer ce cadre » rendrait toutes les pages entières : c'est le rôle de « Réinitialiser » page par page.
-    applyCrop.disabled = !editable || isFull(page.crop) || list.length < 2;
-    applyRotation.disabled = !editable || list.length < 2;
+    for (const button of applyCrop) button.disabled = !editable || isFull(page.crop) || list.length < 2;
+    for (const button of applyRotation) button.disabled = !editable || list.length < 2;
     tool?.setReadOnly(!editable);
   }
 
@@ -93,10 +101,10 @@ export function createPreparationDialog({ t, locale, pages, canEdit, detect, onC
     refresh();
   }
 
-  function apply(kind) {
+  function apply(kind, scope) {
     const page = current();
     if (!page) return;
-    const count = onApply(kind, page);
+    const count = onApply(kind, page, scope);
     feedback.textContent = t(kind === "crop" ? "prepare.applied.crop" : "prepare.applied.rotation", { count });
   }
 

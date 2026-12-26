@@ -7,12 +7,13 @@ import { DatabaseSync } from "node:sqlite";
 import { assemble, blockKeys } from "../assembly/index.ts";
 import type { AssemblyPage } from "../assembly/index.ts";
 import { isIdentity, parsePreparation, prepare } from "../images/index.ts";
+import { applicableGlossary, renderGlossary, unsetGlossary } from "../profiles/glossary.ts";
 import { pageContext, validateData } from "../profiles/index.ts";
 import type {
   Attempt, AttemptRequest, AttemptSummary, BlockStore, BlockTransform, DeleteAttemptResult, DeleteManyResult, DeleteOptions, DeleteResult, Deleted,
-  DocumentBlocks, DocumentDetail, DocumentSummary, Extraction, ExtractionContext, Job, JobContext,
+  DocumentBlock, DocumentBlocks, DocumentDetail, GlossaryLine, DocumentSummary, Extraction, ExtractionContext, Job, JobContext,
   JobError, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
-  NewPage, NewPreset, PagePreparation, Preset, PresetResult, PresetStore, Profile, PromptContext, QueueStatus,
+  NewPage, NewPreset, PagePreparation, Preset, PresetResult, PresetStore, Profile, PromptContext, PublicationStore, PublishOutcome, QueueStatus,
   SecretStore, Store, Submission,
 } from "../types.ts";
 import { removeImageFiles, removeStalePrepared, storedHashes } from "./cleanup.ts";
@@ -20,6 +21,8 @@ import { createDataDir } from "./data-dir.ts";
 import { diffData, type FieldDiff } from "./diff.ts";
 import { readImage, saveImage } from "./images.ts";
 import { createPreparedCache } from "./prepared.ts";
+import { INTENT_TABLES, PUBLICATION_TABLES, createPublicationStore } from "./publications.ts";
+import type { PublishTask } from "./publications.ts";
 import type { PrepareImage } from "./prepared.ts";
 
 // Schéma de la première version : un travail par page, une proposition par travail. Les versions
@@ -265,6 +268,10 @@ DROP TABLE block_transforms_old;
 CREATE INDEX block_transforms_state ON block_transforms (state, requested_at, id);
 `;
 const SCHEMA_VERSION = 8;
+// Version 9 : destinations de publication, articles connus et demandes de publication (voir publications.ts).
+const PUBLICATIONS_VERSION = 9;
+// Version 10 : liaisons demandées au module de langues et pas encore abouties (voir publications.ts).
+const INTENTS_VERSION = 10;
 /** Identité d'une ligne dont le bloc n'a pas pu être établi : elle ne correspond à aucun bloc. */
 const ORPHAN = "orphan:";
 
@@ -382,6 +389,8 @@ export interface TransformTask {
   sourceSha256: string;
   /** Le bloc est incertain : le résultat en gardera la marque. */
   uncertain: boolean;
+  /** Termes du glossaire du profil à joindre à la consigne ; absents si la transformation ne l'emploie pas. */
+  glossary?: GlossaryLine[];
 }
 
 // Opérations réservées au traitement de la file (voir runner.ts).
@@ -415,6 +424,17 @@ export interface Queue {
   fail(attemptId: number, error: { code: string; message: string; raw?: string }): void;
   requeue(attemptId: number): void;
   onQueued(listener: () => void): () => void;
+  /**
+   * Publication en attente la plus ancienne ; null s'il n'y en a pas, si la file est en pause, ou si une
+   * page ou une transformation attend : elles passent toujours avant.
+   */
+  claimPublication(): PublishTask | null;
+  trackPublication(id: number, controller: AbortController): void;
+  releasePublication(id: number): void;
+  // Sans effet si la demande n'est plus « en cours » (annulée entre-temps).
+  completePublication(id: number, outcomes: PublishOutcome[]): void;
+  failPublication(id: number, error: { code: string; message: string }): void;
+  requeuePublication(id: number): void;
 }
 
 export type LocalStore = Store & {
@@ -431,6 +451,7 @@ export type LocalStore = Store & {
   findSubmission(token: string): Submission | null;
   queue: Queue;
   blocks: BlockStore;
+  publications: PublicationStore;
   secrets: SecretStore;
   presets: PresetStore;
   diff(jobId: number): FieldDiff[] | null; // proposition contre dernière relecture
@@ -604,6 +625,23 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       const keyed = all<{ name: string }>("PRAGMA table_info(block_transforms)").some((row) => row.name === "block_key");
       if (!keyed) db.exec(BLOCK_KEYS);
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    });
+  }
+  if (version() < PUBLICATIONS_VERSION) {
+    transaction(() => {
+      if (version() >= PUBLICATIONS_VERSION) return;
+      db.exec(PUBLICATION_TABLES); // « si absent » : sans effet sur une base qui porte déjà ces tables
+      db.exec(`PRAGMA user_version = ${PUBLICATIONS_VERSION}`);
+    });
+  }
+  if (version() < INTENTS_VERSION) {
+    transaction(() => {
+      if (version() >= INTENTS_VERSION) return;
+      db.exec(INTENT_TABLES); // « si absente » : destinations, liens et demandes de la version 9 ne sont pas touchés
+      if (!all<{ name: string }>("PRAGMA table_info(publications)").some((column) => column.name === "site_verified")) {
+        db.exec("ALTER TABLE publications ADD COLUMN site_verified INTEGER NOT NULL DEFAULT 0");
+      }
+      db.exec(`PRAGMA user_version = ${INTENTS_VERSION}`);
     });
   }
   // Une déclaration de suppression ne survit jamais à sa transaction ; une ligne posée à la main est retirée.
@@ -1027,10 +1065,11 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   }
 
   /** Après la transaction : les appels en cours (essais supprimés, transformations) sont interrompus, puis les fichiers partent. */
-  function afterErase(doomed: Doomed[], attemptIds: number[], stopped: number[]): void {
+  function afterErase(doomed: Doomed[], attemptIds: number[], stopped: number[], unpublished: number[] = []): void {
     // L'essai n'existe plus : le résultat tardif de l'appel, s'il arrive, ne trouve rien à compléter.
     for (const id of attemptIds) active.get(id)?.controller.abort();
     for (const id of stopped) activeTransforms.get(id)?.controller.abort();
+    publishing.queue.abort(unpublished);
     removeConsigned(doomed.map((page) => page.sha256));
   }
 
@@ -1039,6 +1078,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     let doomed: Doomed[] = [];
     let erased: number[] = [];
     const stopped: number[] = [];
+    const unpublished: number[] = [];
     const result = transaction((): DeleteManyResult => {
       const exists = db.prepare("SELECT 1 FROM documents WHERE id = ?");
       const missing = ids.filter((id) => exists.get(id) === undefined);
@@ -1054,6 +1094,8 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       const removeDocument = db.prepare("DELETE FROM documents WHERE id = ?");
       for (const id of ids) {
         stopped.push(...eraseTransforms(id));
+        // Les liens vers les articles sont oubliés avec le document ; rien n'est touché sur le site.
+        unpublished.push(...publishing.queue.eraseDocument(id));
         removeDocument.run(id);
       }
       doomed = found;
@@ -1063,7 +1105,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         documents: perDocument.map((document) => ({ id: document.id, deleted: countOf(document.pages, 1) })),
       };
     });
-    if (result.ok) afterErase(doomed, erased, stopped);
+    if (result.ok) afterErase(doomed, erased, stopped, unpublished);
     return result;
   }
 
@@ -1076,6 +1118,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     let doomed: Doomed[] = [];
     let erased: number[] = [];
     let stopped: number[] = [];
+    let unpublished: number[] = [];
     const result = transaction((): DeleteResult => {
       const page = get<Doomed>(`${SELECT_DOOMED} WHERE j.id = ?`, jobId);
       if (!page) return { ok: false, reason: "missing", missing: [jobId] };
@@ -1093,11 +1136,14 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       // changé ; ceux des blocs que cette page ouvrait partent avec elle.
       stopped = emptied ? eraseTransforms(page.document_id) : cancelTransforms(page.document_id);
       if (!emptied) run("DELETE FROM block_transforms WHERE document_id = ? AND block_key LIKE ?", page.document_id, `j${page.job_id}:%`);
+      // Publications : même règle. Les demandes en attente partiraient d'un texte dépassé ; les liens des
+      // blocs que cette page ouvrait partent avec elle (l'article reste sur le site).
+      unpublished = emptied ? publishing.queue.eraseDocument(page.document_id) : publishing.queue.pageDeleted(page.document_id, page.job_id);
       if (emptied) run("DELETE FROM documents WHERE id = ?", page.document_id);
       doomed = [page];
       return { ok: true, deleted: countOf(doomed, emptied ? 1 : 0) };
     });
-    if (result.ok) afterErase(doomed, erased, stopped);
+    if (result.ok) afterErase(doomed, erased, stopped, unpublished);
     return result;
   }
 
@@ -1281,6 +1327,15 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     };
   }
 
+  /** Termes du glossaire du profil qu'une transformation joint à sa consigne pour ce texte ; aucun si elle ne l'emploie pas. */
+  const glossaryOf = (profile: Profile | undefined, transform: { glossary?: boolean; language?: string } | undefined, text: string): GlossaryLine[] =>
+    (transform?.glossary && transform.language !== undefined ? applicableGlossary(profile?.glossary, transform.language, text) : []);
+  /**
+   * Empreinte de ce dont un résultat est tiré : le texte source et, s'il y en a, les termes du glossaire
+   * joints. Modifier une entrée appliquée périme donc la traduction ; sans terme joint, c'est l'empreinte du texte seul.
+   */
+  const sourceHash = (text: string, glossary: GlossaryLine[]) => sha256(glossary.length === 0 ? text : `${text}\n\u0000glossary\n${renderGlossary(glossary)}`);
+
   function documentBlocks(documentId: number): DocumentBlocks | null {
     const document = get<{ name: string; reference: string | null; profile_id: string; provider: string; model: string | null }>(
       `SELECT ${DOCUMENT_NAME} AS name, d.reference, d.profile_id, d.provider, d.model FROM documents d WHERE d.id = ?`, documentId);
@@ -1325,7 +1380,17 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         const hash = sha256(block.text);
         return {
           ...block, sha256: hash,
-          transforms: shown.map((id) => toBlockTransform(id, rows.get(`${keys[index]}\n${id}`), hash)),
+          // Une transformation qui porte sur un champ du bloc ne périme que si ce champ change.
+          transforms: shown.map((id) => {
+            const transform = declared.find((candidate) => candidate.id === id);
+            const text = transform?.source === undefined ? block.text : block.key[transform.source] ?? "";
+            const glossary = glossaryOf(profile, transform, text);
+            const shownTransform = toBlockTransform(id, rows.get(`${keys[index]}\n${id}`), sourceHash(text, glossary));
+            // Les termes joints ne sont montrés qu'avec le résultat qu'ils ont produit.
+            if (shownTransform.state !== "done") return shownTransform;
+            const unset = transform?.glossary && transform.language !== undefined ? unsetGlossary(profile?.glossary, transform.language, text) : [];
+            return { ...shownTransform, ...(glossary.length > 0 && { glossary }), ...(unset.length > 0 && { glossaryUnset: unset }) };
+          }),
         };
       }),
     };
@@ -1405,12 +1470,30 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       activeTransforms.get(row.id)?.controller.abort();
       return true;
     },
+    deleteResult(documentId, blockId, transformId) {
+      return transaction(() => {
+        const view = documentBlocks(documentId);
+        const key = view && blockKeyOf(view, blockId);
+        const row = key ? get<{ id: number; state: string }>(
+          "SELECT id, state FROM block_transforms WHERE document_id = ? AND block_key = ? AND transform_id = ?", documentId, key, transformId) : undefined;
+        if (!row) return "missing";
+        if (row.state === "pending" || row.state === "running") return "busy";
+        run("DELETE FROM block_transforms WHERE id = ?", row.id);
+        return "deleted";
+      });
+    },
   };
 
   const hasPendingTransforms = () => get("SELECT 1 FROM block_transforms WHERE state = 'pending' LIMIT 1") !== undefined;
   const failTransform = (id: number, error: { code: string; message: string }) => void run(
     "UPDATE block_transforms SET state = 'error', error_code = ?, error_message = ?, error_at = ? WHERE id = ? AND state = 'running'",
     error.code, error.message, now(), id);
+
+  /** Ce qu'une transformation transforme : le texte du bloc, ou la valeur du champ qu'elle déclare comme source. */
+  function sourceOf(view: DocumentBlocks, block: DocumentBlock, transformId: string): string {
+    const source = view.transforms.find((transform) => transform.id === transformId)?.source;
+    return source === undefined ? block.text : block.key[source] ?? "";
+  }
 
   function claimTransform(): TransformTask | null {
     for (;;) {
@@ -1429,14 +1512,17 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         failTransform(row.id, { code: "block_missing", message: "Ce bloc ou cette transformation n'existe plus : les pages ou le profil ont changé depuis la demande." });
         continue;
       }
-      if (block.text === "") {
+      const source = sourceOf(view, block, row.transform_id);
+      if (source === "") {
         failTransform(row.id, { code: "empty_block", message: "Ce bloc n'a pas de texte à transformer." });
         continue;
       }
+      const glossary = glossaryOf(deps.profiles.get(view.profileId), view.transforms.find((transform) => transform.id === row.transform_id), source);
       return {
         id: row.id, documentId: row.document_id, blockId: block.id, transformId: row.transform_id,
         profileId: view.profileId, provider: row.provider, ...(row.model !== null && { model: row.model }),
-        text: block.text, sourceSha256: block.sha256, uncertain: block.uncertain.length > 0,
+        text: source, sourceSha256: sourceHash(source, glossary), uncertain: block.uncertain.length > 0,
+        ...(glossary.length > 0 && { glossary }),
       };
     }
   }
@@ -1473,6 +1559,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       pending: get<{ pending: number }>("SELECT COUNT(*) AS pending FROM attempts WHERE state = 'pending'")!.pending,
       medianDurationMs: Object.fromEntries([...durations].map(([name, sorted]) => [name, median(sorted)])),
       ...(transforms && { transforms }),
+      ...(publishing.queue.status() && { publications: publishing.queue.status() }),
     };
   }
 
@@ -1528,12 +1615,24 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
 
   const hasPending = () => get("SELECT 1 FROM attempts WHERE state = 'pending' LIMIT 1") !== undefined;
 
+  const publishing = createPublicationStore({
+    run, get, all, transaction, now, notify, fold, documentBlocks, isPaused,
+    hasEarlierWork: () => hasPending() || hasPendingTransforms(),
+  });
+
   const queue: Queue = {
     recover() {
       run("UPDATE attempts SET state = 'pending' WHERE state = 'running'");
       run("UPDATE block_transforms SET state = 'pending' WHERE state = 'running'");
+      publishing.queue.recover();
     },
-    hasPending: () => hasPending() || hasPendingTransforms(),
+    hasPending: () => hasPending() || hasPendingTransforms() || publishing.queue.hasPending(),
+    claimPublication: publishing.queue.claim,
+    trackPublication: publishing.queue.track,
+    releasePublication: publishing.queue.release,
+    completePublication: publishing.queue.complete,
+    failPublication: publishing.queue.fail,
+    requeuePublication: publishing.queue.requeue,
     claimTransform,
     trackTransform: (id, controller, model) => void activeTransforms.set(id, { controller, model }),
     releaseTransform: (id) => void activeTransforms.delete(id),
@@ -1620,6 +1719,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   return {
     queue,
     blocks: blockStore,
+    publications: publishing.publications,
     secrets,
     presets,
     submit,

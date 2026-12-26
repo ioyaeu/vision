@@ -3,7 +3,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { ImageError, isIdentity } from "../images/index.ts";
 import { renderPrompt, renderTransformPrompt, validateData } from "../profiles/index.ts";
 import { createFence } from "../shared/fence.ts";
-import type { Profile, Provider, Runner } from "../types.ts";
+import type { Profile, Provider, PublishOutcome, Runner } from "../types.ts";
+import type { PublishTask } from "./publications.ts";
 import type { LocalStore, Task, TransformTask } from "./store.ts";
 import { PROVIDER_ERROR_CODES } from "../shared/errors.ts";
 import { resolveTarget } from "../shared/target.ts";
@@ -22,6 +23,11 @@ export interface RunnerDeps {
   ollamaUrl?: string;
   /** Clé d'un fournisseur distant (clé enregistrée, sinon variable VISION_…) ; absente : le travail échoue faute de clé. */
   resolveKey?: (providerId: string) => string | undefined;
+  /**
+   * Publie un bloc vers sa destination (src/publishing) ; sans lui, une demande de publication échoue.
+   * Son erreur porte un code et un message sans jeton ; toute autre erreur reste au journal.
+   */
+  publish?: (task: PublishTask, signal: AbortSignal) => Promise<PublishOutcome[]>;
   pollMs?: number; // détection des soumissions faites par un autre processus
   logError?: (message: string) => void;
   /** Journal du service : début et fin de chaque travail, sans nom de page ni donnée. */
@@ -174,7 +180,8 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
     }
     const result = await provider.generateText({
       // Le texte du bloc vient du document : il est encadré comme une donnée, jamais lu comme une consigne.
-      prompt: renderTransformPrompt(declared, task.text, { fence: createFence() }),
+      // Le glossaire du profil, lui, est une consigne : il précède le texte encadré.
+      prompt: renderTransformPrompt(declared, task.text, { fence: createFence(), ...(task.glossary && { glossary: task.glossary }) }),
       maxOutputTokens: textCeiling(task.text),
       model: task.model,
       baseUrl: provider.local ? deps.ollamaUrl : undefined,
@@ -221,6 +228,40 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
     }
   }
 
+  // Publication d'un bloc : appels au site de destination, sans modèle. Ni titre ni texte dans le journal.
+  async function runPublication(task: PublishTask): Promise<void> {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const started = Date.now();
+    const name = `publication ${task.id} (document ${task.documentId}, bloc ${task.blockId}, destination ${task.destinationId})`;
+    current = controller;
+    queue.trackPublication(task.id, controller);
+    log(`${name} : début, ${task.languages.join(", ").replace(/[^a-zA-Z0-9, -]/g, "")}`);
+    let outcome = "interrompue";
+    try {
+      if (!deps.publish) throw Object.assign(new Error("La publication n'est pas disponible sur ce service."), { name: "PublishingError", code: "unavailable" });
+      const outcomes = await deps.publish(task, signal);
+      await persist(() => queue.completePublication(task.id, outcomes), signal);
+      if (!signal.aborted) outcome = `terminée en ${Math.round((Date.now() - started) / 1000)} s (${outcomes.map((item) => `${item.language} ${item.result}`).join(", ")})`;
+    } catch (error) {
+      // Annulée (déjà « annulée ») ou arrêt du service (retour en attente) : pas une erreur.
+      if (signal.aborted) queue.requeuePublication(task.id);
+      else {
+        // Seule une erreur du module de publication porte un message destiné à l'utilisateur.
+        const known = error instanceof Error && error.name === "PublishingError";
+        const code = known && typeof (error as { code?: unknown }).code === "string" ? (error as unknown as { code: string }).code : "internal";
+        if (!known) logError(`File d'attente : ${error instanceof Error ? error.message : String(error)}`);
+        const message = known ? (error as Error).message : "erreur interne, détail dans le journal du service";
+        await persist(() => queue.failPublication(task.id, { code, message }), signal);
+        outcome = `en erreur (${code})`;
+      }
+    } finally {
+      queue.releasePublication(task.id);
+      current = undefined;
+      log(`${name} : ${outcome}`);
+    }
+  }
+
   async function processPending(): Promise<void> {
     await null; // la soumission ou la relance répond avant que le travail soit pris
     while (!stopped) {
@@ -231,8 +272,14 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
         continue;
       }
       const next = queue.claimTransform();
-      if (!next) break;
-      await runTransform(next);
+      if (next) {
+        await runTransform(next);
+        continue;
+      }
+      // Une publication n'est prise que lorsque ni page ni transformation n'attend.
+      const publication = queue.claimPublication();
+      if (!publication) break;
+      await runPublication(publication);
     }
   }
 

@@ -1,7 +1,7 @@
 // Écran des blocs : règles d'affichage sans document ni réseau (données fictives).
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { blockPages, countUncertain, declaresAssembly, hasRunning, labelOf, sortBlocks, transformView } from "../web/assets/js/lib/blocks.js";
+import { blockPages, columnsOf, countUncertain, declaresAssembly, documentTitle, hasRunning, labelOf, retiredResults, sortBlocks, transformView } from "../web/assets/js/lib/blocks.js";
 
 const block = (id: string, uncertain: unknown[] = [], transforms: { id: string; state: string }[] = []) =>
   ({ id, title: "", text: "Texte.", parts: [], uncertain, transforms });
@@ -76,5 +76,48 @@ describe("profils", () => {
     assert.equal(labelOf(transform, "en"), "Upper case");
     assert.equal(labelOf({ id: "resume", label: { fr: "Résumé" } }, "en"), "Résumé");
     assert.equal(labelOf({ id: "nu" }, "fr"), "nu");
+  });
+});
+
+describe("colonnes de transformation", () => {
+  const result = { text: "Ancien résultat.", model: "m", createdAt: "2026-01-01T00:00:00.000Z", stale: false, uncertain: false };
+  const view = {
+    transforms: [
+      { id: "fr", label: { fr: "Traduction française" } }, { id: "titre-fr", label: { fr: "Titre en français" }, source: "titre" },
+      { id: "old-orthography", label: { fr: "old-orthography" }, retired: true },
+    ],
+  };
+  const withResult = { key: { titre: null }, transforms: [{ id: "fr", state: "absent" }, { id: "titre-fr", state: "absent" }, { id: "old-orthography", state: "done", result }] };
+  const without = { key: { titre: "О лагере" }, transforms: [{ id: "fr", state: "absent" }, { id: "titre-fr", state: "absent" }, { id: "old-orthography", state: "absent" }] };
+
+  test("une transformation retirée du profil n'a jamais de colonne", () => {
+    assert.deepEqual(columnsOf(view, withResult).map((transform: { id: string }) => transform.id), ["fr"]);
+    assert.deepEqual(columnsOf(view, without).map((transform: { id: string }) => transform.id), ["fr", "titre-fr"]);
+  });
+
+  test("profil sans transformation active : aucune colonne de transformation", () => {
+    const retiredOnly = { transforms: [{ id: "old-orthography", label: { fr: "old-orthography" }, retired: true }] };
+    assert.deepEqual(columnsOf(retiredOnly, withResult), []);
+    assert.deepEqual(columnsOf(retiredOnly, without), []);
+    assert.deepEqual(columnsOf({ transforms: [] }, without), []);
+    assert.deepEqual(columnsOf(undefined, without), []);
+  });
+
+  test("transformation d'un champ du bloc : sa colonne n'apparaît que si ce champ a une valeur ou un résultat", () => {
+    const kept = { key: { titre: null }, transforms: [{ id: "titre-fr", state: "stale", result }] };
+    assert.deepEqual(columnsOf(view, kept).map((transform: { id: string }) => transform.id), ["fr", "titre-fr"]);
+  });
+
+  test("résultats d'une ancienne version du profil : seulement sur les blocs qui en gardent un", () => {
+    assert.deepEqual(retiredResults(view, withResult), [{ id: "old-orthography", label: { fr: "old-orthography" }, result }]);
+    assert.deepEqual(retiredResults(view, without), []);
+    assert.deepEqual(retiredResults(undefined, withResult), []);
+  });
+
+  test("titre de l'écran : le nom du document, et sa référence si elle existe", () => {
+    assert.equal(documentTitle({ name: "page-001.png", reference: "Recueil 1928" }), "page-001.png — Recueil 1928");
+    assert.equal(documentTitle({ name: "page-001.png" }), "page-001.png");
+    assert.equal(documentTitle({ name: "Recueil", reference: "  " }), "Recueil");
+    assert.equal(documentTitle(undefined), "");
   });
 });
