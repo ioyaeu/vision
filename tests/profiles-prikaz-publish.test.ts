@@ -35,7 +35,7 @@ describe("profil prikaz 1.5.0 : titre en orthographe ancienne", () => {
     const profile = prikaz();
     const schema = profile.schema as { items: { properties: Record<string, { type: unknown }>; required: string[] } };
     const names = Object.keys(schema.items.properties);
-    assert.equal(profile.version, "1.5.0");
+    assert.equal(profile.version, "1.5.1");
     assert.equal(names.indexOf("title_old"), names.indexOf("title") + 1);
     assert.deepEqual(schema.items.properties.title_old!.type, ["string", "null"]);
     assert.ok(schema.items.required.includes("title_old"));
@@ -265,7 +265,7 @@ describe("profil prikaz 1.5.0 : signature", () => {
     const profile = prikaz();
     const schema = profile.schema as { items: { properties: Record<string, { type: unknown }>; required: string[] } };
     const names = Object.keys(schema.items.properties);
-    assert.equal(profile.version, "1.5.0");
+    assert.equal(profile.version, "1.5.1");
     assert.equal(names.indexOf("signature_old"), names.indexOf("signature") + 1);
     assert.deepEqual(schema.items.properties.signature_old!.type, ["string", "null"]);
     assert.ok(schema.items.required.includes("signature_old"));

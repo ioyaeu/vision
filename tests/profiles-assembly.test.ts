@@ -147,7 +147,7 @@ describe("profil prikaz", () => {
       textField: "text", continuesField: "continues_previous", continuesNextField: "continues_next",
       keyFields: ["number", "date", "place"], headingFields: ["number"], closingFields: ["date", "place", "signature"], extraTextFields: ["text_old"],
       extraKeyFields: ["title", "title_old", "signature", "signature_old"], blockLabel: { fr: { one: "ordre", other: "ordres" }, en: { one: "order", other: "orders" } },
-      openUntilClosed: true, markup: "markdown", endFields: { text: "signature", text_old: "signature_old" },
+      openUntilClosed: true, startFields: ["title"], markup: "markdown", endFields: { text: "signature", text_old: "signature_old" },
     });
   });
 

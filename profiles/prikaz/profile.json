@@ -1,5 +1,5 @@
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "settings": {
     "timeoutMs": 900000,
     "textField": "text",
@@ -45,6 +45,9 @@
       }
     },
     "openUntilClosed": true,
+    "startFields": [
+      "title"
+    ],
     "markup": "markdown",
     "endFields": {
       "text": "signature",

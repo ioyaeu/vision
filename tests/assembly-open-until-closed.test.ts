@@ -435,3 +435,92 @@ describe("endFields : champ du bloc montré à la fin d'un texte", () => {
     assert.throws(() => load({ endFields: { text: 3 } }), /endFields/);
   });
 });
+
+describe("startFields : un texte titré que rien n'annonçait ouvre son bloc", () => {
+  const START: AssemblyRules = { ...OPEN, startFields: ["title"] };
+  // Deux textes annexes sans numéro d'ordre : le premier n'a ni date ni lieu, le second commence sur la même page.
+  const ANNEXES = () => pages(
+    [{ title: "Программа", text: "1. Первый пункт.", continues_next: true }],
+    [
+      { text: "2. Второй пункт.", continues_previous: true },
+      { title: "О роверах", text: "Дорогие друзья!", continues_next: true },
+    ],
+    [{ text: "Конец письма.\n14 июня 1924 г.", continues_previous: true, date: "14/06/1924" }],
+  );
+
+  test("sans la règle, le second texte est rattaché au premier et signalé (comportement inchangé)", () => {
+    const blocks = assemble(OPEN, ANNEXES());
+    assert.equal(blocks.length, 1);
+    assert.deepEqual(reasons(blocks[0]!), ["attached_without_continuation@1", "conflicting_key@1"]);
+  });
+
+  test("avec la règle, le second texte ouvre son bloc, sans signalement de part ni d'autre", () => {
+    const blocks = assemble(START, ANNEXES());
+    assert.deepEqual(blocks.map((block) => block.key.title), ["Программа", "О роверах"]);
+    assert.deepEqual(blocks.map((block) => block.id), ["j100-s1", "j101-s2"]);
+    assert.match(blocks[0]!.text, /^1\. Первый пункт\.\s2\. Второй пункт\.$/u);
+    assert.match(blocks[1]!.text, /^Дорогие друзья!\sКонец письма\.\n14 июня 1924 г\.$/u);
+    assert.match(blocks[1]!.extraTexts!.text_old!.text, /^Дорогиѣ друзья!/u);
+    assert.equal(blocks[1]!.key.date, "14/06/1924");
+    assert.equal(blocks[0]!.key.date, null);
+    assert.deepEqual(blocks.flatMap(reasons), []);
+  });
+
+  test("en tête de page aussi, quand la page précédente dit que son texte est terminé", () => {
+    const blocks = assemble(START, pages(
+      [{ title: "Программа", text: "Весь текст." }],
+      [{ title: "О роверах", text: "Дорогие друзья!" }],
+    ));
+    assert.deepEqual(blocks.map((block) => block.key.title), ["Программа", "О роверах"]);
+    assert.deepEqual(blocks.flatMap(reasons), []);
+  });
+
+  test("un intertitre lu comme un titre reste dans l'ordre quand une suite était annoncée", () => {
+    const blocks = assemble(START, pages(
+      [{ number: "№ 50", title: "О лагере", text: "Вводная часть.", continues_next: true }],
+      [{ title: "Раздел второй", text: "Пункт второй.\n3 мая 1930 г.", date: "03/05/1930" }],
+    ));
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0]!.key.title, "О лагере");
+  });
+
+  test("un passage sans titre que rien n'annonçait reste rattaché et signalé", () => {
+    const blocks = assemble(START, pages(
+      [{ number: "№ 50", text: "Вводная часть." }, { text: "Оглавление." }],
+    ));
+    assert.equal(blocks.length, 1);
+    assert.deepEqual(reasons(blocks[0]!), ["attached_without_continuation@0"]);
+  });
+
+  test("après une page manquante, le texte titré reste rattaché : on ne sait pas ce qui précède", () => {
+    const blocks = assemble(START, pages(
+      [{ number: "№ 50", text: "Вводная часть." }],
+      null,
+      [{ title: "О роверах", text: "Дорогие друзья!" }],
+    ));
+    assert.equal(blocks.length, 1);
+    assert.ok(reasons(blocks[0]!).includes("missing_page@1"));
+  });
+
+  test("le profil prikaz emploie la règle sur le titre", () => {
+    const profile = loadProfiles(join(import.meta.dirname, "..", "profiles")).get("prikaz")!;
+    assert.deepEqual(profile.assembly?.startFields, ["title"]);
+  });
+
+  test("un champ de départ inconnu du schéma est refusé au chargement", () => {
+    const dir = mkdtempSync(join(tmpdir(), "vision-start-"));
+    try {
+      const source = join(import.meta.dirname, "..", "profiles", "prikaz");
+      mkdirSync(join(dir, "prikaz"));
+      for (const file of ["schema.json", "prompt.md", "translate-fr.md", "translate-en.md", "labels.json", "glossary.json"]) {
+        writeFileSync(join(dir, "prikaz", file), readFileSync(join(source, file)));
+      }
+      const manifest = JSON.parse(readFileSync(join(source, "profile.json"), "utf8"));
+      manifest.assembly.startFields = ["absent"];
+      writeFileSync(join(dir, "prikaz", "profile.json"), JSON.stringify(manifest));
+      assert.throws(() => loadProfiles(dir), /startFields/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

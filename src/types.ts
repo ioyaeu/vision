@@ -147,6 +147,12 @@ export interface AssemblyRules {
   joiner?: string;
   /** Demande au moins un champ dans `closingFields`. */
   openUntilClosed?: boolean;
+  /**
+   * Règle `openUntilClosed` : champs (un titre) dont la présence ouvre un bloc sans en-tête, quand le segment
+   * ne se dit pas « suite » et que le segment d'avant dit que son texte est terminé. Sans cette annonce, ou
+   * après une page manquante, le segment reste rattaché au bloc ouvert.
+   */
+  startFields?: string[];
   markup?: "markdown";
   /**
    * Pour un texte du bloc (`textField`, `extraTextFields`), le champ gardé avec le bloc que l'interface

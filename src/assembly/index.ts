@@ -219,6 +219,7 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
   const extraFields = rules.extraTextFields ?? [];
   const markup = rules.markup;
   const untilClosed = rules.openUntilClosed === true && closingFields.length > 0;
+  const startFields = rules.startFields ?? [];
   // Champs gardés avec le bloc : les champs clés, puis ceux qui n'entrent pas dans son titre.
   const keptFields = [...rules.keyFields, ...(rules.extraKeyFields ?? []).filter((field) => !rules.keyFields.includes(field))];
   const blocks: Block[] = [];
@@ -290,7 +291,12 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
         return;
       }
 
-      if (untilClosed && !continues && !headed && current && !closed) {
+      // Un texte titré, qui ne se dit pas « suite », après un segment qui dit son texte terminé : un autre
+      // texte commence (annexe sans numéro d'ordre). Après une page manquante, on ne sait pas ce qui précède.
+      const announced = index === 0 ? before : tail;
+      const starts = announced?.next === false && startFields.some((field) => keyOf(segment[field]) !== null);
+
+      if (untilClosed && !continues && !headed && current && !closed && !starts) {
         // Bloc encore ouvert : le segment en fait partie, quoi qu'il dise. La page manquante reste signalée.
         if (index === 0 && gap) mark(current, flag("missing_page", gap));
         // Rien n'annonçait de suite : le rattachement est signalé, une fois par page (un texte étranger
