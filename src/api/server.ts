@@ -8,7 +8,7 @@ import { compareAttempts, matchReview } from "../eval/attempts.ts";
 import { ImageError, describeLimit, detectPage, oversized, parsePreparation } from "../images/index.ts";
 import { joinModel, splitModel } from "../shared/passes.ts";
 import type {
-  AttemptRequest, BlockStore, DeleteManyResult, DeleteOptions, DeleteResult, DocumentBlock, DocumentBlocks, Job, JobFilter, JobState, ListRange, NewPage, NewPreset,
+  AttemptRequest, BlockStore, DeleteManyResult, GlossaryChange, GlossaryEntry, GlossaryRefusal, GlossaryStore, DeleteOptions, DeleteResult, DocumentBlock, DocumentBlocks, Job, JobFilter, JobState, ListRange, NewPage, NewPreset,
   PagePreparation, PresetResult, PresetStore, Profile, Provider,
 } from "../types.ts";
 import { integer, WEB_DIR } from "./config.ts";
@@ -22,6 +22,7 @@ import type { ProviderSettings } from "./settings.ts";
 import { CONTENT_SECURITY_POLICY, DATA_SECURITY_POLICY, readAsset, readIndex } from "./static.ts";
 import type { StaticFile } from "./static.ts";
 import { AUTHOR, resolveTarget } from "./submission.ts";
+import { glossaryFile } from "../profiles/glossary.ts";
 import { requestedSources } from "../profiles/outputs.ts";
 import { titleOf } from "../publishing/template.ts";
 
@@ -908,6 +909,89 @@ const exportBlocks: Handler = (context) => {
   })];
 };
 
+// --- Glossaire d'un profil ---
+
+const MAX_GLOSSARY_BYTES = 16 * 1024;
+const MAX_MATCH_BYTES = 128 * 1024;
+const MAX_MATCH_TEXT = 20_000;
+
+/** Glossaire et profil désigné par l'adresse ; 404 sans base locale ou pour un profil inconnu. */
+function glossaryOf({ deps, params }: Context): { glossary: GlossaryStore; profileId: string } {
+  const profileId = params[0]!;
+  if (!deps.store.glossary || !deps.profiles.has(profileId)) throw notFound("Profil introuvable.");
+  return { glossary: deps.store.glossary, profileId };
+}
+
+// Forme de la demande seulement : le contenu d'une entrée est vérifié par le glossaire lui-même, champ par champ.
+function readGlossaryChange(body: unknown, allowed: readonly GlossaryChange["action"][]): GlossaryChange {
+  if (!isObject(body)) throw invalid("Un objet est attendu.");
+  const { action, entry, source, replaces, ...rest } = body;
+  const term = (value: unknown): value is string => typeof value === "string" && value.trim() !== "" && value.length <= MAX_TEXT;
+  if (typeof action !== "string" || !(allowed as readonly string[]).includes(action)) throw invalid(`« action » doit valoir ${allowed.map((name) => `« ${name} »`).join(" ou ")}.`);
+  if (Object.keys(rest).length > 0) throw invalid(`Champ inconnu : « ${Object.keys(rest)[0]!.slice(0, 40)} ».`);
+  if (action === "save") {
+    if (!isObject(entry) || source !== undefined) throw invalid("« entry » doit porter l'entrée à enregistrer.");
+    if (replaces !== undefined && !term(replaces)) throw invalid(`« replaces » doit être un terme de ${MAX_TEXT} caractères au plus.`);
+    return { action, entry: entry as unknown as GlossaryEntry, ...(replaces !== undefined && { replaces }) };
+  }
+  if (!term(source) || entry !== undefined || replaces !== undefined) throw invalid(`« source » doit être un terme de ${MAX_TEXT} caractères au plus.`);
+  return { action: action as "disable" | "enable" | "remove", source };
+}
+
+function glossaryRefusal(refusal: GlossaryRefusal): HttpError {
+  if (refusal.reason === "missing") return notFound("Entrée du glossaire introuvable.");
+  return new HttpError(422, "invalid_glossary_entry", "Entrée du glossaire refusée.", refusal.issues);
+}
+
+const getGlossary: Handler = (context) => {
+  const { glossary, profileId } = glossaryOf(context);
+  return [200, glossary.view(profileId)];
+};
+
+function applyGlossaryChange(context: Context, change: GlossaryChange): Result {
+  const { glossary, profileId } = glossaryOf(context);
+  const result = glossary.apply(profileId, change);
+  if (!result.ok) throw glossaryRefusal(result);
+  return [200, glossary.view(profileId)];
+}
+
+const saveGlossaryEntry: Handler = async (context) => {
+  glossaryOf(context);
+  return applyGlossaryChange(context, readGlossaryChange(await readJson(context.req, MAX_GLOSSARY_BYTES), ["save", "disable", "enable"]));
+};
+
+/** Supprime l'entrée locale : une entrée du profil retrouve sa valeur, une entrée d'ici disparaît. */
+const removeGlossaryEntry: Handler = (context) => {
+  glossaryOf(context);
+  return applyGlossaryChange(context, readGlossaryChange({ action: "remove", source: context.query.get("source") ?? undefined }, ["remove"]));
+};
+
+/** Traductions à jour que la modification périmerait ; rien n'est écrit ni relancé. */
+const glossaryImpact: Handler = async (context) => {
+  const { glossary, profileId } = glossaryOf(context);
+  const result = glossary.impact(profileId, readGlossaryChange(await readJson(context.req, MAX_GLOSSARY_BYTES), ["save", "disable", "enable", "remove"]));
+  if (!result.ok) throw glossaryRefusal(result);
+  return [200, result.impact];
+};
+
+/** Essai de reconnaissance : calcul local, aucun appel à un modèle. */
+const matchGlossaryText: Handler = async (context) => {
+  const { glossary, profileId } = glossaryOf(context);
+  const body = await readJson(context.req, MAX_MATCH_BYTES);
+  if (!isObject(body) || typeof body.text !== "string" || body.text.trim() === "" || body.text.length > MAX_MATCH_TEXT) {
+    throw invalid(`« text » doit être un texte non vide de ${MAX_MATCH_TEXT} caractères au plus.`);
+  }
+  return [200, { matches: glossary.match(profileId, body.text) ?? [] }];
+};
+
+/** Glossaire effectif au format du fichier du profil, pour le reporter dans le dépôt. */
+const exportGlossary: Handler = (context) => {
+  const { glossary, profileId } = glossaryOf(context);
+  return [200, new Raw("application/json; charset=utf-8", Buffer.from(glossaryFile(glossary.effective(profileId))), {
+    "content-disposition": `attachment; filename="glossary-${profileId.replace(/[^A-Za-z0-9_-]/g, "_")}.json"`,
+  })];
+};
+
 // --- Destinations et publication ---
 
 const LANGUAGE_PARAM = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
@@ -977,6 +1061,11 @@ const routes: [RegExp, Record<string, Handler>][] = [
       })),
     }],
   }],
+  [/^\/profiles\/([^/]+)\/glossary$/, { GET: getGlossary }],
+  [/^\/profiles\/([^/]+)\/glossary\.json$/, { GET: exportGlossary }],
+  [/^\/profiles\/([^/]+)\/glossary\/entries$/, { PUT: saveGlossaryEntry, DELETE: removeGlossaryEntry }],
+  [/^\/profiles\/([^/]+)\/glossary\/impact$/, { POST: glossaryImpact }],
+  [/^\/profiles\/([^/]+)\/glossary\/match$/, { POST: matchGlossaryText }],
   [/^\/providers$/, {
     GET: ({ deps }) => [200, {
       providers: deps.listProviders().map(({ id, local, defaultModel, doublePassOf }) =>

@@ -1,7 +1,7 @@
 // Ce que la ligne de commande et le service attendent des autres modules (voir types.ts).
 import type { FieldDiff } from "../store/diff.ts";
 import type { PublishTask } from "../store/publications.ts";
-import type { BlockStore, PresetStore, Profile, Provider, PublicationStore, PublishOutcome, Runner, SecretStore, Store, Submission } from "../types.ts";
+import type { BlockStore, GlossaryStore, PresetStore, Profile, Provider, PublicationStore, PublishOutcome, Runner, SecretStore, Store, Submission } from "../types.ts";
 
 /** La base locale offre en plus, si elle le peut, la différence après relecture. */
 export type ServiceStore = Store & {
@@ -11,6 +11,8 @@ export type ServiceStore = Store & {
   presets?: PresetStore;
   /** Blocs assemblés et transformations ; sans eux, ces routes répondent 404. */
   blocks?: BlockStore;
+  /** Glossaire effectif et glossaire local des profils ; sans lui, ces routes répondent 404. */
+  glossary?: GlossaryStore;
   /** Destinations, articles connus et demandes de publication ; sans eux, le service ne publie pas. */
   publications?: PublicationStore;
   /** Reprend les effacements d'image consignés et restés en échec ; nettoie le cache des images préparées. */

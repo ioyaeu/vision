@@ -334,7 +334,7 @@ test("migration vers la version 12 : colonnes ajoutées à une base de version 1
     assert.equal(reopened.blocks.saveCorrection(documentId, "j1-s2", "fr", CORRECTED).outcome, "saved");
     reopened.close();
     const check = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    assert.equal((check.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 12);
+    assert.equal((check.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 13);
     const columns = (check.prepare("PRAGMA table_info(block_transforms)").all() as { name: string }[]).map((row) => row.name);
     assert.equal(columns.filter((name) => name.startsWith("manual")).length, 4);
     // Numéro de version perdu sur une base déjà à jour : la réouverture ne casse rien et ne perd pas la correction.

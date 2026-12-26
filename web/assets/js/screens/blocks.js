@@ -10,6 +10,7 @@
 import { append, badge, clear, h, rerunButton, trashButton } from "../dom.js";
 import { attemptTarget } from "../lib/attempts.js";
 import { blockPages, blockTranslationPlan, cardView, columnsOf, countUncertain, endLine, hasRunning, labelOf, retiredResults, sortBlocks, translatedEndLine, translationPlan } from "../lib/blocks.js";
+import { glossaryHash } from "../lib/glossary.js";
 import { correctionFields, createDrafts, draftResult } from "../lib/corrections.js";
 import { markParts } from "../lib/markdown.js";
 import { createToggles, toggleView } from "../lib/preview-toggle.js";
@@ -46,6 +47,8 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
   const exports = h("div", { class: "blocks__exports", hidden: true },
     h("a", { class: "btn", href: api.blocksExportUrl(documentId, "txt"), download: "", text: t("blocks.export.txt") }),
     h("a", { class: "btn", href: api.blocksExportUrl(documentId, "json"), download: "", text: t("blocks.export.json") }));
+  // Glossaire du profil : atteint d'ici, même quand aucun terme n'a été reconnu dans un bloc.
+  const glossaryLink = h("a", { class: "btn", hidden: true, text: t("blocks.glossary.open"), dataset: { key: "glossary-open" } });
   const alert = h("p", { class: "notice notice--error", role: "alert", hidden: true });
   const incomplete = h("p", { class: "notice notice--info", hidden: true, text: t("blocks.incomplete") });
   // Après un lot : traductions corrigées à la main que le lot a laissées telles quelles.
@@ -55,7 +58,7 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
   const batch = h("div", { class: "blocks__batch", hidden: true });
 
   root.append(h("div", { class: "blocks" },
-    h("div", { class: "blocks__bar" }, summary, exports), alert, incomplete, transmit, batch, skippedNotice, list));
+    h("div", { class: "blocks__bar" }, summary, h("div", { class: "blocks__tools" }, glossaryLink, exports)), alert, incomplete, transmit, batch, skippedNotice, list));
 
   /** Texte d'un bloc en lecture : mis en forme quand le profil le déclare en Markdown, tel quel sinon. */
   function textBox(text, className, lang = null) {
@@ -115,6 +118,9 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
     ].filter(Boolean).join(" · ");
     incomplete.hidden = view.progress.done >= view.progress.total;
     exports.hidden = blocks.length === 0;
+    const glossaryUsed = typeof view.profileId === "string" && (view.transforms ?? []).some((transform) => transform.glossary === true && !transform.retired);
+    glossaryLink.hidden = !glossaryUsed;
+    if (glossaryUsed) glossaryLink.setAttribute("href", glossaryHash(view.profileId));
 
     // Un brouillon dont la carte n'a plus de résultat (bloc disparu, résultat effacé) n'a plus d'objet.
     const kept = new Set(blocks.flatMap((block) => (block.transforms ?? []).filter((transform) => transform.result).map((transform) => `${block.id}\n${transform.id}`)));
@@ -377,7 +383,8 @@ export function mountBlocks(root, ctx, documentId, { onChange = () => {}, consen
           h("p", { class: "block__hint", text: t("blocks.glossary.help") }),
           h("ul", { class: "block__glossary-list" },
             shown.glossary.map((line) => h("li", { dir: "auto", text: `${line.source} → ${line.target}${line.note ? ` (${line.note})` : ""}` })),
-            shown.glossaryUnset.map((source) => h("li", { dir: "auto", text: `${source} — ${t("blocks.glossary.unset")}` })))));
+            shown.glossaryUnset.map((source) => h("li", { dir: "auto", text: `${source} — ${t("blocks.glossary.unset")}` }))),
+          typeof view.profileId === "string" ? h("p", {}, h("a", { href: glossaryHash(view.profileId), text: t("blocks.glossary.edit"), dataset: { key: `glossary-link-${block.id}-${declared.id}` } })) : null));
       }
     } else if (!shown.error) {
       body.append(h("p", { class: "block__hint", text: t(shown.busy ? "blocks.waiting" : shown.translation ? "blocks.notTranslated" : "blocks.notDone") }));

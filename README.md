@@ -437,6 +437,12 @@ elle a changé depuis, un bandeau le dit.
 | `PUT /settings/providers/:id/key` | enregistre la clé chiffrée : `{"key": "..."}` ; depuis le poste seulement |
 | `DELETE /settings/providers/:id/key` | supprime la clé enregistrée ; depuis le poste seulement |
 | `POST /settings/providers/:id/test` | test de connexion sans image : `{"ok": true}` ou `{"ok": false, "code": "unreachable"\|"auth"\|"quota"\|"provider", "message": ...}` |
+| `GET /profiles/:id/glossary` | glossaire effectif du profil : `{profileId, languages, entries: [{source, variants?, targets, note?, origin, overridden, profile?}], conflicts}` ; `origin` : `profile`, `modified`, `local` ou `disabled` |
+| `GET /profiles/:id/glossary.json` | le même, au format du fichier du profil, à télécharger |
+| `PUT /profiles/:id/glossary/entries` | écrit une entrée locale : `{"action": "save", "entry": {...}, "replaces"?}`, ou `{"action": "disable" \| "enable", "source"}` ; `422 invalid_glossary_entry` avec `details: [{field, message}]` ; rend le glossaire |
+| `DELETE /profiles/:id/glossary/entries?source=…` | supprime l'entrée locale (l'entrée du profil retrouve sa valeur) |
+| `POST /profiles/:id/glossary/impact` | même corps (ou `{"action": "remove", "source"}`) : `{stale, corrected, documents}`, traductions à jour qui périmeraient ; rien n'est écrit |
+| `POST /profiles/:id/glossary/match` | `{"text"}` : `{matches: [{source, found, text, origin, targets}]}`, entrées reconnues dans la phrase ; calcul local |
 | `GET /presets`, `POST /presets` | montages : `{"name", "provider", "model"?, "reader"?, "withImage"?}` ; nom unique, 100 caractères au plus |
 | `PUT /presets/:id`, `DELETE /presets/:id` | modifie (ou renomme) et supprime un montage |
 | `POST /documents` | soumet un document ; `name` et `reference` facultatifs ; chaque page peut porter `preparation` ; `attemptToken` facultatif (16 à 64 lettres, chiffres, `-`, `_`) : jeton de la tentative, qui ne crée qu'un document (`409 submission_exists` ensuite) ; `413 image_too_many_pixels` pour une image de plus de 100 millions de pixels |
@@ -900,8 +906,28 @@ L'empreinte d'une traduction tient compte des termes qui lui ont été joints : 
 entrée appliquée à un bloc périme sa traduction dans la langue concernée**, et elle seule ; une
 entrée absente du texte ne périme rien. L'écran des blocs montre, sous chaque traduction à jour,
 un volet « Glossaire appliqué (n termes) » : les équivalents joints, et les termes présents
-« sans équivalent fixé ». Pas d'éditeur dans l'interface pour l'instant : le fichier se modifie à
-la main, et le service le relit à son démarrage.
+« sans équivalent fixé », avec un lien vers le glossaire du profil.
+
+**Variantes.** Une entrée peut porter plusieurs graphies de son terme (`"variants": ["…"]`,
+mêmes règles que `source`) : elle est reconnue si l'une d'elles figure dans le texte, et la ligne
+jointe à la consigne cite la graphie rencontrée. Une graphie n'appartient qu'à une entrée.
+
+```json
+{ "source": "скаутмастер", "variants": ["скаутмастор"], "targets": { "fr": "scoutmestre", "en": "scoutmaster" } }
+```
+
+**Glossaire local et écran « Glossaire ».** Le fichier du profil est livré avec le dépôt et le
+service ne l'écrit jamais. L'utilisateur tient par-dessus un glossaire local, gardé dans sa base
+(table `glossary_entries`, version 13 du schéma) : une entrée locale de même terme remplace celle
+du fichier, ou la désactive ; les autres s'ajoutent à la suite. Les traductions n'emploient que
+cette fusion, le glossaire effectif. L'écran (Réglages → Glossaires, ou le bouton « Glossaire du
+profil » de l'onglet des blocs d'un document) liste les entrées avec leur origine (profil,
+modifiée, locale, désactivée), les cherche, les ajoute, les modifie, les désactive, les supprime
+ou revient à la valeur du profil. Avant d'enregistrer, il dit combien de traductions à jour
+deviendront périmées ; rien n'est relancé automatiquement. Un essai de reconnaissance dit quelles
+entrées sont reconnues dans une phrase collée, et sous quelle graphie, sans appeler de modèle.
+« Exporter (JSON) » télécharge le glossaire effectif au format du fichier du profil, pour le
+reporter dans le dépôt.
 
 #### Gabarit de publication
 

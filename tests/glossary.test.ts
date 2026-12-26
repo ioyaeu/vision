@@ -192,7 +192,10 @@ describe("glossaire de départ du profil prikaz", () => {
     const { glossary, transforms } = prikaz();
     assert.ok(glossary && glossary.length >= 10 && glossary.length <= 40, String(glossary?.length));
     const entry = (source: string) => glossary.find((candidate) => candidate.source === source)!;
-    assert.deepEqual(entry("скаутмастер"), { source: "скаутмастер", targets: { fr: "scoutmestre", en: "scoutmaster" } });
+    assert.deepEqual(entry("скаутмастер"), { source: "скаутмастер", variants: ["скаутмастор"], targets: { fr: "scoutmestre", en: "scoutmaster" } });
+    // Chaque graphie tranchée est portée par une entrée, comme terme ou comme variante, et rend l'équivalent décidé dans les deux langues.
+    const rendered = (spelling: string, language: string) => applicableGlossary(glossary, language, `${spelling}.`).find((line) => line.source === spelling)?.target;
+    const both = (spelling: string) => [rendered(spelling, "fr"), rendered(spelling, "en")];
     assert.deepEqual(entry("Старший Русский Скаут"), { source: "Старший Русский Скаут", targets: { fr: "Grand Chef Scout russe", en: "Chief Russian Scout" }, note: "anglais à valider" });
     // Unités : le découpage suit « Scouting for Boys ».
     assert.deepEqual(entry("звено"), { source: "звено", targets: { fr: "patrouille", en: "patrol" } });
@@ -203,7 +206,8 @@ describe("glossaire de départ du profil prikaz", () => {
     assert.match(entry("дружина").note!, /anglais à valider.*plusieurs troupes.*группа/);
     assert.deepEqual(entry("волчата"), { source: "волчата", targets: { fr: "louveteaux", en: "wolf cubs" }, note: "anglais à valider" });
     assert.deepEqual(entry("птенчики").targets, { fr: "petites ailes" });
-    for (const source of ["герль-гайд", "герл-гайд"]) assert.deepEqual(entry(source), { source, targets: { fr: "guides", en: "girl-guides" } });
+    assert.deepEqual(entry("герль-гайд"), { source: "герль-гайд", variants: ["герл-гайд"], targets: { fr: "guides", en: "girl-guides" } });
+    for (const spelling of ["герль-гайд", "герл-гайд"]) assert.deepEqual(both(spelling), ["guides", "girl-guides"], spelling);
     assert.deepEqual(applicableGlossary(glossary, "fr", "Герль-гайды и герл-гайдов.").map((line) => line.target), ["guides", "guides"]);
     // Le recueil écrit aussi « скаутмастор » : la variante porte les mêmes équivalents, sinon le terme n'est pas joint.
     assert.deepEqual(applicableGlossary(glossary, "fr", "Старые скауты и скаутмасторы.").map((line) => line.target), ["scout", "scoutmestre"]);
@@ -213,7 +217,16 @@ describe("glossaire de départ du profil prikaz", () => {
     assert.ok(targets("Ст. скаутмастор Н. Иванов").includes("scoutmestre sen."));
     assert.deepEqual(targets("во главе с старшим скаутом."), ["scout", "Chef Scout"]);
     assert.ok(!targets("старшие скаутмастеры").includes("Chef Scout"));
-    const decided = ["скаутмастер", "скаутмастор", "старший скаутмастер", "старший скаутмастор", "ст. скаутмастер", "ст. скаутмастор", "старший скаут", "герль-гайд", "герл-гайд", "звено", "отряд", "патруль"];
+    for (const spelling of ["скаутмастер", "скаутмастор"]) assert.deepEqual(both(spelling), ["scoutmestre", "scoutmaster"], spelling);
+    for (const spelling of ["старший скаутмастер", "старший скаутмастор"]) assert.deepEqual(both(spelling), ["scoutmestre senior", "senior scoutmaster"], spelling);
+    for (const spelling of ["ст. скаутмастер", "ст. скаутмастор"]) assert.deepEqual(both(spelling), ["scoutmestre sen.", "sen. scoutmaster"], spelling);
+    // La devise et sa réponse se rendent de même dans chaque langue : « Toujours prêt », « Be Prepared ».
+    assert.deepEqual(entry("будь готов"), { source: "будь готов", targets: { fr: "Toujours prêt", en: "Be Prepared" }, note: "devise scoute" });
+    assert.deepEqual(entry("всегда готов"), { source: "всегда готов", targets: { fr: "Toujours prêt", en: "Be Prepared" }, note: "réponse à la devise" });
+    for (const spelling of ["будь готов", "всегда готов"]) assert.deepEqual(both(spelling), ["Toujours prêt", "Be Prepared"], spelling);
+    const decided = ["скаутмастер", "скаутмастор", "старший скаутмастер", "старший скаутмастор", "ст. скаутмастер", "ст. скаутмастор", "старший скаут", "герль-гайд", "герл-гайд", "звено", "отряд", "патруль", "будь готов", "всегда готов"];
+    const carried = glossary.flatMap((item) => [item.source, ...(item.variants ?? [])]);
+    for (const spelling of decided) assert.equal(carried.filter((candidate) => candidate === spelling).length, 1, spelling);
     for (const item of glossary) {
       if (!decided.includes(item.source)) assert.match(item.note ?? "", /à valider|à décider/, item.source);
       for (const target of Object.values(item.targets)) assert.ok(target.trim() !== "", item.source);

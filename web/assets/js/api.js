@@ -121,6 +121,18 @@ export const api = {
   deleteDocument: (id, deleteReviews = false) => remove(`documents/${id}`, withReviews(deleteReviews)),
   deleteDocuments: (ids, deleteReviews = false) => request("POST", "documents/delete", { params: withReviews(deleteReviews), body: { ids } }),
   deleteJob: (id, deleteReviews = false) => remove(`jobs/${id}`, withReviews(deleteReviews)),
+  // Glossaire d'un profil : son fichier et les entrées locales de l'utilisateur, fusionnés par le service.
+  glossary: (profileId) => get(`profiles/${segment(profileId)}/glossary`),
+  /** Traductions à jour que la modification périmerait ; rien n'est écrit. */
+  glossaryImpact: (profileId, change) => post(`profiles/${segment(profileId)}/glossary/impact`, change),
+  /** `change` : `{ action: "save", entry, replaces? }`, ou `{ action: "disable" | "enable", source }`. Rend le glossaire à jour. */
+  saveGlossaryEntry: (profileId, change) => put(`profiles/${segment(profileId)}/glossary/entries`, change),
+  /** Supprime l'entrée locale : une entrée du profil retrouve sa valeur. */
+  removeGlossaryEntry: (profileId, source) => remove(`profiles/${segment(profileId)}/glossary/entries`, { source }),
+  /** Essai de reconnaissance d'une phrase : calcul local du service, aucun modèle n'est appelé. */
+  matchGlossary: (profileId, text) => post(`profiles/${segment(profileId)}/glossary/match`, { text }),
+  /** Adresse du glossaire effectif au format du fichier du profil, à télécharger. */
+  glossaryExportUrl: (profileId) => address(`profiles/${segment(profileId)}/glossary.json`).href,
   // Destinations de publication : le jeton n'est qu'envoyé, le service ne le rend jamais.
   destinations: () => get("destinations").then((result) => result.destinations ?? []),
   createDestination: (destination) => post("destinations", destination),

@@ -8,13 +8,14 @@ import { assemble, blockKeys } from "../assembly/index.ts";
 import type { AssemblyPage } from "../assembly/index.ts";
 import { isIdentity, parsePreparation, prepare } from "../images/index.ts";
 import { applicableGlossary, renderGlossary, unsetGlossary } from "../profiles/glossary.ts";
+import { GLOSSARY_TABLES, createGlossaryStore } from "./glossary.ts";
 import { isObject } from "../shared/guards.ts";
 import { checkCorrection, mainOutput, requestedSources, sourceCanon } from "../profiles/outputs.ts";
 import { MAX_TITLE } from "../publishing/template.ts";
 import { pageContext, validateData } from "../profiles/index.ts";
 import type {
   Attempt, AttemptRequest, AttemptSummary, BlockStore, BlockTransform, DeleteAttemptResult, DeleteManyResult, DeleteOptions, DeleteResult, Deleted,
-  DocumentBlock, DocumentBlocks, DocumentDetail, GlossaryLine, DocumentSummary, Extraction, ExtractionContext, Job, JobContext,
+  DocumentBlock, DocumentBlocks, DocumentDetail, GlossaryEntry, GlossaryImpact, GlossaryLine, GlossaryStore, DocumentSummary, Extraction, ExtractionContext, Job, JobContext,
   JobError, JobFilter, JobState, JobSummary, KnownPage, ListRange, NewDocument,
   NewPage, NewPreset, PagePreparation, Preset, PresetResult, PresetStore, Profile, ProfileTransform, PromptContext, PublicationStore, PublishOutcome, QueueStatus, SaveCorrectionResult,
   SecretStore, Store, Submission,
@@ -285,6 +286,9 @@ const OUTPUTS_VERSION = 11;
 // « manual_sha256 » : empreinte de la source à l'enregistrement ; « manual_at » : sa date. Nuls sans correction.
 const CORRECTIONS_VERSION = 12;
 const CORRECTION_COLUMNS: [string, string, string][] = ["manual", "manual_outputs", "manual_sha256", "manual_at"].map((column) => ["block_transforms", column, "TEXT"]);
+// Version 13 : glossaire local d'un profil (voir glossary.ts). Aucune ligne existante n'est touchée : sans
+// entrée locale, le glossaire effectif est celui du fichier et les empreintes des traductions gardées ne changent pas.
+const GLOSSARY_VERSION = 13;
 /** Longueur gardée d'une réponse refusée : de quoi comprendre, sans garder un texte en boucle. */
 const MAX_ERROR_RAW = 20_000;
 /** Identité d'une ligne dont le bloc n'a pas pu être établi : elle ne correspond à aucun bloc. */
@@ -468,6 +472,8 @@ export type LocalStore = Store & {
   findSubmission(token: string): Submission | null;
   queue: Queue;
   blocks: BlockStore;
+  /** Glossaire effectif de chaque profil et glossaire local de l'utilisateur. */
+  glossary: GlossaryStore;
   publications: PublicationStore;
   secrets: SecretStore;
   presets: PresetStore;
@@ -675,6 +681,13 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       // Colonnes ajoutées si elles manquent : aucun résultat gardé, aucune correction déjà là n'est réécrit.
       addColumns(CORRECTION_COLUMNS);
       db.exec(`PRAGMA user_version = ${CORRECTIONS_VERSION}`);
+    });
+  }
+  if (version() < GLOSSARY_VERSION) {
+    transaction(() => {
+      if (version() >= GLOSSARY_VERSION) return;
+      db.exec(GLOSSARY_TABLES); // « si absente » : sans effet sur une base qui porte déjà la table
+      db.exec(`PRAGMA user_version = ${GLOSSARY_VERSION}`);
     });
   }
   // Une déclaration de suppression ne survit jamais à sa transaction ; une ligne posée à la main est retirée.
@@ -1380,9 +1393,13 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     };
   }
 
-  /** Termes du glossaire du profil qu'une transformation joint à sa consigne pour ce texte ; aucun si elle ne l'emploie pas. */
-  const glossaryOf = (profile: Profile | undefined, transform: { glossary?: boolean; language?: string } | undefined, text: string): GlossaryLine[] =>
-    (transform?.glossary && transform.language !== undefined ? applicableGlossary(profile?.glossary, transform.language, text) : []);
+  // Glossaire effectif d'un profil (son fichier et les entrées locales de l'utilisateur) : le seul glossaire
+  // que lisent le choix des termes, l'empreinte de péremption et les termes montrés.
+  const localGlossary = createGlossaryStore({ run, all, transaction, now, profiles: deps.profiles });
+  const effectiveGlossary = (profileId: string) => localGlossary.effective(profileId);
+  /** Termes du glossaire qu'une transformation joint à sa consigne pour ce texte ; aucun si elle ne l'emploie pas. */
+  const glossaryOf = (glossary: readonly GlossaryEntry[], transform: { glossary?: boolean; language?: string } | undefined, text: string): GlossaryLine[] =>
+    (transform?.glossary && transform.language !== undefined ? applicableGlossary(glossary, transform.language, text) : []);
   /**
    * Empreinte de ce dont un résultat est tiré : le texte source et, s'il y en a, les termes du glossaire
    * joints. Modifier une entrée appliquée périme donc la traduction ; sans terme joint, c'est l'empreinte du texte seul.
@@ -1392,10 +1409,10 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
    * Ce qu'une transformation demande pour un bloc : ses sources (le texte, ou chaque sortie demandée), les
    * termes du glossaire qui y figurent, titre compris, et l'empreinte de l'ensemble.
    */
-  function demandOf(profile: Profile | undefined, transform: Omit<ProfileTransform, "prompt"> | undefined, block: { text: string; key: Record<string, string | null> }) {
+  function demandOf(effective: readonly GlossaryEntry[], transform: Omit<ProfileTransform, "prompt"> | undefined, block: { text: string; key: Record<string, string | null> }) {
     const sources = requestedSources(transform, block);
     const text = Object.values(sources).join("\n");
-    const glossary = glossaryOf(profile, transform, text);
+    const glossary = glossaryOf(effective, transform, text);
     return { sources, text, glossary, sha256: sourceHash(sourceCanon(transform, sources), glossary) };
   }
 
@@ -1407,6 +1424,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
     const { done, total } = get<{ done: number; total: number }>(
       `SELECT COUNT(*) FILTER (WHERE a.state = 'done') AS done, COUNT(*) AS total ${FROM_JOBS} WHERE p.document_id = ?`, documentId)!;
     const declared = profile?.assembly ? profile.transforms ?? [] : [];
+    const effective = effectiveGlossary(document.profile_id);
     // Un résultat n'est montré que sur le bloc dont l'identité est la sienne : une ligne qui ne
     // correspond plus à aucun bloc reste de côté, elle n'est jamais attribuée à un autre.
     const rows = new Map(all<TransformRow>("SELECT * FROM block_transforms WHERE document_id = ? AND block_key IS NOT NULL", documentId)
@@ -1449,11 +1467,11 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
           // traduction à sorties nommées, si le texte ou le titre qu'elle traduit change.
           transforms: shown.map((id) => {
             const transform = declared.find((candidate) => candidate.id === id);
-            const { sources, text, glossary, sha256: demanded } = demandOf(profile, transform, block);
+            const { sources, text, glossary, sha256: demanded } = demandOf(effective, transform, block);
             const shownTransform = toBlockTransform(id, rows.get(`${keys[index]}\n${id}`), demanded, transform, Object.keys(sources));
             // Les termes joints ne sont montrés qu'avec le résultat qu'ils ont produit.
             if (shownTransform.state !== "done") return shownTransform;
-            const unset = transform?.glossary && transform.language !== undefined ? unsetGlossary(profile?.glossary, transform.language, text) : [];
+            const unset = transform?.glossary && transform.language !== undefined ? unsetGlossary(effective, transform.language, text) : [];
             return { ...shownTransform, ...(glossary.length > 0 && { glossary }), ...(unset.length > 0 && { glossaryUnset: unset }) };
           }),
         };
@@ -1530,7 +1548,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       const queued = transaction(() => {
         const view = documentBlocks(documentId);
         if (!view) return null;
-        const profile = deps.profiles.get(view.profileId);
+        const effective = effectiveGlossary(view.profileId);
         const keys = blockKeys(view.blocks);
         const done: { blockId: string; transformId: string }[] = [];
         const manual: { blockId: string; transformId: string }[] = [];
@@ -1541,7 +1559,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
             const found = block.transforms.find((candidate) => candidate.id === transform.id);
             const state = found?.state ?? "absent";
             // À jour, en attente ou en cours : rien à refaire. Sans rien à transformer : rien à demander.
-            if (state === "done" || state === "pending" || state === "running" || demandOf(profile, transform, block).text === "") continue;
+            if (state === "done" || state === "pending" || state === "running" || demandOf(effective, transform, block).text === "") continue;
             // Corrigé à la main (périmé, ou resté en erreur après une relance) : un lot ne l'écrase jamais.
             if (found?.result?.manual) {
               manual.push({ blockId: block.id, transformId: transform.id });
@@ -1599,7 +1617,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
           "SELECT id, state, result FROM block_transforms WHERE document_id = ? AND block_key = ? AND transform_id = ?", documentId, key, transformId);
         if (!row || row.result === null) return { outcome: "no_result" };
         if (row.state === "pending" || row.state === "running") return { outcome: "busy" };
-        const demand = demandOf(deps.profiles.get(view.profileId), transform, block);
+        const demand = demandOf(effectiveGlossary(view.profileId), transform, block);
         const checked = checkCorrection(outputs, Object.keys(demand.sources), transform, MAX_TITLE);
         if ("refusal" in checked) return { outcome: "invalid", ...checked.refusal };
         const main = mainOutput(transform);
@@ -1649,7 +1667,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
         continue;
       }
       const declared = view.transforms.find((transform) => transform.id === row.transform_id);
-      const demand = demandOf(deps.profiles.get(view.profileId), declared, block);
+      const demand = demandOf(effectiveGlossary(view.profileId), declared, block);
       if (demand.text === "") {
         failTransform(row.id, { code: "empty_block", message: "Ce bloc n'a pas de texte à transformer." });
         continue;
@@ -1748,6 +1766,46 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       "UPDATE presets SET name = ?, name_key = ?, provider = ?, model = ?, reader = ?, with_image = ?, updated_at = ? WHERE id = ?",
       ...presetColumns(preset), id).changes > 0 ? id : null)),
     delete: (id) => run("DELETE FROM presets WHERE id = ?", id).changes > 0,
+  };
+
+  /**
+   * Traductions à jour d'un profil que ce glossaire périmerait : celles dont l'empreinte demandée change.
+   * Lecture seule : rien n'est écrit ni mis en file.
+   */
+  function glossaryImpact(profileId: string, after: readonly GlossaryEntry[]): GlossaryImpact {
+    const impact = { stale: 0, corrected: 0, documents: 0 };
+    const before = effectiveGlossary(profileId);
+    for (const { id } of all<{ id: number }>("SELECT id FROM documents WHERE profile_id = ? ORDER BY id", profileId)) {
+      const view = documentBlocks(id);
+      let touched = false;
+      for (const block of view?.blocks ?? []) {
+        for (const shown of block.transforms) {
+          const transform = view!.transforms.find((candidate) => candidate.id === shown.id);
+          if (shown.state !== "done" || !transform || transform.retired || !transform.glossary) continue;
+          if (demandOf(after, transform, block).sha256 === demandOf(before, transform, block).sha256) continue;
+          impact.stale += 1;
+          if (shown.result?.manual) impact.corrected += 1;
+          touched = true;
+        }
+      }
+      if (touched) impact.documents += 1;
+    }
+    return impact;
+  }
+  const glossary: GlossaryStore = {
+    effective: localGlossary.effective,
+    view: localGlossary.view,
+    match: localGlossary.match,
+    impact(profileId, change) {
+      const plan = localGlossary.plan(profileId, change);
+      return plan.ok ? { ok: true, impact: glossaryImpact(profileId, plan.effective) } : plan;
+    },
+    apply: (profileId, change) => transaction(() => {
+      const plan = localGlossary.plan(profileId, change);
+      if (!plan.ok) return plan;
+      plan.write();
+      return { ok: true };
+    }),
   };
 
   const hasPending = () => get("SELECT 1 FROM attempts WHERE state = 'pending' LIMIT 1") !== undefined;
@@ -1859,6 +1917,7 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
   return {
     queue,
     blocks: blockStore,
+    glossary,
     publications: publishing.publications,
     secrets,
     presets,

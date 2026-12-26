@@ -239,7 +239,7 @@ test("migration vers la version 11 : colonnes ajoutées, résultats gardés, ré
     assert.equal(transformOf(store, documentId, "j1-s2").result!.text, "Texte traduit.\nSecond paragraphe.");
     store.close();
     const check = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    assert.equal((check.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 12);
+    assert.equal((check.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 13);
     const columns = (check.prepare("PRAGMA table_info(block_transforms)").all() as { name: string }[]).map((row) => row.name);
     assert.ok(columns.includes("result_outputs") && columns.includes("error_raw"));
     check.close();

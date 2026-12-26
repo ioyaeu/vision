@@ -271,7 +271,7 @@ describe("immuabilité des propositions", () => {
     assert.equal(migrated.deleteDocument(1).ok, true);
     migrated.close();
     const check = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    assert.equal((check.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 12);
+    assert.equal((check.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 13);
     check.close();
   });
 });

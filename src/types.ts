@@ -32,7 +32,42 @@ export interface Profile {
   glossary?: GlossaryEntry[];
 }
 /** Terme du fonds et ses équivalents par langue ; une langue sans équivalent sûr est simplement absente. */
-export interface GlossaryEntry { source: string; targets: Record<string, string>; note?: string }
+/** `variants` : autres graphies du terme source ; le terme est reconnu si l'une d'elles figure dans le texte. */
+export interface GlossaryEntry { source: string; variants?: string[]; targets: Record<string, string>; note?: string }
+/**
+ * Entrée du glossaire local d'un profil, tenue par l'utilisateur dans sa base. `entry` remplace l'entrée du
+ * fichier de même terme, ou s'y ajoute ; null : l'entrée du fichier est seulement désactivée.
+ */
+export interface LocalGlossaryEntry { source: string; entry: GlossaryEntry | null; disabled: boolean }
+/** D'où vient une entrée montrée : du fichier du profil, du fichier mais modifiée ici, d'ici seulement, ou désactivée ici. */
+export type GlossaryOrigin = "profile" | "modified" | "local" | "disabled";
+/** Entrée telle que l'écran la montre. `profile` : sa valeur dans le fichier du profil ; `overridden` : une valeur locale la remplace. */
+export interface GlossaryRow extends GlossaryEntry { origin: GlossaryOrigin; overridden: boolean; profile?: GlossaryEntry }
+/** Graphie portée à la fois par une entrée locale et par une entrée du fichier : la locale l'emporte. */
+export interface GlossaryConflict { term: string; kept: string; dropped: string }
+export interface GlossaryView { profileId: string; languages: string[]; entries: GlossaryRow[]; conflicts: GlossaryConflict[] }
+export type GlossaryChange =
+  | { action: "save"; entry: GlossaryEntry; /** Terme de l'entrée locale que celle-ci remplace (renommage). */ replaces?: string }
+  | { action: "disable" | "enable" | "remove"; source: string };
+/** Refus d'une entrée : le champ fautif (« source », « variants/1 », « targets/fr », « note » ; vide : l'entrée entière). */
+export interface GlossaryIssue { field: string; message: string }
+export type GlossaryRefusal = { ok: false; reason: "missing" } | { ok: false; reason: "invalid"; issues: GlossaryIssue[] };
+/** Traductions à jour qu'une modification du glossaire périmerait ; `corrected` : celles qui portent une correction manuelle. */
+export interface GlossaryImpact { stale: number; corrected: number; documents: number }
+/** Entrée reconnue dans un texte : la graphie trouvée et le passage du texte qui lui correspond. */
+export interface GlossaryMatch { source: string; found: string; text: string }
+export interface GlossaryStore {
+  /** Glossaire effectif d'un profil : fichier du profil et entrées locales fusionnés ; vide pour un profil inconnu. */
+  effective(profileId: string): GlossaryEntry[];
+  /** null : profil inconnu. */
+  view(profileId: string): GlossaryView | null;
+  /** Ce que la modification périmerait, sans rien écrire. */
+  impact(profileId: string, change: GlossaryChange): { ok: true; impact: GlossaryImpact } | GlossaryRefusal;
+  /** Écrit la modification dans le glossaire local ; aucune traduction n'est relancée. */
+  apply(profileId: string, change: GlossaryChange): { ok: true } | GlossaryRefusal;
+  /** Entrées reconnues dans un texte, désactivées comprises ; calcul local. null : profil inconnu. */
+  match(profileId: string, text: string): (GlossaryMatch & { origin: GlossaryOrigin; targets: Record<string, string> })[] | null;
+}
 /** Entrée du glossaire jointe à une traduction : le terme source et son équivalent dans la langue visée. */
 export interface GlossaryLine { source: string; target: string; note?: string }
 /**
