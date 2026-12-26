@@ -16,12 +16,16 @@ import type {
   BlockStore, DestinationSite, DocumentBlock, DocumentBlocks, NewDestination, Profile, Publication, PublicationStore, PublishCategory, PublishConfirm,
   PublishJob, PublishOutcome, PublishTemplate, StoredDestination,
 } from "../types.ts";
-import { numberOf, orderTitleNumber, renderArticle, sameNumber } from "./template.ts";
+import { numberOf, orderTitleNumber, parseReference, renderArticle, sameNumber, transformReferences } from "./template.ts";
+import { requestedSources } from "../profiles/outputs.ts";
 import type { Article, ArticlePart, RenderBlocker } from "./template.ts";
 import { WordPressError, checkBaseUrl, checkSitePath, createWordPressClient } from "./wordpress.ts";
 import type { RemotePost, WordPressAccess, WordPressClient } from "./wordpress.ts";
 
 /** Erreur à rendre telle quelle au client : son message ne porte jamais de jeton. */
+/** Site proposé par la détection ; `language` nul : la langue reste à choisir. */
+export interface DiscoveredSite { language: string | null; path: string; blogId: number; name: string; categories: PublishCategory[] }
+
 export class PublishingError extends Error {
   status: number;
   code: string;
@@ -121,13 +125,19 @@ export interface ArticlePreview { language: string; title: string; html: string;
 export interface Publishing {
   destinations(): DestinationView[];
   createDestination(body: unknown): DestinationView;
-  updateDestination(id: number, body: unknown): DestinationView;
+  /** `forgetPublications` : oublie les liens vers ses articles si l'adresse change ; sans lui, ce changement est refusé s'il y en a. */
+  updateDestination(id: number, body: unknown, options?: { forgetPublications?: boolean }): DestinationView;
   /** `forgetPublications` : oublie aussi les liens vers ses articles ; sans lui, refus s'il y en a. */
   deleteDestination(id: number, options?: { forgetPublications?: boolean }): void;
   setToken(id: number, token: unknown): DestinationView;
   /** false s'il n'y avait pas de jeton. */
   deleteToken(id: number): DestinationView | false;
   test(id: number, signal?: AbortSignal): Promise<ConnectionTest>;
+  /**
+   * Sites du réseau, proposés pour la correspondance par langue : ceux d'une destination enregistrée (avec
+   * son jeton), ou d'une saisie en cours (`{ baseUrl, account, token }`, rien n'est enregistré). Rien n'est écrit sur le site.
+   */
+  discover(input: number | unknown, signal?: AbortSignal): Promise<{ sites: DiscoveredSite[] }>;
   /** null : document inconnu. Lève « no_publish » si son profil ne publie pas. Aucun appel au site. */
   overview(documentId: number, destinationId?: number): PublicationOverview | null;
   /** Blocs et blocs publiés d'un document ; null si le document est inconnu ou si son profil ne publie pas. */
@@ -163,14 +173,15 @@ const RECENT_MS = 60 * 60 * 1000;
  */
 const tokenName = (destination: Pick<StoredDestination, "id" | "baseUrl" | "account">) =>
   `destination-token:${JSON.stringify([destination.id, new URL(destination.baseUrl).origin, destination.account])}`;
-const invalid = (message: string) => new PublishingError(400, "invalid_request", message);
+/** `details` : champ en cause (`field`) et, pour un site, sa langue : l'écran place le message à côté. */
+const invalid = (message: string, details?: { field: string; language?: string }) => new PublishingError(400, "invalid_request", message, details);
 const TRANSLATION_STATES: Record<string, NonNullable<LanguageCell["translation"]>> = {
   translation_absent: "absent", translation_pending: "pending", translation_error: "error", translation_stale: "stale",
 };
 
 function readText(value: unknown, key: string): string {
   const text = typeof value === "string" ? value.trim() : "";
-  if (text === "" || text.length > MAX_NAME || /\p{Cc}/u.test(text)) throw invalid(`« ${key} » est requis : ${MAX_NAME} caractères au plus, sans caractère de contrôle.`);
+  if (text === "" || text.length > MAX_NAME || /\p{Cc}/u.test(text)) throw invalid(`« ${key} » est requis : ${MAX_NAME} caractères au plus, sans caractère de contrôle.`, { field: key });
   return text;
 }
 
@@ -187,18 +198,25 @@ function readSites(value: unknown): Record<string, DestinationSite> {
   if (!isObject(value) || Object.keys(value).length > MAX_SITES) throw invalid("« sites » doit faire correspondre des langues à des sites.");
   return Object.fromEntries(Object.entries(value).map(([language, site]) => {
     const where = `Site « ${language.slice(0, 20)} »`;
-    if (!LANGUAGE.test(language)) throw invalid("« sites » : chaque clé est un code de langue (« ru », « fr », « en »).");
-    if (!isObject(site) || Object.keys(site).some((key) => !["path", "blogId", "categories"].includes(key))) throw invalid(`${where} : « path », « blogId » et « categories » sont attendus, rien d'autre.`);
-    if (typeof site.path !== "string") throw invalid(`${where} : « path » est le chemin du site (« /ru », vide pour le site principal).`);
+    if (!LANGUAGE.test(language)) throw invalid("« sites » : chaque clé est un code de langue (« ru », « fr », « en »).", { field: "language", language: language.slice(0, 20) });
+    if (!isObject(site) || Object.keys(site).some((key) => !["path", "blogId", "categories", "detected"].includes(key))) throw invalid(`${where} : « path », « blogId », « categories » et « detected » sont attendus, rien d'autre.`);
+    if (typeof site.path !== "string") throw invalid(`${where} : « path » est le chemin du site (« /ru », vide ou « / » pour le site principal).`, { field: "path", language });
     let path: string;
     try {
       path = checkSitePath(site.path);
     } catch (error) {
-      throw invalid(`${where} : ${(error as Error).message}`);
+      throw invalid(`${where} : ${(error as Error).message}`, { field: "path", language });
     }
-    if (typeof site.blogId !== "number" || !Number.isSafeInteger(site.blogId) || site.blogId < 1) throw invalid(`${where} : « blogId » est l'identifiant du site dans le réseau (entier positif).`);
-    const categories = site.categories === undefined ? undefined : readCategories(site.categories, where);
-    return [language, { path, blogId: site.blogId, ...(categories && categories.length > 0 && { categories }) }];
+    if (typeof site.blogId !== "number" || !Number.isSafeInteger(site.blogId) || site.blogId < 1) throw invalid(`${where} : « blogId » est l'identifiant du site dans le réseau (entier positif).`, { field: "blogId", language });
+    if (site.detected !== undefined && typeof site.detected !== "boolean") throw invalid(`${where} : « detected » vaut true ou false.`);
+    let categories: PublishCategory[] | undefined;
+    try {
+      categories = site.categories === undefined ? undefined : readCategories(site.categories, where);
+    } catch (error) {
+      throw error instanceof PublishingError ? invalid(error.message, { field: "categories", language }) : error;
+    }
+    // « detected » : le chemin et l'identifiant viennent du site lui-même (détection), pas d'une saisie.
+    return [language, { path, blogId: site.blogId, ...(categories && categories.length > 0 && { categories }), ...(site.detected === true && { detected: true as const }) }];
   }));
 }
 
@@ -248,19 +266,47 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     const unknown = Object.keys(body).find((key) => !["name", "baseUrl", "account", "sites"].includes(key));
     if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
     const name = readText(body.name, "name");
-    if (typeof body.baseUrl !== "string") throw invalid("« baseUrl » est l'adresse du site, en HTTPS.");
+    if (typeof body.baseUrl !== "string") throw invalid("« baseUrl » est l'adresse du site, en HTTPS.", { field: "baseUrl" });
     let baseUrl: string;
     try {
       const url = checkBaseUrl(body.baseUrl, { allowLoopbackHttp });
       baseUrl = url.origin + (url.pathname === "/" ? "" : url.pathname);
     } catch (error) {
       // Le message est écrit par le client : il ne reprend pas l'adresse saisie.
-      throw invalid((error as Error).message);
+      throw invalid((error as Error).message, { field: "baseUrl" });
     }
     const account = readText(body.account, "account");
     // « compte:mot de passe » : un deux-points dans le compte fausserait l'authentification.
-    if (account.includes(":")) throw invalid("« account » ne peut pas contenir « : ».");
+    if (account.includes(":")) throw invalid("« account » ne peut pas contenir « : ».", { field: "account" });
     return { name, baseUrl, account, sites: readSites(body.sites) };
+  }
+
+  /**
+   * Sites que le réseau déclare pour ce compte, avec la langue de leur page d'accueil et leurs rubriques.
+   * Une langue qui ne se lit pas, ou déjà prise par un autre site, reste à choisir (null). Lecture seule.
+   */
+  async function discoverWith(client: WordPressClient, signal?: AbortSignal): Promise<DiscoveredSite[]> {
+    let sites;
+    try {
+      sites = await client.listSites(signal);
+    } catch (error) {
+      if (error instanceof WordPressError) throw new PublishingError(502, `site_${error.code}`, error.message);
+      throw error;
+    }
+    const taken = new Set<string>();
+    const found: DiscoveredSite[] = [];
+    for (const site of sites.slice(0, MAX_SITES)) {
+      const read = await client.homeLanguage(site.path, signal);
+      const language = read !== null && LANGUAGE.test(read) && !taken.has(read) ? read : null;
+      if (language !== null) taken.add(language);
+      // Les rubriques servent à proposer une liste : sans elles, la saisie libre reste possible.
+      const categories = await client.listCategories(site.path, signal).catch((error: unknown) => {
+        if (signal?.aborted || !(error instanceof WordPressError)) throw error;
+        return [];
+      });
+      found.push({ language, path: site.path, blogId: site.blogId, name: site.name, categories });
+    }
+    return found;
   }
 
   type Token = { state: "none" } | { state: "unreadable"; updatedAt: string } | { state: "ok"; token: string; updatedAt: string };
@@ -332,11 +378,8 @@ export function createPublishing(deps: PublishingDeps): Publishing {
   function transformsOf(template: PublishTemplate, language: string): string[] {
     const declared = template.languages[language];
     if (!declared) return [];
-    const cited = (templates: string[]) => templates.flatMap((text) => [...text.matchAll(/\{transform:([a-z0-9-]+)\}/g)].map((match) => match[1]!));
-    return [...new Set([
-      ...declared.body.flatMap((part) => (part.type === "text" && "transform" in part ? [part.transform] : part.type === "heading" && "templates" in part ? cited(part.templates) : [])),
-      ...cited(declared.title),
-    ])];
+    // Deux sorties d'une même traduction (« fr.title », « fr.text ») : une seule transformation à lancer.
+    return [...new Set(transformReferences(declared).map((reference) => parseReference(reference)?.id ?? reference))];
   }
 
   const unreviewedOf = (block: DocumentBlock, reviewed: Set<number>): PageRef[] =>
@@ -421,11 +464,9 @@ export function createPublishing(deps: PublishingDeps): Publishing {
         }),
         languages: Object.fromEntries(languages.map((language) => {
           const { cell } = cellOf(context, block, key, language, chosen, job);
-          // Une transformation qui porte sur un champ du bloc (un titre) ne compte que si ce champ a une valeur.
-          const transforms = transformsOf(context.template, language).filter((id) => {
-            const source = context.view.transforms.find((transform) => transform.id === id)?.source;
-            return source === undefined || (block.key[source] ?? "") !== "";
-          });
+          // Une transformation ne compte que si ce bloc lui donne quelque chose à transformer.
+          const transforms = transformsOf(context.template, language).filter((id) =>
+            Object.keys(requestedSources(context.view.transforms.find((transform) => transform.id === id), block)).length > 0);
           return [language, { ...cell, ...(transforms.length > 0 && { transforms }) }];
         })),
       };
@@ -815,10 +856,20 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       return toView(result.destination);
     },
 
-    updateDestination(id, body) {
-      findDestination(id);
+    updateDestination(id, body, options = {}) {
+      const current = findDestination(id);
+      const next = readDestination(body);
+      // Les articles connus sont désignés par leur numéro SUR CE SITE : à une autre adresse, les mêmes
+      // numéros désigneraient d'autres articles. L'adresse ne change donc pas tant que ces liens existent.
+      const count = next.baseUrl === current.baseUrl ? 0 : publications.countForDestination(id);
+      if (count > 0 && !options.forgetPublications) {
+        throw new PublishingError(409, "destination_in_use",
+          `${count} article(s) publiés sont rattachés à cette destination : son adresse ne peut pas changer tant que ces liens existent. Oubliez-les d'abord (onglet Publication de chaque document, « Oublier le lien »), ou ajoutez « publications=forget » pour les oublier avec ce changement (rien n'est supprimé sur le site).`,
+          { publications: count });
+      }
+      if (count > 0) publications.forgetDestination(id);
       // Origine ou compte modifiés : le jeton est effacé dans la même écriture (voir le magasin), et la réponse le dit.
-      const result = destinations.update(id, readDestination(body));
+      const result = destinations.update(id, next);
       if (!result.ok) throw result.reason === "name_taken" ? new PublishingError(409, "name_taken", "Une destination porte déjà ce nom.") : new PublishingError(404, "not_found", "Destination introuvable.");
       return { ...toView(result.destination), ...(result.tokenCleared && { tokenCleared: true as const }) };
     },
@@ -833,6 +884,18 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       }
       if (count > 0) publications.forgetDestination(id);
       destinations.delete(id);
+    },
+
+    async discover(input, signal) {
+      if (typeof input === "number") return { sites: await discoverWith(clientOf(findDestination(input)), signal) };
+      if (!isObject(input)) throw invalid("Un objet JSON est attendu.");
+      const unknown = Object.keys(input).find((key) => !["baseUrl", "account", "token"].includes(key));
+      if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
+      // Mêmes règles que pour une destination enregistrée ; rien n'est gardé, le jeton ne sert qu'à cet appel.
+      const { baseUrl, account } = readDestination({ name: "x", baseUrl: input.baseUrl, account: input.account, sites: {} });
+      const token = typeof input.token === "string" ? input.token.trim() : "";
+      if (token.length < MIN_TOKEN || token.length > MAX_TOKEN || /[^\x20-\x7e]/.test(token)) throw invalid("« token » est le mot de passe d'application du compte.", { field: "token" });
+      return { sites: await discoverWith(makeClient({ baseUrl, account, token, allowLoopbackHttp }), signal) };
     },
 
     setToken(id, token) {
@@ -868,7 +931,8 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       const blogOf = (site: DestinationSite): BlogCheck =>
         declared.some((other) => other !== site && (other.blogId === site.blogId) !== (other.path === site.path)) ? "conflict"
           : proven.some((known) => known.sitePath === site.path && known.blogId === site.blogId) ? "verified" : "unverified";
-      const targets: { language: string; path: string; blog?: BlogCheck }[] = Object.entries(destination.sites).map(([language, site]) => ({ language, path: site.path, blog: blogOf(site) }));
+      const targets: { language: string; path: string; blog?: BlogCheck; detected?: true }[] = Object.entries(destination.sites).map(([language, site]) =>
+        ({ language, path: site.path, blog: blogOf(site), ...(site.detected && { detected: true as const }) }));
       const blogIds: BlogCheck = targets.some((target) => target.blog === "conflict") ? "conflict"
         : targets.length > 0 && targets.every((target) => target.blog === "verified") ? "verified" : "unverified";
       if (targets.length === 0) targets.push({ language: "", path: "" });

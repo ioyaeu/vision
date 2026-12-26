@@ -316,7 +316,7 @@ describe("migration et API", () => {
     db = new DatabaseSync(join(dataDir, "vision.sqlite"));
     const columns = db.prepare("PRAGMA table_info(extractions)").all().map((row) => row.name);
     assert.deepEqual(columns.filter((name) => name === "context"), ["context"]);
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 10);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 11);
     db.close();
 
     // La page suivante, traitée après la migration, s'appuie sur l'extraction d'avant.

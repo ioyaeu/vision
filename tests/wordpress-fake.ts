@@ -26,7 +26,8 @@ export interface FakePost {
 }
 export interface FakeCategory { id: number; name: string; parent: number }
 export interface FakeSite { path: string; blogId: number; language: string; posts: FakePost[]; categories: FakeCategory[]; roles: string[]; nextPostId: number; nextTermId: number }
-export interface FakeCall { method: string; path: string; query: URLSearchParams; headers: IncomingHttpHeaders; body: any }
+/** `raw` : corps reçu, tel quel (XML-RPC). */
+export interface FakeCall { method: string; path: string; query: URLSearchParams; headers: IncomingHttpHeaders; body: any; raw: string }
 
 export interface FakeWordPressOptions {
   account?: string;
@@ -66,6 +67,12 @@ export interface FakeWordPress {
   echoCredentials: boolean;
   /** Redirection imposée à toutes les requêtes (essais) ; null : aucune. */
   redirectTo: string | null;
+  /** XML-RPC : ouvert, désactivé (faute 405), absent (404), ou sans la méthode qui liste les sites. */
+  xmlrpc: "on" | "disabled" | "missing" | "no_method";
+  /** Adresse d'un site d'une autre origine que le réseau annonce en plus (essais) ; null : aucun. */
+  foreignSite: string | null;
+  /** Attribut « lang » de la page d'accueil d'un site, par langue ; null : la page n'en porte pas. Par défaut « fr-FR », « ru-RU », « en-US ». */
+  homeLang: Record<string, string | null>;
   close(): Promise<void>;
 }
 
@@ -148,6 +155,43 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
     return null;
   }
 
+  const xml = (res: ServerResponse, body: string) => {
+    res.writeHead(200, { "content-type": "text/xml; charset=UTF-8" });
+    res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<methodResponse>${body}</methodResponse>`);
+  };
+  const xmlFault = (res: ServerResponse, code: number, text: string) => xml(res, `<fault><value><struct><member><name>faultCode</name><value><int>${code}</int></value></member><member><name>faultString</name><value><string>${text}</string></value></member></struct></value></fault>`);
+  const xmlText = (text: string) => text.replace(/[&<>]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[character]!);
+
+  /** XML-RPC, comme WordPress : le compte et le mot de passe d'application sont dans le corps de l'appel. */
+  function handleXmlRpc(call: FakeCall, res: ServerResponse): void {
+    if (fake.xmlrpc === "missing") {
+      res.writeHead(404, { "content-type": "text/html" });
+      return void res.end("<html><body>404</body></html>");
+    }
+    if (call.method !== "POST") {
+      res.writeHead(405, { "content-type": "text/plain" });
+      return void res.end("XML-RPC server accepts POST requests only.");
+    }
+    const method = /<methodName>([^<]*)<\/methodName>/.exec(call.raw)?.[1];
+    const params = [...call.raw.matchAll(/<param><value><string>([^<]*)<\/string><\/value><\/param>/g)].map((match) =>
+      match[1]!.replace(/&(lt|gt|quot|apos|amp);/g, (_whole, name: string) => ({ lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" })[name]!));
+    if (fake.xmlrpc === "disabled") return xmlFault(res, 405, "XML-RPC services are disabled on this site.");
+    if (method === "system.listMethods") {
+      const methods = ["system.listMethods", "wp.getPosts", ...(fake.xmlrpc === "no_method" ? [] : ["wp.getUsersBlogs"])];
+      return xml(res, `<params><param><value><array><data>${methods.map((name) => `<value><string>${name}</string></value>`).join("")}</data></array></value></param></params>`);
+    }
+    if (method !== "wp.getUsersBlogs" || fake.xmlrpc === "no_method") return xmlFault(res, -32601, "server error. requested method does not exist.");
+    if (params[0] !== account || params[1] !== token) return xmlFault(res, 403, fake.echoCredentials ? `Incorrect username or password: ${params[1]}` : "Incorrect username or password.");
+    const listed = [
+      ...sites.filter((site) => site.roles.length > 0).map((site) => ({ blogid: site.blogId, name: `Site fictif (${site.language})`, url: `${fake.url}${site.path}/` })),
+      ...(fake.foreignSite === null ? [] : [{ blogid: 9, name: "Ailleurs", url: fake.foreignSite }]),
+    ];
+    const member = (name: string, value: string) => `<member><name>${name}</name><value>${value}</value></member>`;
+    return xml(res, `<params><param><value><array><data>${listed.map((site) => `<value><struct>${
+      member("isAdmin", "<boolean>0</boolean>")}${member("url", `<string>${xmlText(site.url)}</string>`)}${member("blogid", `<string>${site.blogid}</string>`)}${
+      member("blogName", `<string>${xmlText(site.name)}</string>`)}${member("xmlrpc", `<string>${xmlText(site.url)}xmlrpc.php</string>`)}</struct></value>`).join("")}</data></array></value></param></params>`);
+  }
+
   function handle(call: FakeCall, res: ServerResponse): void {
     const failure = failures.findIndex((candidate) => candidate.match(call));
     if (failure !== -1) {
@@ -159,6 +203,14 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
     if (fake.redirectTo !== null) {
       res.writeHead(302, { location: fake.redirectTo });
       return void res.end();
+    }
+    if (call.path === "/xmlrpc.php") return handleXmlRpc(call, res);
+    // Page d'accueil d'un site : publique, avec la langue du site dans l'attribut « lang ».
+    const home = call.method === "GET" ? sites.find((candidate) => call.path === `${candidate.path}/`) : undefined;
+    if (home) {
+      const lang = Object.hasOwn(fake.homeLang, home.language) ? fake.homeLang[home.language] : { fr: "fr-FR", ru: "ru-RU", en: "en-US" }[home.language] ?? home.language;
+      res.writeHead(200, { "content-type": "text/html; charset=UTF-8" });
+      return void res.end(`<!DOCTYPE html>\n<html${lang ? ` lang="${lang}"` : ""} class="no-js">\n<head><title>Site fictif</title></head><body><p lang="xx">Accueil</p></body></html>`);
     }
     const fail = (status: number, code: string) => send(res, status, {
       code, message: fake.echoCredentials ? `Refus pour ${call.headers.authorization ?? ""}` : "Refusé.", data: { status },
@@ -179,7 +231,7 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
     if (route === "wp/v2/categories" && call.method === "GET") {
       const search = (call.query.get("search") ?? "").toLowerCase();
       return send(res, 200, site.categories.filter((category) => category.name.toLowerCase().includes(search))
-        .map((category) => ({ ...category, slug: `c${category.id}` })));
+        .slice(0, Number(call.query.get("per_page") ?? 10)).map((category) => ({ ...category, slug: `c${category.id}` })));
     }
     if (route === "wp/v2/categories" && call.method === "POST") {
       const name = String(body.name ?? "");
@@ -253,10 +305,11 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const [path, search = ""] = (req.url ?? "/").split("?", 2);
     let body: unknown = null;
+    const raw = Buffer.concat(chunks).toString("utf8");
     try {
-      body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "null");
+      body = JSON.parse(raw || "null");
     } catch { /* corps illisible : traité comme absent */ }
-    const call = { method: req.method ?? "", path: path!, query: new URLSearchParams(search), headers: req.headers, body };
+    const call = { method: req.method ?? "", path: path!, query: new URLSearchParams(search), headers: req.headers, body, raw };
     calls.push(call);
     handle(call, res);
   });
@@ -268,6 +321,9 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
     account, token, sites, calls, executed, embedded,
     echoCredentials: false,
     redirectTo: null,
+    xmlrpc: "on",
+    foreignSite: null,
+    homeLang: {},
     site: siteOf,
     post: (language, id) => siteOf(language).posts.find((post) => post.id === id),
     seed(language, post) {

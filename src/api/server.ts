@@ -22,6 +22,8 @@ import type { ProviderSettings } from "./settings.ts";
 import { CONTENT_SECURITY_POLICY, DATA_SECURITY_POLICY, readAsset, readIndex } from "./static.ts";
 import type { StaticFile } from "./static.ts";
 import { AUTHOR, resolveTarget } from "./submission.ts";
+import { requestedSources } from "../profiles/outputs.ts";
+import { titleOf } from "../publishing/template.ts";
 
 export interface ApiDeps {
   store: ServiceStore;
@@ -792,13 +794,51 @@ const requestTransform: Handler = async (context) => {
   const unknown = Object.keys(body).find((key) => !TRANSFORM_KEYS.includes(key));
   if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
   const target = transformTarget(context.deps, view, transform, targetFields(body));
-  const source = transform.source === undefined ? block.text : block.key[transform.source] ?? "";
-  if (source === "") throw new HttpError(409, "empty_block", "Ce bloc n'a pas de texte à transformer.");
+  if (Object.keys(requestedSources(transform, block)).length === 0) throw new HttpError(409, "empty_block", "Ce bloc n'a pas de texte à transformer.");
   const outcome = blocksOf(context.deps).request(view.documentId, block.id, transform.id, target);
   if (outcome === "missing") throw notFound("Bloc introuvable : les pages ont peut-être changé depuis.");
   if (outcome === "busy") throw new HttpError(409, "conflict", "Cette transformation est déjà en attente ou en cours pour ce bloc.");
   return [202, transformReply(context.deps, view.documentId, block.id, transform.id)];
 };
+
+/**
+ * Met en file les traductions (transformations qui déclarent une langue) qui manquent, sont périmées ou en
+ * erreur, pour les blocs désignés ou pour tous. Sans `blockIds`, les blocs incertains ou incomplets sont
+ * laissés de côté et nommés, sauf demande explicite (`includeUncertain`).
+ */
+const requestTranslations: Handler = async (context) => {
+  const view = findBlocks(context);
+  const body = await readOptionalJson(context.req, MAX_SETTINGS_BYTES);
+  if (!isObject(body)) throw invalid("Un objet JSON est attendu.");
+  const unknown = Object.keys(body).find((key) => !["blockIds", "includeUncertain"].includes(key));
+  if (unknown !== undefined) throw invalid(`Champ non prévu : « ${unknown.slice(0, 40)} ».`);
+  const { blockIds, includeUncertain = false } = body;
+  if (typeof includeUncertain !== "boolean") throw invalid("« includeUncertain » est un booléen.");
+  if (blockIds !== undefined && (!Array.isArray(blockIds) || blockIds.length === 0 || blockIds.length > 5000 || blockIds.some((id) => typeof id !== "string" || !BLOCK_ID.test(id)))) {
+    throw invalid("« blockIds » est une liste non vide d'identifiants de blocs.");
+  }
+  const wanted = blockIds as string[] | undefined;
+  if (wanted?.some((id) => !view.blocks.some((block) => block.id === id))) throw notFound("Bloc introuvable : les pages ont peut-être changé depuis.");
+  const targets = transformTargets(context.deps, view);
+  const translations = view.transforms.filter((transform) => !transform.retired && transform.language !== undefined && targets[transform.id]).map((transform) => transform.id);
+  if (translations.length === 0) throw new HttpError(409, "no_translation", "Ce profil ne déclare aucune traduction, ou aucun fournisseur utilisable ne peut les faire.");
+  // Un bloc désigné un à un est une demande explicite ; pour « tous », les blocs douteux attendent.
+  const doubtful = (block: DocumentBlock) => block.uncertain.length > 0 || Object.values(block.extraTexts ?? {}).some((extra) => !extra.complete);
+  const chosen = view.blocks.filter((block) => (wanted ? wanted.includes(block.id) : includeUncertain || !doubtful(block)));
+  const skipped = wanted || includeUncertain ? [] : view.blocks.filter(doubtful).map((block) => block.id);
+  const queued = chosen.length === 0 ? [] : blocksOf(context.deps).requestMany(view.documentId, {
+    blockIds: chosen.map((block) => block.id), transformIds: translations,
+    target: (id) => transformTarget(context.deps, view, view.transforms.find((transform) => transform.id === id)!, {}),
+  }) ?? [];
+  return [202, { queued, skipped }];
+};
+
+/** Titre qu'aurait chaque bloc dans chaque langue du gabarit de publication, et d'où il vient ; absent sans gabarit. */
+function blockTitles(deps: ApiDeps, view: DocumentBlocks): Record<string, Record<string, ReturnType<typeof titleOf>>> | undefined {
+  const template = deps.profiles.get(view.profileId)?.publish;
+  if (!template) return undefined;
+  return Object.fromEntries(view.blocks.map((block) => [block.id, Object.fromEntries(Object.keys(template.languages).map((language) => [language, titleOf(template, language, block)]))]));
+}
 
 const cancelTransform: Handler = (context) => {
   const { view, block, transform } = findTransform(context);
@@ -939,9 +979,11 @@ const routes: [RegExp, Record<string, Handler>][] = [
   [/^\/documents\/([^/]+)\/blocks$/, {
     GET: (context) => {
       const view = findBlocks(context);
-      return [200, { ...view, transformTargets: transformTargets(context.deps, view) }];
+      const titles = blockTitles(context.deps, view);
+      return [200, { ...view, transformTargets: transformTargets(context.deps, view), ...(titles && { titles }) }];
     },
   }],
+  [/^\/documents\/([^/]+)\/blocks\/translations$/, { POST: requestTranslations }],
   [/^\/documents\/([^/]+)\/blocks\.(txt|json)$/, { GET: exportBlocks }],
   [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)$/, { POST: requestTransform, DELETE: deleteTransformResult }],
   [/^\/documents\/([^/]+)\/blocks\/([^/]+)\/transforms\/([^/]+)\/cancel$/, { POST: cancelTransform }],
@@ -949,14 +991,24 @@ const routes: [RegExp, Record<string, Handler>][] = [
     GET: ({ deps }) => [200, { destinations: publishingOf(deps).destinations() }],
     POST: destinationWrite((publishing, _context, body) => [201, publishing.createDestination(body)]),
   }],
+  [/^\/destinations\/discover$/, {
+    POST: destinationWrite(async (publishing, _context, body) => [200, await publishing.discover(body)]),
+  }],
   [/^\/destinations\/([^/]+)$/, {
-    PUT: destinationWrite((publishing, { params }, body) => [200, publishing.updateDestination(destinationId(params[0]), body)]),
+    PUT: destinationWrite((publishing, { params, query }, body) => {
+      const forget = query.get("publications");
+      if (forget !== null && forget !== "forget") throw invalid("« publications » ne vaut que « forget ».");
+      return [200, publishing.updateDestination(destinationId(params[0]), body, { forgetPublications: forget === "forget" })];
+    }),
     DELETE: destinationWrite((publishing, { params, query }) => {
       const forget = query.get("publications");
       if (forget !== null && forget !== "forget") throw invalid("« publications » ne vaut que « forget ».");
       publishing.deleteDestination(destinationId(params[0]), { forgetPublications: forget === "forget" });
       return [204, undefined];
     }, false),
+  }],
+  [/^\/destinations\/([^/]+)\/discover$/, {
+    POST: destinationWrite(async (publishing, { params }) => [200, await publishing.discover(destinationId(params[0]))], false),
   }],
   [/^\/destinations\/([^/]+)\/token$/, {
     PUT: destinationWrite((publishing, { params }, body) => [200, publishing.setToken(destinationId(params[0]), isObject(body) ? body.token : undefined)]),

@@ -133,8 +133,10 @@
   text-overflow: ellipsis;
 }
 
+/* Un texte d'exemple ne doit jamais se lire comme une valeur : couleur secondaire ET italique. */
 .input::placeholder {
   color: var(--text-secondary);
+  font-style: italic;
   opacity: 1;
 }
 

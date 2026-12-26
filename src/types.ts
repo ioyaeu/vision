@@ -40,7 +40,8 @@ export interface GlossaryLine { source: string; target: string; note?: string }
  * corps dans l'ordre et les rubriques. Un titre ou un intertitre est une liste de modèles essayés dans
  * l'ordre : le premier dont tous les champs ont une valeur est retenu. Un modèle cite un champ gardé
  * avec le bloc (« {number} »), son numéro sans sa marque (« {number|number} » : « № 7а » donne « 7а ») ou
- * le résultat d'une transformation (« {transform:title-fr} »). `source` : langue dont l'article est créé
+ * le résultat d'une transformation (« {transform:resume} ») ou l'une de ses sorties nommées
+ * (« {transform:fr.title} »). `source` : langue dont l'article est créé
  * d'abord, et d'où partent les autres ; `dateField` : champ du bloc qui porte la date de publication
  * (JJ/MM/AAAA) ; `numberField` : champ du bloc qui porte son numéro, d'où vient le rapprochement avec un
  * article déjà sur le site (sans lui, seul un titre identique rapproche).
@@ -53,7 +54,7 @@ export interface PublishTemplate {
 }
 export interface PublishLanguage { title: string[]; body: PublishPart[]; categories: PublishCategory[] }
 export type PublishPart =
-  /** Texte du bloc : le texte assemblé ou un texte supplémentaire (`field`), ou le résultat d'une transformation. */
+  /** Texte du bloc : le texte assemblé ou un texte supplémentaire (`field`), ou le résultat d'une transformation (« fr.text » : sa sortie nommée). */
   | { type: "text"; field: string }
   | { type: "text"; transform: string }
   | { type: "separator" }
@@ -89,12 +90,17 @@ export interface AssemblyRules {
 /**
  * `prompt` : contenu du fichier de consigne ; `{{text}}` y reçoit le texte du bloc, ajouté à la fin sinon.
  * `source` : champ gardé avec le bloc (titre) dont la valeur est transformée à la place du texte assemblé.
+ * `outputs` : sorties nommées, produites par UN appel au modèle qui répond en JSON (voir profiles/outputs.ts) ;
+ * chacune transforme le texte assemblé, ou le champ du bloc qu'elle nomme (`source`). Une sortie dont la
+ * source est vide n'est pas demandée. Dans la consigne : `{{nom}}` reçoit la source, `{{#nom}}…{{/nom}}`
+ * n'est gardé que si la sortie est demandée, `{{output}}` reçoit la forme de la réponse attendue.
  */
 export interface ProfileTransform {
   id: string;
   label: Record<string, string>;
   prompt: string;
   source?: string;
+  outputs?: Record<string, { source?: string }>;
   /** Vrai : la consigne reçoit les termes du glossaire du profil présents dans le texte, pour la langue `language`. */
   glossary?: boolean;
   /** Langue cible de la transformation (« fr », « en ») ; requise avec `glossary`. */
@@ -360,14 +366,20 @@ export interface QueueStatus {
 export type TransformState = "absent" | "pending" | "running" | "done" | "stale" | "error";
 /** Dernier résultat gardé : toujours une reconstruction par un modèle, jamais le texte lu. */
 export interface TransformResult {
+  /** Texte rendu ; pour une transformation à sorties nommées, celui de sa sortie principale (vide si elle manque). */
   text: string;
-  /** Empreinte du texte du bloc dont ce résultat a été tiré. */
+  /**
+   * Sorties nommées, pour une transformation qui en déclare : seulement celles que le modèle a rendues.
+   * Un résultat gardé d'avant les sorties nommées (texte seul) vaut sa sortie principale.
+   */
+  outputs?: Record<string, string>;
+  /** Empreinte de ce dont ce résultat a été tiré : texte du bloc, champs sources et glossaire joint. */
   sourceSha256: string;
   provider: string;
   model: string;
   durationMs: number;
   createdAt: string;
-  /** Le texte du bloc a changé depuis. */
+  /** Le texte du bloc, un champ source ou une entrée appliquée du glossaire a changé depuis. */
   stale: boolean;
   /** Le bloc était incertain quand il a été transformé. */
   uncertain: boolean;
@@ -379,7 +391,8 @@ export interface BlockTransform {
   glossary?: GlossaryLine[];
   /** Termes du glossaire présents dans le texte, sans équivalent fixé pour la langue : traduits librement. */
   glossaryUnset?: string[];
-  error?: { code: string; message: string; at: string };
+  /** `raw` : réponse du modèle refusée (sortie non conforme), gardée telle quelle. */
+  error?: { code: string; message: string; at: string; raw?: string };
   result?: TransformResult;
 }
 export interface DocumentBlock extends Block {
@@ -414,6 +427,11 @@ export interface BlockStore {
   request(documentId: number, blockId: string, transformId: string, target: { provider: string; model?: string }): "queued" | "busy" | "missing";
   /** false si rien n'est en attente ni en cours ; interrompt l'appel en cours. */
   cancel(documentId: number, blockId: string, transformId: string): boolean;
+  /**
+   * Met en file, pour chaque bloc désigné (tous par défaut), les transformations désignées qui manquent,
+   * sont périmées ou en erreur. Rend ce qui a été mis en file ; un bloc sans rien à transformer est ignoré.
+   */
+  requestMany(documentId: number, options: { blockIds?: string[]; transformIds: string[]; target: (transformId: string) => { provider: string; model?: string } | null }): { blockId: string; transformId: string }[] | null;
   /** Efface le résultat gardé (transformation déclarée ou retirée) ; « busy » : un calcul attend ou tourne ; « missing » : rien à effacer. */
   deleteResult(documentId: number, blockId: string, transformId: string): "deleted" | "busy" | "missing";
 }
@@ -480,6 +498,8 @@ export interface DestinationSite {
   blogId: number;
   /** Rubriques ajoutées à celles du gabarit pour ce site (sous-rubrique propre au site). */
   categories?: PublishCategory[];
+  /** Vrai : chemin et identifiant viennent de la détection (le site les a déclarés), pas d'une saisie à la main. */
+  detected?: true;
 }
 export interface NewDestination {
   name: string;

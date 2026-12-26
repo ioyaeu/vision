@@ -10,6 +10,9 @@ import { PROVIDER_ERROR_CODES } from "../shared/errors.ts";
 import { resolveTarget } from "../shared/target.ts";
 import { DEFAULT_PROVIDER, ProviderError } from "../providers/index.ts";
 import { textCeiling } from "../providers/text.ts";
+import { mainOutput, parseOutputs } from "../profiles/outputs.ts";
+
+const JSON_MARGIN = 128;
 
 export const DEFAULT_TIMEOUT_MS = 15 * 60_000;
 const DEFAULT_POLL_MS = 1000;
@@ -178,19 +181,24 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
     if (!provider.generateText) {
       throw new ProviderError("provider", `Le fournisseur « ${provider.id} » ne transforme pas de texte : choisissez-en un autre pour cette transformation.`);
     }
+    // Sorties nommées : celles que ce bloc demande (un ordre sans titre propre n'a pas de titre à traduire).
+    const requested = declared.outputs && task.sources ? Object.keys(declared.outputs).filter((name) => Object.hasOwn(task.sources!, name)) : null;
     const result = await provider.generateText({
       // Le texte du bloc vient du document : il est encadré comme une donnée, jamais lu comme une consigne.
       // Le glossaire du profil, lui, est une consigne : il précède le texte encadré.
-      prompt: renderTransformPrompt(declared, task.text, { fence: createFence(), ...(task.glossary && { glossary: task.glossary }) }),
-      maxOutputTokens: textCeiling(task.text),
+      prompt: renderTransformPrompt(declared, requested ? task.sources! : task.text, { fence: createFence(), ...(task.glossary && { glossary: task.glossary }) }),
+      // La réponse en JSON coûte ses clés, ses guillemets et ses échappements en plus du texte.
+      maxOutputTokens: textCeiling(task.text) + (requested ? JSON_MARGIN * requested.length : 0),
       model: task.model,
       baseUrl: provider.local ? deps.ollamaUrl : undefined,
       ...(!provider.local && { apiKey: deps.resolveKey?.(provider.id) }),
       timeoutMs: profile.settings.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       signal,
     });
+    // Un seul appel pour toutes les sorties : la réponse est validée ici, refusée entière si elle n'est pas conforme.
+    const outputs = requested ? parseOutputs(result.text, requested, Object.keys(declared.outputs!)) : undefined;
     return () => queue.completeTransform(task.id, {
-      text: result.text, provider: provider.id, model: result.model, durationMs: result.durationMs,
+      text: outputs ? outputs[mainOutput(declared)!] ?? "" : result.text, ...(outputs && { outputs }), provider: provider.id, model: result.model, durationMs: result.durationMs,
       sourceSha256: task.sourceSha256, uncertain: task.uncertain,
     });
   }
@@ -217,8 +225,9 @@ export function createRunner(store: LocalStore, deps: RunnerDeps): Runner {
       // Annulée (déjà « annulée ») ou arrêt du service (retour en attente) : pas une erreur.
       if (signal.aborted) queue.requeueTransform(task.id);
       else {
-        const { code, message } = toJobError(error, logError);
-        await persist(() => queue.failTransform(task.id, { code, message }), signal);
+        const { code, message, raw } = toJobError(error, logError);
+        // La réponse refusée est gardée avec l'erreur, pour comprendre ce que le modèle a rendu.
+        await persist(() => queue.failTransform(task.id, { code, message, ...(code === "invalid_output" && raw !== undefined && { raw }) }), signal);
         outcome = `en erreur (${code})`;
       }
     } finally {

@@ -29,3 +29,17 @@ export function sourceText(block: unknown, transform: unknown): string;
 export function columnsOf(view: unknown, block: unknown): { id: string; label?: Record<string, string>; source?: string }[];
 export function retiredResults(view: unknown, block: unknown): { id: string; label?: Record<string, string>; result: Record<string, unknown> }[];
 export function documentTitle(document: { name?: string; reference?: string } | undefined): string;
+export function hasSource(block: unknown, transform: unknown): boolean;
+export function consentNeeds(view: unknown, consents: ReadonlySet<string>): { targets: { provider: string; models: string[]; remote: boolean }[]; pending: string[] };
+export interface CardView extends TransformView {
+  action: any;
+  translation: boolean;
+  title: { text: string | null; origin: "composed" | "translated" } | null;
+  ownTitle: string | null;
+  locked: boolean;
+  glossary: { source: string; target: string; note?: string }[];
+  glossaryUnset: string[];
+}
+export function cardView(view: unknown, block: unknown, declared: unknown, consents: ReadonlySet<string>): CardView;
+export function blockTranslationPlan(view: unknown, block: unknown): string[];
+export function translationPlan(view: unknown, options?: { includeDoubtful?: boolean }): { blocks: string[]; count: number; doubtful: { id: string; title: string }[]; languages: number };

@@ -154,7 +154,7 @@ describe("règles au chargement du profil", () => {
   });
 });
 
-describe("profil prikaz 1.2.0", () => {
+describe("profil prikaz 1.3.0", () => {
   const prikaz = () => loadProfiles(join(import.meta.dirname, "..", "profiles")).get("prikaz")!;
   const FIELDS = ["number", "title", "title_old", "date", "place", "text", "text_old", "continues_previous", "continues_next", "signature"];
   const old = { number: null, title: null, date: null, place: null, text: "Текст вымышленного приказа.", continues_previous: true, signature: null };
@@ -162,7 +162,7 @@ describe("profil prikaz 1.2.0", () => {
   test("version, schéma à dix champs requis, règles d'assemblage", () => {
     const profile = prikaz();
     const schema = profile.schema as { items: { properties: Record<string, { type: unknown }>; required: string[] } };
-    assert.equal(profile.version, "1.2.0");
+    assert.equal(profile.version, "1.3.0");
     assert.deepEqual(Object.keys(schema.items.properties), FIELDS);
     assert.deepEqual(schema.items.required, FIELDS);
     assert.equal(schema.items.properties.continues_next!.type, "boolean");
@@ -267,7 +267,7 @@ describe("texte réécrit à la lecture, assemblé en parallèle", () => {
   });
 });
 
-describe("profil prikaz 1.2.0 : réécriture dans le même appel", () => {
+describe("profil prikaz 1.3.0 : réécriture dans le même appel", () => {
   const prikaz = () => loadProfiles(join(import.meta.dirname, "..", "profiles")).get("prikaz")!;
 
   test("text_old suit text dans le schéma ; la réécriture n'est plus une transformation du profil", () => {
@@ -276,7 +276,7 @@ describe("profil prikaz 1.2.0 : réécriture dans le même appel", () => {
     const names = Object.keys(schema.items.properties);
     assert.equal(names.indexOf("text_old"), names.indexOf("text") + 1);
     assert.ok(schema.items.required.includes("text_old"));
-    assert.deepEqual(profile.transforms!.map((transform) => transform.id), ["fr", "en", "title-fr", "title-en"], "des traductions, plus de réécriture");
+    assert.deepEqual(profile.transforms!.map((transform) => transform.id), ["fr", "en"], "des traductions, plus de réécriture");
     assert.deepEqual(profile.assembly!.extraTextFields, ["text_old"]);
     assert.equal(profile.settings.textField, "text", "le rappel de fin de page reste sur le texte moderne");
   });

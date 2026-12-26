@@ -201,7 +201,7 @@ describe("glossaire de départ du profil prikaz", () => {
     assert.deepEqual(entry("патруль"), { source: "патруль", targets: { fr: "patrouille", en: "patrol" }, note: "synonyme de звено dans ce recueil" });
     for (const source of ["скаут", "скаутмастер", "волчата", "отряд", "звено", "будь готов"]) assert.ok(glossary.some((entry) => entry.source === source), source);
     assert.deepEqual(transforms!.map((transform) => [transform.id, transform.glossary ?? false, transform.language]),
-      [["fr", true, "fr"], ["en", true, "en"], ["title-fr", true, "fr"], ["title-en", true, "en"]]);
+      [["fr", true, "fr"], ["en", true, "en"]]);
     const lines = applicableGlossary(glossary, "en", "Приказ Старшего Русского Скаута. Будь готов!");
     for (const target of ["scout", "Chief Russian Scout", "Be Prepared"]) assert.ok(lines.some((line) => line.target === target), target);
     for (const transform of transforms!) assert.match(transform.prompt, /\{\{glossary\}\}/, transform.id);

@@ -8,6 +8,7 @@ import type { Fence } from "../shared/fence.ts";
 import { blockFields, publishErrors } from "../publishing/template.ts";
 import { MAX_TAIL_CHARS, fieldError, isEmpty, textFieldError } from "./context.ts";
 import { glossaryErrors, renderGlossary } from "./glossary.ts";
+import { outputContract } from "./outputs.ts";
 
 export { DEFAULT_TAIL_CHARS, MAX_TAIL_CHARS, pageContext, textTail } from "./context.ts";
 export type { PageContext, PreviousPage } from "./context.ts";
@@ -22,6 +23,12 @@ const TRANSFORM_TEXT = "{{text}}";
 // Glossaire du profil utile au texte : là où la consigne le demande, sinon juste avant le texte.
 const TRANSFORM_GLOSSARY = "{{glossary}}";
 const TRANSFORM_TAGS = /\{\{(text|glossary)\}\}\n?/g;
+// Consigne d'une transformation à sorties nommées : `{{nom}}` reçoit la source de la sortie, `{{#nom}}…{{/nom}}`
+// n'est gardé que si elle est demandée, `{{output}}` reçoit la forme de la réponse attendue.
+const OUTPUT_NAME = "^[a-z][a-z0-9_]{0,31}$";
+const RESERVED_OUTPUTS = ["glossary", "output"];
+const OUTPUT_SECTION = /\{\{#([a-z][a-z0-9_]*)\}\}\n?([\s\S]*?)\{\{\/\1\}\}\n?/g;
+const OUTPUT_TAG = /\{\{([a-z][a-z0-9_]*)\}\}\n?/g;
 const MAX_JOINER_CHARS = 8;
 
 const MANIFEST_SCHEMA: JsonSchema = {
@@ -96,6 +103,18 @@ const MANIFEST_SCHEMA: JsonSchema = {
           model: { type: "string", minLength: 1 },
           // Champ gardé avec le bloc dont la valeur est transformée à la place du texte assemblé.
           source: { type: "string", minLength: 1 },
+          // Sorties nommées, rendues par un seul appel : chacune porte sur le texte assemblé ou sur un champ du bloc.
+          outputs: {
+            type: "object",
+            minProperties: 1,
+            maxProperties: 8,
+            propertyNames: { pattern: OUTPUT_NAME },
+            additionalProperties: {
+              type: "object",
+              properties: { source: { type: "string", minLength: 1 } },
+              additionalProperties: false,
+            },
+          },
           // Glossaire du profil joint à la consigne, pour la langue cible déclarée.
           glossary: { type: "boolean" },
           language: { type: "string", pattern: "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$" },
@@ -203,9 +222,31 @@ function loadProfile(dir: string, id: string): Profile {
     if (unsourced) throw new Error(`/transforms : « source » de « ${unsourced.id} » doit nommer un champ gardé avec le bloc (keyFields, extraKeyFields)`);
     const mute = declared.find((transform) => transform.glossary === true && transform.language === undefined);
     if (mute) throw new Error(`/transforms : « ${mute.id} » emploie le glossaire et doit déclarer sa langue cible (« language »)`);
+    for (const transform of declared) {
+      if (!transform.outputs) continue;
+      const at = `/transforms : « ${transform.id} »`;
+      if (transform.source !== undefined) throw new Error(`${at} déclare « source » et « outputs » : l'un ou l'autre`);
+      for (const [name, output] of Object.entries(transform.outputs)) {
+        if (RESERVED_OUTPUTS.includes(name)) throw new Error(`${at} : « ${name} » est un nom réservé, pas une sortie`);
+        if (output.source !== undefined && !blockFields(assembly!).includes(output.source)) {
+          throw new Error(`${at} : la source de la sortie « ${name} » doit nommer un champ gardé avec le bloc (keyFields, extraKeyFields)`);
+        }
+      }
+      if (Object.values(transform.outputs).filter((output) => output.source === undefined).length > 1) throw new Error(`${at} : une seule sortie peut porter sur le texte assemblé`);
+    }
     const transforms = declared.map((transform) => {
       const text = read(transform.prompt);
       if (!text.trim()) throw new Error("consigne vide");
+      if (transform.outputs) {
+        const names = Object.keys(transform.outputs);
+        const known = (name: string) => names.includes(name);
+        const flat = text.replace(OUTPUT_SECTION, (whole, name: string, body: string) => (known(name) ? body : whole));
+        const unknownTag = flat.replace(OUTPUT_TAG, (whole, name: string) => (known(name) || RESERVED_OUTPUTS.includes(name) ? "" : whole)).match(TAG);
+        if (unknownTag) throw new Error(`balise inconnue ou non fermée : ${unknownTag[0]}`);
+        for (const tag of ["output", ...names]) {
+          if (!text.includes(`{{${tag}}}`)) throw new Error(`la consigne d'une transformation à sorties nommées doit porter la balise {{${tag}}}`);
+        }
+      }
       return { ...transform, prompt: text };
     });
 
@@ -275,7 +316,10 @@ export function renderPrompt(profile: Profile, ctx: PromptContext = {}, { fence 
  * Consigne d'une transformation pour le texte d'un bloc. Le texte et le glossaire sont posés en une seule
  * passe : ni l'un ni l'autre n'est relu comme gabarit, et une balise écrite dans le texte reste du texte.
  */
-export function renderTransformPrompt(transform: Pick<ProfileTransform, "prompt">, text: string, { fence, glossary = [] }: RenderOptions = {}): string {
+export function renderTransformPrompt(
+  transform: Pick<ProfileTransform, "prompt" | "outputs">, text: string | Record<string, string>, { fence, glossary = [] }: RenderOptions = {},
+): string {
+  if (typeof text !== "string") return renderOutputsPrompt(transform, text, { fence, glossary });
   const inserted = fence ? fence(text) : text;
   const section = renderGlossary(glossary);
   const hasText = transform.prompt.includes(TRANSFORM_TEXT);
@@ -288,6 +332,26 @@ export function renderTransformPrompt(transform: Pick<ProfileTransform, "prompt"
   });
   if (hasText) return body;
   return `${body.trimEnd()}\n\n${!hasGlossary && section !== "" ? `${section}\n\n` : ""}${inserted}${fence ? "\n" : ""}`;
+}
+
+/**
+ * Consigne d'une transformation à sorties nommées : `sources` porte, par sortie demandée, ce qu'elle
+ * transforme. Les passages réservés à une sortie non demandée sont retirés d'abord, sur la consigne seule ;
+ * puis sources, glossaire et forme de la réponse sont posés en une passe, sans jamais être relus.
+ */
+function renderOutputsPrompt(transform: Pick<ProfileTransform, "prompt" | "outputs">, sources: Record<string, string>, { fence, glossary = [] }: RenderOptions): string {
+  const declared = Object.keys(transform.outputs ?? {});
+  const requested = declared.filter((name) => Object.hasOwn(sources, name));
+  const section = renderGlossary(glossary);
+  const kept = transform.prompt.replace(OUTPUT_SECTION, (whole, name: string, body: string) => (declared.includes(name) ? (requested.includes(name) ? body : "") : whole));
+  return kept.replace(OUTPUT_TAG, (whole, name: string) => {
+    const end = whole.endsWith("\n") ? "\n" : "";
+    if (name === "glossary") return section === "" ? "" : `${section}${end}`;
+    if (name === "output") return `${outputContract(requested)}${end}`;
+    if (!declared.includes(name)) return whole;
+    if (!requested.includes(name)) return "";
+    return `${fence ? fence(sources[name]!) : sources[name]!}${end}`;
+  });
 }
 
 export function validateData(profile: Profile, data: unknown): Validation {

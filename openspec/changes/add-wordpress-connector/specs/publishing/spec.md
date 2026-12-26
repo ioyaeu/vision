@@ -15,6 +15,34 @@ Le système SHALL enregistrer une destination WordPress (adresse, compte, mot de
 - **WHEN** la connexion est testée
 - **THEN** le résultat dit, pour chaque langue, si la correspondance entre le chemin du site et son identifiant dans le réseau est vérifiée, non vérifiée ou contradictoire
 
+#### Scenario: Adresse modifiée alors que des articles y sont rattachés
+- **WHEN** l'adresse d'une destination est modifiée alors que des articles publiés y sont rattachés
+- **THEN** la modification est refusée avec le nombre de ces liens et la façon de les oublier, et rien ne change tant qu'ils existent
+
+#### Scenario: Détection des sites
+- **WHEN** l'utilisateur demande de détecter les sites avec l'adresse, le compte et le mot de passe d'application
+- **THEN** le service propose, pour chaque site du réseau de la même origine, son chemin, son identifiant, son nom et la langue lue sur sa page d'accueil, sans rien écrire sur le site ni rien enregistrer
+
+#### Scenario: Site qui ne se laisse pas lister
+- **WHEN** le site n'offre pas la liste de ses sites
+- **THEN** une erreur explicite le dit, et la saisie à la main reste possible, avec une aide qui dit où trouver l'identifiant de site
+
+#### Scenario: Ligne de site incomplète
+- **WHEN** une ligne du tableau des sites a un champ rempli mais pas de langue, de chemin valide ou d'identifiant
+- **THEN** l'enregistrement est bloqué, le champ en cause est signalé et reçoit le focus, et aucune saisie n'est abandonnée en silence
+
+#### Scenario: Site principal
+- **WHEN** le chemin d'un site est « / » ou vide
+- **THEN** il désigne le site principal, et l'écran l'affiche comme tel
+
+#### Scenario: Refus du service
+- **WHEN** le service refuse l'enregistrement d'une destination
+- **THEN** son message exact s'affiche à côté du champ qu'il nomme, et un second enregistrement corrigé réussit sans recharger la page
+
+#### Scenario: Test sur un état non enregistré
+- **WHEN** un mot de passe d'application est saisi mais pas enregistré, ou qu'aucun n'est enregistré
+- **THEN** le test de connexion est désactivé, avec la raison affichée à côté
+
 #### Scenario: Adresse ou compte modifiés
 - **WHEN** l'origine de l'adresse ou le compte d'une destination change
 - **THEN** le jeton enregistré est effacé dans la même écriture, la réponse et l'écran le signalent, et rien n'est envoyé au nouvel hôte
@@ -177,6 +205,18 @@ L'interface SHALL proposer la publication sur le bloc assemblé, dans un écran 
 - **WHEN** l'onglet de publication d'un document est ouvert
 - **THEN** chaque bloc montre, pour chaque langue, où en sont sa traduction et son article
 
+#### Scenario: Une carte par langue
+- **WHEN** l'onglet des blocs d'un document est ouvert sur un écran large
+- **THEN** chaque bloc montre côte à côte le texte lu et une carte par langue, avec le titre qu'aura l'article, la traduction, son état et un seul bouton, sans qu'une carte passe sous une autre
+
+#### Scenario: Consentement à la transmission
+- **WHEN** les traductions d'un document partent vers un fournisseur distant
+- **THEN** le consentement est demandé une fois par écran et par fournisseur, dans un bandeau qui le nomme avec son modèle, et aucun bouton de traduction ne transmet rien avant
+
+#### Scenario: Traduction par lot
+- **WHEN** l'utilisateur demande de traduire tous les blocs complets
+- **THEN** seules les traductions manquantes, périmées ou en erreur sont mises en file, et les blocs incertains ou incomplets sont laissés de côté et nommés, sauf demande explicite
+
 #### Scenario: Premier envoi vers une destination
 - **WHEN** un envoi est demandé pour la première fois sur l'écran
 - **THEN** le bouton nomme la destination vers laquelle le texte part
@@ -203,3 +243,30 @@ Un profil SHALL pouvoir porter un glossaire dont les équivalents sont joints à
 #### Scenario: Glossaire invalide
 - **WHEN** le fichier du glossaire est mal formé ou qu'une valeur contient une accolade
 - **THEN** le service refuse de démarrer, avec une erreur qui nomme le profil
+
+### Requirement: Traduction par langue, titre et texte ensemble
+Une transformation SHALL pouvoir déclarer plusieurs sorties nommées, produites par un seul appel au modèle et validées avant d'être gardées.
+
+#### Scenario: Un appel par langue
+- **WHEN** la traduction d'un bloc qui porte un titre est demandée dans une langue
+- **THEN** le titre et le texte sont traduits par un seul appel, et gardés comme deux sorties du même résultat
+
+#### Scenario: Ordre numéroté sans titre propre
+- **WHEN** le bloc a un numéro et pas de titre propre
+- **THEN** la consigne ne demande pas de titre, la sortie du titre reste vide, et l'article est titré à partir du numéro
+
+#### Scenario: Réponse non conforme
+- **WHEN** la réponse du modèle n'est pas un objet JSON aux clés demandées, chacune un texte non vide
+- **THEN** la traduction est en erreur, rien n'est gardé comme résultat, et la réponse brute est conservée avec l'erreur
+
+#### Scenario: Sortie inconnue dans le gabarit
+- **WHEN** le gabarit de publication d'un profil cite une sortie qu'aucune transformation ne déclare
+- **THEN** le profil est refusé au chargement, avec une erreur qui nomme la sortie
+
+#### Scenario: Titre source modifié
+- **WHEN** le titre d'un bloc, son texte ou une entrée appliquée du glossaire change
+- **THEN** la traduction de ce bloc est signalée comme périmée
+
+#### Scenario: Ancien résultat
+- **WHEN** un résultat gardé date d'avant les sorties nommées
+- **THEN** il reste lisible, vaut le texte seul, et n'est pas périmé de ce seul fait

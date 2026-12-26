@@ -10,6 +10,7 @@ import { formatDateTime } from "../lib/format.js";
 import { errorMessage } from "../lib/messages.js";
 import { batchPlan, blockWord, cellView, confirmationsFor, isBusy, reviewView, safeLink } from "../lib/publication.js";
 import { dismissOnBackdrop, trapFocus } from "../modal.js";
+import { transmitBanner } from "../transmit-banner.js";
 
 const REFRESH_MS = 3000;
 const MAX_LISTED = 8;
@@ -46,7 +47,7 @@ function openModal(build) {
 }
 
 /** `profile` : profil du document (libellé des blocs) ; `onChange` : appelé quand le nombre de publiés a pu changer. */
-export function mountPublication(root, ctx, documentId, { profile = null, onChange = () => {} } = {}) {
+export function mountPublication(root, ctx, documentId, { profile = null, consents: providerConsents = new Set(), onChange = () => {} } = {}) {
   const { t, api } = ctx;
   const locale = ctx.locale;
   let view = null;
@@ -57,9 +58,11 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
   let generation = 0;
   let lastSnapshot = "";
   let lastPublished = null;
-  /** Destinations vers lesquelles un envoi a été demandé explicitement sur cet écran, et fournisseurs distants de traduction. */
+  /**
+   * Destinations vers lesquelles un envoi a été demandé explicitement sur cet écran. `providerConsents` :
+   * fournisseurs distants de traduction autorisés sur l'écran du document, partagés avec l'onglet des blocs.
+   */
   const consents = new Set();
-  const providerConsents = new Set();
 
   const alert = h("p", { class: "notice notice--error", role: "alert", hidden: true });
   const notice = h("div", { class: "notice notice--info", hidden: true });
@@ -75,10 +78,11 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
   const status = h("p", { class: "blocks__summary", "aria-live": "polite" });
   const tableBox = h("div", { class: "card group publication__table", hidden: true });
   const orphansBox = h("div", { class: "publication__orphans", hidden: true });
+  const transmit = h("div", { class: "blocks__transmit" });
 
   root.append(h("div", { class: "publication" },
     h("div", { class: "blocks__bar" }, destinationBox, h("div", { class: "blocks__exports" }, refreshButton, publishAllButton)),
-    status, alert, notice, tableBox, orphansBox));
+    status, alert, notice, transmit, tableBox, orphansBox));
 
   const destination = () => view?.destinations.find((candidate) => candidate.id === view.destinationId) ?? null;
   const languageName = (language) => (t.has(`publication.language.${language}`) ? t(`publication.language.${language}`) : language.toUpperCase());
@@ -128,10 +132,19 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
   document.addEventListener("visibilitychange", onVisibility);
 
   function render() {
-    const snapshot = JSON.stringify(view);
+    const snapshot = JSON.stringify([view, blocksView?.transformTargets, [...providerConsents]]);
     if (snapshot === lastSnapshot) return;
     lastSnapshot = snapshot;
     const focused = document.activeElement?.dataset?.key;
+
+    // Où partent les textes à traduire, et le consentement s'il manque : une fois, en tête de l'onglet.
+    clear(transmit);
+    const translations = (blocksView?.transforms ?? []).filter((transform) => typeof transform.language === "string" && !transform.retired);
+    const banner = translations.length > 0 ? transmitBanner(t, { ...blocksView, transforms: translations }, providerConsents, (provider) => {
+      providerConsents.add(provider);
+      render();
+    }) : null;
+    if (banner) transmit.append(banner);
 
     clear(destinationSelect).append(...view.destinations.map((candidate) =>
       h("option", { value: String(candidate.id), text: candidate.name, selected: candidate.id === view.destinationId })));
@@ -290,6 +303,7 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
       refresh();
 
       const actions = [];
+      let lockedNote = null;
       // Traduire ou refaire la traduction : une transformation du bloc, lancée ici comme dans l'onglet des blocs.
       const transforms = cell.transforms ?? [];
       if (shown.translate !== null) {
@@ -297,13 +311,15 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
           const declared = (blocksView?.transforms ?? []).find((transform) => transform.id === transformId);
           const where = targetView(blocksView, transformId, providerConsents);
           const name = labelOf(declared ?? { id: transformId }, locale);
+          // Le consentement se donne dans le bandeau de l'onglet, une fois : sans lui, le bouton ne transmet rien.
           actions.push(h("button", {
-            type: "button", class: "btn", dataset: { key: `article-translate-${transformId}` },
-            text: where.needsConsent ? t("blocks.action.transmit", { provider: where.provider }) : t(shown.translate === "run" ? "publication.translate" : "publication.retranslate"),
+            type: "button", class: "btn", dataset: { key: `article-translate-${transformId}` }, disabled: !where.known || where.needsConsent,
+            text: t(shown.translate === "run" ? "publication.translate" : "publication.retranslate"),
             "aria-label": `${t(shown.translate === "run" ? "publication.translate" : "publication.retranslate")} — ${name}`,
-            title: where.known ? t(where.remote ? "blocks.target.remote" : "blocks.target.local", { provider: where.provider, model: where.model }) : name,
-            onclick: () => settle({ action: "translate", transformId, provider: where.needsConsent ? where.provider : null }),
+            title: where.needsConsent ? t("blocks.transmit.locked") : !where.known ? t("blocks.target.none") : null,
+            onclick: () => settle({ action: "translate", transformId }),
           }));
+          if (where.needsConsent) lockedNote = h("p", { class: "block__hint", text: t("blocks.transmit.locked") });
         }
       }
       if (block.job?.state === "pending" || block.job?.state === "running") {
@@ -343,6 +359,7 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
         target && publish ? (shown.online
           ? h("p", { class: "notice notice--warning", dataset: { key: "article-online" }, text: t(`publication.target.${shown.online}`, { destination: target.name }) })
           : h("p", { class: "block__target block__target--remote", text: t("publication.target", { destination: target.name }) })) : null,
+        lockedNote,
         h("div", { class: "confirm__actions" }, close, actions, publish)]);
 
       // Aperçu : titre, texte commun, séparateur, intertitre, texte de la langue — en texte seul.
@@ -371,7 +388,6 @@ export function mountPublication(root, ctx, documentId, { profile = null, onChan
       consents.add(target.id);
       await act(() => api.attachArticle(documentId, blockId, language, { destinationId: target.id, postId: choice.postId }), t("publication.attached"));
     } else if (choice.action === "translate") {
-      if (choice.provider) providerConsents.add(choice.provider);
       await act(() => api.startTransform(documentId, blockId, choice.transformId));
     } else if (choice.action === "cancel") await act(() => api.cancelPublish(documentId, blockId));
     else if (choice.action === "forget") await forget(shown.article?.id, language, title);

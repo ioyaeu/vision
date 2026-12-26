@@ -1,5 +1,5 @@
 {
-  "version": "1.2.0",
+  "version": "1.3.0",
   "settings": {
     "timeoutMs": 900000,
     "textField": "text",
@@ -46,44 +46,34 @@
     {
       "id": "fr",
       "label": {
-        "fr": "Traduction française",
-        "en": "French translation"
+        "fr": "Français",
+        "en": "Français"
       },
       "prompt": "translate-fr.md",
       "glossary": true,
-      "language": "fr"
+      "language": "fr",
+      "outputs": {
+        "title": {
+          "source": "title"
+        },
+        "text": {}
+      }
     },
     {
       "id": "en",
       "label": {
-        "fr": "Traduction anglaise",
-        "en": "English translation"
+        "fr": "English",
+        "en": "English"
       },
       "prompt": "translate-en.md",
       "glossary": true,
-      "language": "en"
-    },
-    {
-      "id": "title-fr",
-      "label": {
-        "fr": "Titre en français",
-        "en": "Title in French"
-      },
-      "prompt": "title-fr.md",
-      "source": "title",
-      "glossary": true,
-      "language": "fr"
-    },
-    {
-      "id": "title-en",
-      "label": {
-        "fr": "Titre en anglais",
-        "en": "Title in English"
-      },
-      "prompt": "title-en.md",
-      "source": "title",
-      "glossary": true,
-      "language": "en"
+      "language": "en",
+      "outputs": {
+        "title": {
+          "source": "title"
+        },
+        "text": {}
+      }
     }
   ],
   "publish": {
@@ -125,7 +115,7 @@
       "fr": {
         "title": [
           "Prikaz n° {number|number}",
-          "{transform:title-fr}"
+          "{transform:fr.title}"
         ],
         "body": [
           {
@@ -141,7 +131,7 @@
           },
           {
             "type": "text",
-            "transform": "fr"
+            "transform": "fr.text"
           }
         ],
         "categories": [
@@ -153,7 +143,7 @@
       "en": {
         "title": [
           "Prikaz No. {number|number}",
-          "{transform:title-en}"
+          "{transform:en.title}"
         ],
         "body": [
           {
@@ -169,7 +159,7 @@
           },
           {
             "type": "text",
-            "transform": "en"
+            "transform": "en.text"
           }
         ],
         "categories": [
