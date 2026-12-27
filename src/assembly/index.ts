@@ -43,6 +43,11 @@ export type UncertaintyReason =
    * n'annonçait de suite (ni le segment précédent, ni lui-même) : il ne lui appartient peut-être pas.
    */
   | "attached_without_continuation"
+  /**
+   * Règle `startFields` : un texte titré a ouvert son bloc alors que l'ordre d'avant, qui a un en-tête, n'a
+   * reçu aucun champ de fin. C'est peut-être un intertitre de cet ordre : les deux blocs sont signalés.
+   */
+  | "title_before_end"
   /** Deux parties du bloc donnent des valeurs différentes pour un même champ ; la première est gardée. */
   | "conflicting_key";
 
@@ -98,6 +103,8 @@ const BROKEN_END = /[\p{L}\p{N},;\-\u2010\u00AD]$/u;
 // Balisage « markdown » : ligne de titre (« # », « ## », « ### » puis une espace) ou de citation (« > »).
 const MARKDOWN_BLOCK_START = /^(?:#{1,3}[ \t]|>)/;
 const MARKDOWN_HEADING_START = /^#{1,3}[ \t]/;
+// Ligne d'un tableau : elle tient sur sa ligne, rien ne s'y recolle et rien ne la prolonge.
+const MARKDOWN_TABLE_ROW = /^\s*\|/;
 const lastLineOf = (text: string): string => text.slice(Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1);
 // Mot coupé sous une emphase que la consigne fait fermer en fin de page : « **снаря-** ». L'astérisque
 // échappé (« \* ») n'est pas une marque : il suit une barre oblique, pas le trait d'union.
@@ -132,7 +139,7 @@ export function joinTexts(previous: string, next: string, joiner: string, markup
   if (previous === "" || next === "") return { previous, separator: "" };
   if (markup !== "markdown") return glue(previous, next, false) ?? { previous, separator: joiner };
   const last = lastLineOf(previous);
-  if (MARKDOWN_HEADING_START.test(last)) return { previous, separator: "\n" };
+  if (MARKDOWN_HEADING_START.test(last) || MARKDOWN_TABLE_ROW.test(last) || MARKDOWN_TABLE_ROW.test(next)) return { previous, separator: "\n" };
   if (MARKDOWN_BLOCK_START.test(next)) {
     const resumed = last.startsWith(">") && next.startsWith(">") ? glue(previous, next.slice(1).replace(/^[ \t]+/, ""), true) : null;
     // Le texte de reprise sans sa marque « > », même quand le mot lui-même n'a pas d'autre marque à perdre.
@@ -169,7 +176,8 @@ const PARAGRAPH = "\n";
 const joinSegment = (previous: string, next: string, joiner: string, markup: AssemblyRules["markup"], fresh: boolean) =>
   (fresh ? { previous, separator: previous === "" || next === "" ? "" : PARAGRAPH } as Joined : joinTexts(previous, next, joiner, markup));
 /** Le texte s'arrête au milieu d'une phrase ou d'un mot ; avec le balisage, une emphase fermée à la fin ne le cache pas. */
-const isBroken = (text: string, markup: AssemblyRules["markup"]) => BROKEN_END.test(markup === "markdown" ? text.replace(TRAILING_EMPHASIS, "") : text);
+const isBroken = (text: string, markup: AssemblyRules["markup"]) =>
+  !(markup === "markdown" && MARKDOWN_TABLE_ROW.test(lastLineOf(text))) && BROKEN_END.test(markup === "markdown" ? text.replace(TRAILING_EMPHASIS, "") : text);
 
 /** Ajoute au bloc le texte d'un segment, avec sa page de provenance. */
 function append(block: Block, page: AssemblyPage, text: string, joiner: string, markup?: AssemblyRules["markup"], fresh = false): void {
@@ -219,6 +227,7 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
   const extraFields = rules.extraTextFields ?? [];
   const markup = rules.markup;
   const untilClosed = rules.openUntilClosed === true && closingFields.length > 0;
+  const startFields = rules.startFields ?? [];
   // Champs gardés avec le bloc : les champs clés, puis ceux qui n'entrent pas dans son titre.
   const keptFields = [...rules.keyFields, ...(rules.extraKeyFields ?? []).filter((field) => !rules.keyFields.includes(field))];
   const blocks: Block[] = [];
@@ -290,7 +299,12 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
         return;
       }
 
-      if (untilClosed && !continues && !headed && current && !closed) {
+      // Un texte titré, qui ne se dit pas « suite », après un segment qui dit son texte terminé : un autre
+      // texte commence (annexe sans numéro d'ordre). Après une page manquante, on ne sait pas ce qui précède.
+      const announced = index === 0 ? before : tail;
+      const starts = announced?.next === false && startFields.some((field) => keyOf(segment[field]) !== null);
+
+      if (untilClosed && !continues && !headed && current && !closed && !starts) {
         // Bloc encore ouvert : le segment en fait partie, quoi qu'il dise. La page manquante reste signalée.
         if (index === 0 && gap) mark(current, flag("missing_page", gap));
         // Rien n'annonçait de suite : le rattachement est signalé, une fois par page (un texte étranger
@@ -329,6 +343,11 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
           if (!headed) mark(block, flag("no_continuation_after_break", page));
         }
       }
+      // Un texte titré ouvre son bloc après un ordre resté sans fin : l'un est peut-être coupé, l'autre un intertitre.
+      if (untilClosed && starts && !headed && current && !closed && Object.values(current.heading).some((value) => value !== null)) {
+        mark(current, flag("title_before_end", page));
+        mark(block, flag("title_before_end", page));
+      }
       append(block, page, text, joiner, markup);
       appendExtras(block, segment, page);
       merge(block, values, page);
@@ -343,7 +362,12 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
   // segment qui annonce une suite que rien ne donne est inachevé.
   if (gap && current) mark(current, flag("missing_page", gap));
   else if (current && tail?.next === true) mark(current, flag("unfinished", tail.page));
-  for (const block of blocks) block.title = rules.keyFields.map((field) => block.key[field] ?? null).filter((value) => value !== null).join(" · ");
+  // Nom du bloc : ses champs clés ; sans en-tête (texte annexe), son champ de départ (le titre) vient d'abord.
+  for (const block of blocks) {
+    const headed = Object.values(block.heading).some((value) => value !== null);
+    const start = headed ? null : startFields.map((field) => block.key[field] ?? null).find((value) => value !== null) ?? null;
+    block.title = [start, ...rules.keyFields.map((field) => block.key[field] ?? null)].filter((value) => value !== null).join(" · ");
+  }
   return blocks;
 }
 

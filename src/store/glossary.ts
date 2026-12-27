@@ -183,10 +183,10 @@ export function createGlossaryStore(ctx: GlossaryContext): LocalGlossary {
     match(profileId, text) {
       if (!profiles.has(profileId)) return null;
       const { rows } = merged(profileId);
-      return matchGlossary(rows, text).map((match) => {
-        const row = rows.find((candidate) => candidate.source === match.source)!;
-        return { ...match, origin: row.origin, targets: row.targets };
-      });
+      // Une entrée désactivée est montrée, mais ne cache jamais celle que la traduction emploiera à sa place.
+      const active = matchGlossary(rows.filter((row) => row.origin !== "disabled"), text);
+      return rows.flatMap((row) => (row.origin === "disabled" ? matchGlossary([row], text) : active.filter((match) => match.source === row.source))
+        .map((match) => ({ ...match, origin: row.origin, targets: row.targets })));
     },
   };
 }

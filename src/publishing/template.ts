@@ -150,13 +150,19 @@ function partErrors(part: unknown, where: string, rules: AssemblyRules, fields: 
   return [`${where} : type inconnu (attendu : text, separator, heading, line, details)`];
 }
 
+const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const MAX_SLUG = 200;
+
 function categoryErrors(categories: unknown, where: string): string[] {
   if (!Array.isArray(categories)) return [`${where} : une liste est attendue`];
   const names: string[] = [];
   return categories.flatMap((category, index) => {
     const valid = (value: unknown) => typeof value === "string" && value.trim() !== "" && value.length <= MAX_TEMPLATE && !/\p{Cc}/u.test(value);
-    if (!isObject(category) || !valid(category.name) || Object.keys(category).some((key) => key !== "name" && key !== "parent")) {
-      return [`${where}/${index} : une rubrique porte un nom (« name ») et, au besoin, celui de sa rubrique mère (« parent »)`];
+    if (!isObject(category) || !valid(category.name) || Object.keys(category).some((key) => !["name", "parent", "slug"].includes(key))) {
+      return [`${where}/${index} : une rubrique porte un nom (« name ») et, au besoin, celui de sa rubrique mère (« parent ») et son identifiant dans les adresses (« slug »)`];
+    }
+    if (category.slug !== undefined && !(typeof category.slug === "string" && category.slug.length <= MAX_SLUG && SLUG.test(category.slug))) {
+      return [`${where}/${index}/slug : lettres latines minuscules, chiffres et tirets attendus (« ordres-du-jour »)`];
     }
     const errors = category.parent !== undefined && !names.includes(category.parent as string)
       ? [`${where}/${index} : la rubrique mère « ${String(category.parent)} » doit être nommée avant elle dans la liste`] : [];
@@ -439,6 +445,8 @@ export function renderArticle(template: PublishTemplate, rules: AssemblyRules, l
   if (unique.length > 0 || title === null || "blocker" in title || date === null) return { ok: false, blockers: unique };
   const content = html.join("\n");
   const titleHtml = escapeText(title.text);
-  const sha256 = createHash("sha256").update(JSON.stringify([titleHtml, content, date, declared.categories])).digest("hex");
+  // Le slug désigne la même rubrique : le déclarer ne fait pas passer les articles envoyés pour modifiés.
+  const named = declared.categories.map(({ slug: _slug, ...category }) => category);
+  const sha256 = createHash("sha256").update(JSON.stringify([titleHtml, content, date, named])).digest("hex");
   return { ok: true, article: { title: title.text, titleHtml, html: content, date, categories: declared.categories, parts, sha256 } };
 }

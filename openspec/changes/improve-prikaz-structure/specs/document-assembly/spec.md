@@ -27,6 +27,14 @@ Quand le profil le déclare, le système SHALL rattacher au bloc courant tout se
 - **WHEN** un segment avec en-tête arrive alors que le bloc courant n'a reçu aucun champ de fin
 - **THEN** il ouvre un nouveau bloc, et le bloc précédent est marqué incertain avec un motif qui le dit
 
+#### Scenario: Texte titré après un texte terminé
+- **WHEN** un segment sans en-tête porte un champ de départ (`startFields`), ne se dit pas « suite », et que le segment d'avant dit son texte terminé
+- **THEN** il ouvre son propre bloc, dont le nom commence par ce champ
+
+#### Scenario: Texte titré après un ordre sans fin
+- **WHEN** ce segment suit un bloc qui a un en-tête et n'a reçu aucun champ de fin
+- **THEN** les deux blocs sont signalés (`title_before_end`) avec la page du texte titré
+
 #### Scenario: Page manquante
 - **WHEN** une page manque entre un bloc ouvert et un segment sans en-tête
 - **THEN** le segment est rattaché au bloc, et le bloc est marqué incertain pour la page manquante

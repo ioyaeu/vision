@@ -83,6 +83,8 @@ const MANIFEST_SCHEMA: JsonSchema = {
         joiner: { type: "string", maxLength: MAX_JOINER_CHARS },
         // Seul un en-tête ouvre un bloc tant que le bloc courant n'est pas clos par un champ de fin.
         openUntilClosed: { type: "boolean" },
+        // Champs dont la présence ouvre un bloc sans en-tête, quand rien n'annonçait de suite.
+        startFields: { type: "array", items: { type: "string", minLength: 1 }, uniqueItems: true },
         // Balisage des textes des segments : un sous-ensemble fermé de Markdown, converti à la publication.
         markup: { enum: ["markdown"] },
         // Champ gardé avec le bloc, montré à la fin d'un texte du bloc : { "text": "signature" }.
@@ -215,6 +217,7 @@ function loadProfile(dir: string, id: string): Profile {
         ...assembly.keyFields.map((field) => fieldError(schema, field, "/assembly/keyFields")),
         ...(assembly.headingFields ?? []).map((field) => fieldError(schema, field, "/assembly/headingFields")),
         ...(assembly.closingFields ?? []).map((field) => fieldError(schema, field, "/assembly/closingFields")),
+        ...(assembly.startFields ?? []).map((field) => fieldError(schema, field, "/assembly/startFields")),
         ...(assembly.extraTextFields ?? []).map((field) => fieldError(schema, field, "/assembly/extraTextFields", "string")),
         ...(assembly.extraKeyFields ?? []).map((field) => fieldError(schema, field, "/assembly/extraKeyFields")),
         ...Object.entries(assembly.endFields ?? {}).flatMap(([text, field]) => [

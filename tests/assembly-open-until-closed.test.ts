@@ -435,3 +435,143 @@ describe("endFields : champ du bloc montré à la fin d'un texte", () => {
     assert.throws(() => load({ endFields: { text: 3 } }), /endFields/);
   });
 });
+
+describe("startFields : un texte titré que rien n'annonçait ouvre son bloc", () => {
+  const START: AssemblyRules = { ...OPEN, startFields: ["title"] };
+  // Deux textes annexes sans numéro d'ordre : le premier n'a ni date ni lieu, le second commence sur la même page.
+  const ANNEXES = () => pages(
+    [{ title: "Программа", text: "1. Первый пункт.", continues_next: true }],
+    [
+      { text: "2. Второй пункт.", continues_previous: true },
+      { title: "О роверах", text: "Дорогие друзья!", continues_next: true },
+    ],
+    [{ text: "Конец письма.\n14 июня 1924 г.", continues_previous: true, date: "14/06/1924" }],
+  );
+
+  test("sans la règle, le second texte est rattaché au premier et signalé (comportement inchangé)", () => {
+    const blocks = assemble(OPEN, ANNEXES());
+    assert.equal(blocks.length, 1);
+    assert.deepEqual(reasons(blocks[0]!), ["attached_without_continuation@1", "conflicting_key@1"]);
+  });
+
+  test("avec la règle, le second texte ouvre son bloc, sans signalement de part ni d'autre", () => {
+    const blocks = assemble(START, ANNEXES());
+    assert.deepEqual(blocks.map((block) => block.key.title), ["Программа", "О роверах"]);
+    assert.deepEqual(blocks.map((block) => block.id), ["j100-s1", "j101-s2"]);
+    assert.match(blocks[0]!.text, /^1\. Первый пункт\.\s2\. Второй пункт\.$/u);
+    assert.match(blocks[1]!.text, /^Дорогие друзья!\sКонец письма\.\n14 июня 1924 г\.$/u);
+    assert.match(blocks[1]!.extraTexts!.text_old!.text, /^Дорогиѣ друзья!/u);
+    assert.equal(blocks[1]!.key.date, "14/06/1924");
+    assert.equal(blocks[0]!.key.date, null);
+    assert.deepEqual(blocks.flatMap(reasons), []);
+  });
+
+  test("en tête de page aussi, quand la page précédente dit que son texte est terminé", () => {
+    const blocks = assemble(START, pages(
+      [{ title: "Программа", text: "Весь текст." }],
+      [{ title: "О роверах", text: "Дорогие друзья!" }],
+    ));
+    assert.deepEqual(blocks.map((block) => block.key.title), ["Программа", "О роверах"]);
+    assert.deepEqual(blocks.flatMap(reasons), []);
+  });
+
+  test("ordre numéroté sans date, lieu ni signature : le texte titré ouvre son bloc, et les deux sont signalés", () => {
+    // Même page : le premier texte, comme la consigne le veut, ne continue pas. Un intertitre pris pour un titre
+    // couperait l'ordre : ni la partie restée ni la partie détachée ne passent sans alerte.
+    const same = assemble(START, pages([
+      { number: "№ 7", title: "О лагере", text: "Лагерь открывается в июле." },
+      { title: "Снаряжение", text: "Каждому иметь котелок.\n5 июня 1925 г.", date: "05/06/1925" },
+    ]));
+    assert.deepEqual(same.map((block) => block.key.title), ["О лагере", "Снаряжение"]);
+    assert.deepEqual(same.map(reasons), [["title_before_end@0"], ["title_before_end@0"]]);
+    const next = assemble(START, pages([{ number: "№ 9", text: "Общие положения." }], [{ title: "Раздел второй", text: "Пункт второй.", date: "03/05/1930" }]));
+    assert.deepEqual(next.map(reasons), [["title_before_end@1"], ["title_before_end@1"]]);
+    // L'ordre clos par sa date : rien à signaler.
+    const closed = assemble(START, pages([{ number: "№ 9", text: "Общие положения.", date: "01/05/1930" }, { title: "О роверах", text: "Письмо." }]));
+    assert.deepEqual(closed.map(reasons), [[], []]);
+  });
+
+  test("un intertitre lu comme un titre reste dans l'ordre quand une suite était annoncée", () => {
+    const blocks = assemble(START, pages(
+      [{ number: "№ 50", title: "О лагере", text: "Вводная часть.", continues_next: true }],
+      [{ title: "Раздел второй", text: "Пункт второй.\n3 мая 1930 г.", date: "03/05/1930" }],
+    ));
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0]!.key.title, "О лагере");
+  });
+
+  test("un passage sans titre que rien n'annonçait reste rattaché et signalé", () => {
+    const blocks = assemble(START, pages(
+      [{ number: "№ 50", text: "Вводная часть." }, { text: "Оглавление." }],
+    ));
+    assert.equal(blocks.length, 1);
+    assert.deepEqual(reasons(blocks[0]!), ["attached_without_continuation@0"]);
+  });
+
+  test("après une page manquante, le texte titré reste rattaché : on ne sait pas ce qui précède", () => {
+    const blocks = assemble(START, pages(
+      [{ number: "№ 50", text: "Вводная часть." }],
+      null,
+      [{ title: "О роверах", text: "Дорогие друзья!" }],
+    ));
+    assert.equal(blocks.length, 1);
+    assert.ok(reasons(blocks[0]!).includes("missing_page@1"));
+  });
+
+  test("un bloc sans en-tête porte son titre dans son nom ; un ordre numéroté garde le sien", () => {
+    const blocks = assemble(START, [...ANNEXES(), ...pages([{ number: "№ 51", title: "О лагере", text: "Текст.", date: "04/05/1930" }]).map((page) => ({ ...page, pageIndex: 3, jobId: 103 }))]);
+    assert.deepEqual(blocks.map((block) => block.title), ["Программа", "О роверах · 14/06/1924", "№ 51 · 04/05/1930"]);
+    // Sans la règle, le nom reste celui des champs clés.
+    assert.deepEqual(assemble(OPEN, ANNEXES()).map((block) => block.title), ["14/06/1924"]);
+  });
+
+  test("le profil prikaz emploie la règle sur le titre", () => {
+    const profile = loadProfiles(join(import.meta.dirname, "..", "profiles")).get("prikaz")!;
+    assert.deepEqual(profile.assembly?.startFields, ["title"]);
+  });
+
+  test("un champ de départ inconnu du schéma est refusé au chargement", () => {
+    const dir = mkdtempSync(join(tmpdir(), "vision-start-"));
+    try {
+      const source = join(import.meta.dirname, "..", "profiles", "prikaz");
+      mkdirSync(join(dir, "prikaz"));
+      for (const file of ["schema.json", "prompt.md", "translate-fr.md", "translate-en.md", "labels.json", "glossary.json"]) {
+        writeFileSync(join(dir, "prikaz", file), readFileSync(join(source, file)));
+      }
+      const manifest = JSON.parse(readFileSync(join(source, "profile.json"), "utf8"));
+      manifest.assembly.startFields = ["absent"];
+      writeFileSync(join(dir, "prikaz", "profile.json"), JSON.stringify(manifest));
+      assert.throws(() => loadProfiles(dir), /startFields/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("tableaux : la jointure des pages ne touche pas aux lignes d'un tableau", () => {
+  const MD: AssemblyRules = { ...OPEN, markup: "markdown" };
+  test("un tableau qui continue sur la page suivante : ses lignes se suivent, rien n'est recollé", () => {
+    assert.deepEqual(joinTexts("| 20 пон. | столяр-", "| ное дело | Читальня |", " ", "markdown"), { previous: "| 20 пон. | столяр-", separator: "\n" });
+    assert.deepEqual(joinTexts("| a | b |", "| c | d |", " ", "markdown"), { previous: "| a | b |", separator: "\n" });
+  });
+
+  test("texte après un tableau, tableau après un texte : chacun sur sa ligne, même après un mot coupé", () => {
+    assert.deepEqual(joinTexts("Текст.\n| a | b", "и т. д.", " ", "markdown"), { previous: "Текст.\n| a | b", separator: "\n" });
+    assert.deepEqual(joinTexts("Расписание сле-", "| a | b |", " ", "markdown"), { previous: "Расписание сле-", separator: "\n" });
+    // Une ligne de tableau décalée par des espaces reste une ligne de tableau, comme pour l'analyse.
+    assert.deepEqual(joinTexts("| a | b |\n  | c | d |", "Явка обязательна.", " ", "markdown"), { previous: "| a | b |\n  | c | d |", separator: "\n" });
+    // Sans le balisage, une barre n'a pas de sens particulier.
+    assert.deepEqual(joinTexts("сле-", "дующее | a", " "), { previous: "сле", separator: "" });
+  });
+
+  test("une page qui finit sur une ligne de tableau sans barre finale n'est pas une phrase coupée", () => {
+    const blocks = assemble(MD, pages(
+      [{ number: "№ 67", text: "# Часы сборов\n| Число | 3 — 4\n| 20 пон. | столярное дело", continues_next: true }],
+      [{ text: "| 21 втор. | выпиливание |\nи т. д.\n9 ноября 1921 г.", date: "09/11/1921", continues_previous: true }],
+    ));
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0]!.text, "# Часы сборов\n| Число | 3 — 4\n| 20 пон. | столярное дело\n| 21 втор. | выпиливание |\nи т. д.\n9 ноября 1921 г.");
+    assert.deepEqual(reasons(blocks[0]!), []);
+    assert.deepEqual(parseMarkdown(blocks[0]!.text).map((block) => block.type), ["heading", "table", "paragraph", "paragraph"]);
+  });
+});

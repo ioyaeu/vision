@@ -109,9 +109,12 @@ export interface WordPressClient {
   listCategories(sitePath: string, signal?: AbortSignal): Promise<{ name: string; parent?: string }[]>;
   /** Compte reconnu sur ce site et ses rôles ; rien n'est écrit. */
   me(sitePath: string, signal?: AbortSignal): Promise<{ name: string; roles: string[] }>;
-  /** Rubrique de ce nom exact (casse ignorée) sous cette rubrique mère (0 : à la racine) ; null si elle n'existe pas. */
-  findCategory(sitePath: string, name: string, parentId: number, signal?: AbortSignal): Promise<number | null>;
-  createCategory(sitePath: string, name: string, parentId: number, signal?: AbortSignal): Promise<number>;
+  /**
+   * Rubrique sous cette rubrique mère (0 : à la racine) : celle qui porte ce slug, s'il est donné, sinon celle
+   * de ce nom exact (casse ignorée) ; null si elle n'existe pas.
+   */
+  findCategory(sitePath: string, name: string, parentId: number, slug?: string, signal?: AbortSignal): Promise<number | null>;
+  createCategory(sitePath: string, name: string, parentId: number, slug?: string, signal?: AbortSignal): Promise<number>;
   /** null : l'article n'existe pas (ou plus) sur le site. */
   getPost(sitePath: string, id: number, signal?: AbortSignal): Promise<RemotePost | null>;
   /** Toujours en brouillon, commentaires et rétroliens fermés. */
@@ -370,16 +373,20 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
       return { name: typeof value.name === "string" ? value.name.replace(/\p{Cc}/gu, " ").slice(0, 100) : "", roles };
     },
 
-    async findCategory(sitePath, name, parentId, signal) {
-      const value = await call("GET", address(sitePath, "wp/v2/categories", { search: name, per_page: 100, _fields: "id,name,parent" }), undefined, signal);
-      if (!Array.isArray(value)) throw invalid("rubriques");
-      const found = value.find((category) => isObject(category) && typeof category.id === "number" && typeof category.name === "string" &&
-        sameName(decodeEntities(category.name), name) && (category.parent ?? 0) === parentId);
-      return found ? (found as { id: number }).id : null;
+    async findCategory(sitePath, name, parentId, slug, signal) {
+      const search = async (query: Record<string, string>, same: (category: Record<string, unknown>) => boolean): Promise<number | null> => {
+        const value = await call("GET", address(sitePath, "wp/v2/categories", { ...query, per_page: 100, _fields: "id,name,slug,parent" }), undefined, signal);
+        if (!Array.isArray(value)) throw invalid("rubriques");
+        const found = value.find((category) => isObject(category) && typeof category.id === "number" && (category.parent ?? 0) === parentId && same(category));
+        return found ? (found as { id: number }).id : null;
+      };
+      // Le slug déclaré d'abord : il ne change pas quand la rubrique est renommée sur le site.
+      const known = slug === undefined ? null : await search({ slug }, (category) => category.slug === slug);
+      return known ?? await search({ search: name }, (category) => typeof category.name === "string" && sameName(decodeEntities(category.name), name));
     },
 
-    async createCategory(sitePath, name, parentId, signal) {
-      const value = await call("POST", address(sitePath, "wp/v2/categories"), { name, ...(parentId > 0 && { parent: parentId }) }, signal);
+    async createCategory(sitePath, name, parentId, slug, signal) {
+      const value = await call("POST", address(sitePath, "wp/v2/categories"), { name, ...(slug !== undefined && { slug }), ...(parentId > 0 && { parent: parentId }) }, signal);
       if (!isObject(value) || typeof value.id !== "number") throw invalid("rubrique");
       return value.id;
     },

@@ -168,7 +168,7 @@ function patternOf(spelling: string): RegExp | null {
   let pattern = patterns.get(spelling);
   if (pattern === undefined) {
     const words = wordsOf(spelling);
-    pattern = words.length === 0 ? null : new RegExp(`(?<!\\p{L})${words.map(wordPattern).join("[\\s\\-\\u2010]+")}(?!\\p{L})`, "u");
+    pattern = words.length === 0 ? null : new RegExp(`(?<!\\p{L})${words.map(wordPattern).join("[\\s\\-\\u2010]+")}(?!\\p{L})`, "gu");
     // Cache plafonné : le motif le moins récemment employé cède sa place.
     if (patterns.size >= MAX_PATTERNS) patterns.delete(patterns.keys().next().value!);
   } else patterns.delete(spelling);
@@ -179,11 +179,59 @@ function patternOf(spelling: string): RegExp | null {
 /** Nombre de motifs gardés (pour les essais). */
 export const patternCacheSize = () => patterns.size;
 
-/** Passage du texte (déjà plié) où la graphie figure, casse ignorée ; null si elle n'y figure pas. */
-const found = (spelling: string, folded: string): string | null => patternOf(spelling)?.exec(folded)?.[0] ?? null;
+interface Recognised { entry: GlossaryEntry; spelling: string; passage: string }
 
-/** Graphies de l'entrée présentes dans le texte, le terme d'abord. */
-const present = (entry: GlossaryEntry, folded: string) => spellings(entry).filter((spelling) => found(spelling, folded) !== null);
+/** Longueur d'une graphie ou d'un passage, ses mots séparés d'une seule espace. */
+const lengthOf = (text: string) => wordsOf(text).join(" ").length;
+
+/**
+ * Graphies reconnues dans le texte (déjà plié), entrées et graphies dans l'ordre du glossaire, avec le premier
+ * passage qui vaut pour chacune. Quand plusieurs entrées reconnaissent exactement le même passage, seule vaut
+ * celle dont une graphie en est la plus proche par la longueur : « роверинг » est le terme « роверинг », pas
+ * « ровер » suivi d'une terminaison ; « суд » reste « суд », pas « судья ». À égale distance, toutes valent.
+ * Un terme composé ne tait pas le terme simple qu'il contient : leurs passages diffèrent.
+ * Les passages ne sont pas gardés : la recherche d'une graphie s'arrête au premier qui vaut pour elle.
+ */
+function recognise(glossary: readonly GlossaryEntry[], folded: string): Recognised[] {
+  const all = glossary.flatMap((entry, index) => spellings(entry).map((spelling) => ({ index, entry, spelling, size: lengthOf(spelling), initial: wordsOf(spelling)[0]?.[0] })));
+  // Un motif commence toujours par la première lettre de sa graphie : seules celles-là peuvent couvrir un passage.
+  const rivals = Map.groupBy(all, (item) => item.initial);
+  /** Entrées qui l'emportent pour un passage, par texte de passage : deux occurrences du même mot se décident pareil. */
+  const winners = new Map<string, Set<number>>();
+  const winnersOf = (passage: string): Set<number> => {
+    let found = winners.get(passage);
+    if (!found) {
+      const size = lengthOf(passage);
+      let nearest = Infinity;
+      found = new Set();
+      for (const rival of rivals.get(passage[0]) ?? []) {
+        const distance = Math.abs(size - rival.size);
+        if (distance > nearest) continue;
+        const pattern = patternOf(rival.spelling)!;
+        pattern.lastIndex = 0;
+        const match = pattern.exec(passage);
+        if (match === null || match.index !== 0 || match[0].length !== passage.length) continue;
+        if (distance < nearest) found.clear();
+        nearest = distance;
+        found.add(rival.index);
+      }
+      winners.set(passage, found);
+    }
+    return found;
+  };
+  return all.flatMap(({ index, entry, spelling }) => {
+    const pattern = patternOf(spelling);
+    // Le motif est partagé (cache) : sa position est reposée avant chaque recherche.
+    for (let from = 0; pattern !== null;) {
+      pattern.lastIndex = from;
+      const passage = pattern.exec(folded)?.[0];
+      if (passage === undefined) break;
+      from = pattern.lastIndex;
+      if (winnersOf(passage).has(index)) return [{ entry, spelling, passage }];
+    }
+    return [];
+  });
+}
 
 /**
  * Lignes utiles à la traduction de ce texte vers cette langue : pour chaque entrée qui a une cible, une
@@ -191,26 +239,23 @@ const present = (entry: GlossaryEntry, folded: string) => spellings(entry).filte
  */
 export function applicableGlossary(glossary: readonly GlossaryEntry[] | undefined, language: string, text: string): GlossaryLine[] {
   const folded = fold(text);
-  return (glossary ?? []).flatMap((entry) => {
+  return recognise(glossary ?? [], folded).flatMap(({ entry, spelling }) => {
     const target = Object.hasOwn(entry.targets, language) ? entry.targets[language] : undefined;
     if (target === undefined) return [];
-    return present(entry, folded).map((source) => ({ source, target, ...(entry.note !== undefined && entry.note.trim() !== "" && { note: entry.note }) }));
+    return [{ source: spelling, target, ...(entry.note !== undefined && entry.note.trim() !== "" && { note: entry.note }) }];
   });
 }
 
 /** Graphies du glossaire présentes dans le texte mais sans équivalent fixé pour cette langue : le modèle les traduit librement. */
 export function unsetGlossary(glossary: readonly GlossaryEntry[] | undefined, language: string, text: string): string[] {
   const folded = fold(text);
-  return (glossary ?? []).flatMap((entry) => (Object.hasOwn(entry.targets, language) ? [] : present(entry, folded)));
+  return recognise(glossary ?? [], folded).flatMap(({ entry, spelling }) => (Object.hasOwn(entry.targets, language) ? [] : [spelling]));
 }
 
 /** Essai de reconnaissance : entrées reconnues dans le texte, quelle que soit la langue, avec la graphie trouvée et le passage du texte. */
 export function matchGlossary(glossary: readonly GlossaryEntry[] | undefined, text: string): GlossaryMatch[] {
   const folded = fold(text);
-  return (glossary ?? []).flatMap((entry) => spellings(entry).flatMap((spelling) => {
-    const passage = found(spelling, folded);
-    return passage === null ? [] : [{ source: entry.source, found: spelling, text: passage }];
-  }));
+  return recognise(glossary ?? [], folded).map(({ entry, spelling, passage }) => ({ source: entry.source, found: spelling, text: passage }));
 }
 
 /** Glossaire au format du fichier d'un profil (glossary.json) : une entrée par ligne. */

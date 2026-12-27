@@ -654,3 +654,26 @@
   border-inline-start: 3px solid var(--divider);
   color: var(--text-secondary);
 }
+
+/* Tableau d'un texte mis en forme : défile en largeur plutôt que de déborder ; filets fins. */
+.md__table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: var(--text-small, 0.875rem);
+}
+
+.md__table th,
+.md__table td {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--divider);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+
+.md__table th {
+  font-weight: 600;
+  background: var(--surface, transparent);
+}

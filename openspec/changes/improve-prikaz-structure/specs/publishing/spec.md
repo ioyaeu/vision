@@ -11,6 +11,14 @@ Pour un profil qui déclare ses textes en Markdown, le système SHALL convertir 
 - **WHEN** des lignes de citation se suivent
 - **THEN** elles forment un seul bloc de citation, un paragraphe par ligne
 
+#### Scenario: Tableau
+- **WHEN** des lignes qui se suivent commencent par « | »
+- **THEN** elles forment un tableau, une ligne de tirets fait de la ligne d'avant l'en-tête d'un tableau qui commence là, et une ligne vide termine le tableau
+
+#### Scenario: Case étendue
+- **WHEN** une case est suivie de barres collées, ou qu'une ligne a moins de cases que la plus longue
+- **THEN** la case couvre les colonnes correspondantes, et aucun texte n'est perdu
+
 #### Scenario: Liste
 - **WHEN** un texte porte une liste numérotée en chiffres romains, en chiffres arabes ou en lettres
 - **THEN** chaque élément est un paragraphe qui garde sa marque telle qu'elle est écrite

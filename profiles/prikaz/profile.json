@@ -1,5 +1,5 @@
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "settings": {
     "timeoutMs": 900000,
     "textField": "text",
@@ -45,6 +45,9 @@
       }
     },
     "openUntilClosed": true,
+    "startFields": [
+      "title"
+    ],
     "markup": "markdown",
     "endFields": {
       "text": "signature",
@@ -140,7 +143,8 @@
         ],
         "categories": [
           {
-            "name": "Приказы"
+            "name": "Приказы",
+            "slug": "prikaz"
           }
         ]
       },
@@ -164,7 +168,8 @@
         ],
         "categories": [
           {
-            "name": "Prikazy"
+            "name": "Prikazy",
+            "slug": "prikazy"
           }
         ]
       },
@@ -188,7 +193,8 @@
         ],
         "categories": [
           {
-            "name": "Prikazy"
+            "name": "Prikazy",
+            "slug": "prikazy"
           }
         ]
       }

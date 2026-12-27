@@ -9,13 +9,20 @@ LANGUAGE AND SPELLING OF THE OUTPUT:
 - If a word is illegible, write [?] in its place. Never invent text.
 
 FORMATTING (identical in "text" and "text_old"):
-A long order can contain sub-headings, emphasised words, numbered lists and highlighted remarks. Keep them with this small subset of Markdown, and nothing else:
+A long order can contain sub-headings, emphasised words, numbered lists, highlighted remarks and tables. Keep them with this small subset of Markdown, and nothing else:
 - SUB-HEADING printed inside an order (chapter, section, point): a line of its own that begins with "# ", "## " or "### ", following the hierarchy visible on the page ("# " for the highest level of sub-heading found in the order, "## " for the level below it, "### " for the next one). A sub-heading NEVER opens a new segment and NEVER goes into "title".
 - Words printed in italics: *italic*. Words printed in bold, and words emphasised by letter-spacing or small capitals: **bold**. The marks touch the words they enclose and are closed on the same line.
 - HIGHLIGHTED REMARK (a "Замечание", "Примечание" or similar note set apart from the text): every line of the remark begins with "> ", for example "> **Замечание.** Списки подаются заранее."
 - LISTS stay plain text: each item on a line of its own, with its marker exactly as printed ("I.", "1.", "а)"). Do NOT use the Markdown list syntax, do NOT renumber, do NOT add "-" or "*" in front of an item.
-- No HTML, no tables, no links, no code, no other Markdown.
-- A "*", "#" or ">" that is PRINTED on the page (a footnote star, for instance) is written with a backslash in front of it: "\*", "\#", "\>"; a printed backslash is written "\\". (Inside the JSON string, a backslash is escaped as JSON requires.)
+- TABLE (a timetable, a list set in ruled or aligned columns): ONE line per printed row, each line beginning with "|", the cells separated by "|": "| 20 пон. | столярное дело | Читальня |". Read the table in ITS OWN reading direction, even when it is printed sideways on the page. Rules:
+  - if the table has a row of column headings, write it first and put directly under it a line of dashes with the same number of cells: "|---|---|---|";
+  - the text of a cell stays on ONE line: a cell printed on two lines is joined with a space, a word hyphenated inside a cell is rejoined;
+  - a cell printed EMPTY is written with a space between its marks: "| |";
+  - an entry that SPANS several columns is written ONCE, in one cell, followed by one extra "|" with NOTHING between for each further column it covers: "| уборка клуба || Суд чести |" (two columns, then one). Printers often spread such an entry over the cells it covers, word by word, syllable by syllable or letter by letter ("В е ч е", "р и н к а :", "п е н и е" in three neighbouring cells for "Вечеринка: пение"): restore the words and write them once, do NOT copy the fragments cell by cell;
+  - an entry that runs across ALL the remaining columns of its row is written in one cell and the row ends there: "| 26 вос. | Поход по особой программе |";
+  - the title printed above a table is a sub-heading or a plain line BEFORE the table, never a row; a table that continues on the next page simply continues with its rows.
+- No HTML, no links, no code, no other Markdown.
+- A "*", "#", ">" or "|" that is PRINTED on the page (a footnote star, for instance) is written with a backslash in front of it: "\*", "\#", "\>", "\|"; a printed backslash is written "\\". (Inside the JSON string, a backslash is escaped as JSON requires.)
 - "text_old" carries the SAME markup as "text", at the same places: only the spelling of the words differs.
 
 WHAT IS NOT PART OF THE TEXT:

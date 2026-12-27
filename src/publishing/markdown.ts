@@ -3,9 +3,9 @@
 // et ce qui part sur le site ont la même structure. Ici, l'arbre devient du HTML.
 //
 // Sûreté : le texte ne passe dans la sortie que par escapeText ; les seules balises écrites sont celles de
-// ce fichier, sans attribut. Aucune entrée n'est une erreur : un Markdown mal formé reste du texte.
+// ce fichier, sans attribut — sauf l'étendue d'une case de tableau (colspan), un entier calculé ici. Aucune entrée n'est une erreur : un Markdown mal formé reste du texte.
 import { parseInline, parseMarkdown } from "../../web/assets/js/lib/markdown.js";
-import type { InlineNode } from "../../web/assets/js/lib/markdown.js";
+import type { InlineNode, TableCell } from "../../web/assets/js/lib/markdown.js";
 import { escapeText } from "./escape.ts";
 
 /**
@@ -21,13 +21,23 @@ const inlineHtml = (nodes: InlineNode[]): string =>
 /** Italique, gras et échappements d'une ligne ; le reste est échappé. Toute balise ouverte est fermée, dans l'ordre. */
 export const markdownInline = (line: string): string => inlineHtml(parseInline(line));
 
+/** Étendue la plus grande qu'un navigateur accepte pour une case. */
+const MAX_SPAN = 1000;
+
+/** Ligne d'un tableau : ses cases, l'étendue écrite quand elle dépasse une colonne. */
+const rowHtml = (tag: "th" | "td", cells: TableCell[]): string =>
+  `<tr>${cells.map((cell) => `<${tag}${Number.isInteger(cell.span) && cell.span > 1 ? ` colspan="${Math.min(cell.span, MAX_SPAN)}"` : ""}>${inlineHtml(cell.children)}</${tag}>`).join("")}</tr>`;
+
 /**
  * Blocs HTML d'un texte, dans l'ordre : un titre, une citation (les lignes « > » qui se suivent, un
- * paragraphe par ligne) ou un paragraphe par ligne non vide. Un texte sans marque rend exactement les
+ * paragraphe par ligne), un tableau (les lignes « | » qui se suivent) ou un paragraphe par ligne non vide. Un texte sans marque rend exactement les
  * paragraphes échappés d'avant.
  */
 export function markdownBlocks(text: string): string[] {
   return parseMarkdown(text).map((block) => {
+    if (block.type === "table") {
+      return `<table>${block.head ? `<thead>${rowHtml("th", block.head)}</thead>` : ""}${block.rows.length > 0 ? `<tbody>${block.rows.map((row) => rowHtml("td", row)).join("")}</tbody>` : ""}</table>`;
+    }
     if (block.type === "quote") return `<blockquote>${block.paragraphs.map((paragraph) => `<p>${inlineHtml(paragraph)}</p>`).join("")}</blockquote>`;
     const tag = block.type === "heading" ? HEADING_TAGS[block.level - 1]! : "p";
     return `<${tag}>${inlineHtml(block.children)}</${tag}>`;

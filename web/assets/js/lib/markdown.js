@@ -9,9 +9,15 @@
 //     la marque ouvrante suit le début de la ligne, une espace ou une ponctuation ouvrante, la fermante
 //     précède la fin de la ligne, une espace ou une ponctuation : pas d'emphase au milieu d'un mot ou d'un
 //     nombre, et un appel de note (« *) ») reste du texte ;
-//   - « \ » devant « * », « # », « > » ou « \ » : le caractère lui-même, tel qu'il est imprimé.
+//   - en début de ligne : « | » (ligne d'un tableau, cases séparées par « | ») ; les lignes « | » qui se
+//     suivent forment un tableau, une ligne vide le termine. Une ligne qui n'a que des tirets
+//     (« |---|---| ») fait de la ligne d'avant l'en-tête d'un tableau, qui commence là : deux tableaux à la
+//     suite, ou des intitulés réimprimés en tête de page, donnent deux tableaux. Deux barres collées (« || ») : la case d'avant s'étend sur une colonne de plus ; une espace
+//     entre deux barres (« | | ») : une case vide. Une ligne plus courte que les autres : sa dernière case
+//     va jusqu'au bout du tableau (ligne imprimée en travers des colonnes) ;
+//   - « \ » devant « * », « # », « > », « | » ou « \ » : le caractère lui-même, tel qu'il est imprimé.
 // Tout le reste est du texte : une ligne non vide est un paragraphe, une liste garde ses marques imprimées
-// (« I. », « 1. », « а) »), il n'y a ni lien, ni image, ni tableau, ni code, ni HTML.
+// (« I. », « 1. », « а) »), il n'y a ni lien, ni image, ni code, ni HTML.
 //
 // L'analyse rend un arbre de données, jamais du HTML : c'est à l'appelant d'échapper (service) ou de poser
 // le texte par textContent (navigateur). Une marque sans sa paire reste un caractère : aucune entrée n'est
@@ -22,7 +28,7 @@
 // lien vers la page. Un texte qui en contiendrait déjà un le perd (il ne s'imprime pas).
 export const PART_MARK = "\uE000";
 const MAX_HEADING = 3;
-const ESCAPABLE = "\\*#>";
+const ESCAPABLE = "\\*#>|";
 const KINDS = { 1: "em", 2: "strong" };
 const isSpace = (character) => character === undefined || /\s/.test(character);
 // Ponctuation devant laquelle une emphase peut s'ouvrir (parenthèse, crochet, guillemet ouvrant, tiret) et
@@ -126,15 +132,104 @@ function headingOf(line) {
   return text === "" ? null : { level, text };
 }
 
+// Ligne de séparation d'un en-tête de tableau : des cases de tirets, deux-points d'alignement tolérés.
+// Deux tirets au moins : un tiret seul est une case imprimée (« rien »).
+const SEPARATOR_CELL = /^:?-{2,}:?$/;
+
+/**
+ * Cases d'une ligne de tableau (elle commence par « | ») : `{ raw, span }`, le texte brut de la case et le
+ * nombre de colonnes qu'elle couvre. La barre finale est facultative ; « \| » est une barre du texte. Une
+ * case strictement vide (deux barres collées) étend la case d'avant ; en tête de ligne, c'est une case vide.
+ */
+function tableCells(line) {
+  const pieces = [];
+  let piece = "";
+  let index = 1;
+  while (index < line.length) {
+    const character = line[index];
+    if (character === "\\" && index + 1 < line.length) {
+      // L'échappement reste dans la case : c'est l'analyse de la ligne qui le lit.
+      piece += character + line[index + 1];
+      index += 2;
+    } else if (character === "|") {
+      pieces.push(piece);
+      piece = "";
+      index += 1;
+    } else {
+      piece += character;
+      index += 1;
+    }
+  }
+  // Ce qui suit la dernière barre : une case, sauf si la ligne finit par cette barre.
+  if (piece.trim() !== "") pieces.push(piece);
+  const cells = [];
+  for (const raw of pieces) {
+    if (raw === "" && cells.length > 0) cells[cells.length - 1].span += 1;
+    else cells.push({ raw: raw.trim(), span: 1 });
+  }
+  return cells;
+}
+
+/** Tableau d'un en-tête (ou null) et de ses lignes : chaque ligne plus courte voit sa dernière case aller jusqu'au bout. */
+function tableOf(head, rows) {
+  const width = (cells) => cells.reduce((sum, cell) => sum + cell.span, 0);
+  const columns = rows.reduce((most, cells) => Math.max(most, width(cells)), head ? width(head) : 0);
+  const finish = (cells) => {
+    cells[cells.length - 1].span += columns - width(cells);
+    return cells.map((cell) => ({ children: parseInline(cell.raw), span: cell.span }));
+  };
+  return { type: "table", head: head ? finish(head) : null, rows: rows.map(finish) };
+}
+
+/** Tableaux des lignes « | » qui se suivent, dans l'ordre ; aucun si aucune ligne n'a de case. */
+function tablesOf(lines) {
+  const tables = [];
+  let head = null;
+  let rows = [];
+  const close = () => {
+    if (head || rows.length > 0) tables.push(tableOf(head, rows));
+  };
+  for (const cells of lines.map(tableCells)) {
+    if (cells.length === 0) continue;
+    if (rows.length > 0 && cells.every((cell) => SEPARATOR_CELL.test(cell.raw.replaceAll(PART_MARK, "").trim()))) {
+      const next = rows.pop();
+      // Une page commence par cette ligne : son repère passe à la fin de l'en-tête, sans changer de rang.
+      if (cells.some((cell) => cell.raw.includes(PART_MARK))) next[next.length - 1].raw += PART_MARK;
+      close();
+      head = next;
+      rows = [];
+    } else rows.push(cells);
+  }
+  close();
+  return tables;
+}
+
 /**
  * Blocs d'un texte, dans l'ordre : `{ type: "heading", level, children }`, `{ type: "quote", paragraphs }`
- * (les lignes « > » qui se suivent, un paragraphe par ligne) ou `{ type: "paragraph", children }` par ligne
+ * (les lignes « > » qui se suivent, un paragraphe par ligne), `{ type: "table", head, rows }` (les lignes
+ * « | » qui se suivent ; une case : `{ children, span }`) ou `{ type: "paragraph", children }` par ligne
  * non vide.
  */
 export function parseMarkdown(text) {
   const blocks = [];
   let quote = null;
-  for (const line of linesOf(text)) {
+  let table = null;
+  const closeTable = () => {
+    if (table) blocks.push(...tablesOf(table));
+    table = null;
+  };
+  for (const row of String(text ?? "").split(/\r\n|\r|\n/)) {
+    const line = row.trim();
+    if (line === "") {
+      closeTable();
+      continue;
+    }
+    if (line[0] === "|") {
+      quote = null;
+      (table ??= []).push(line);
+      continue;
+    }
+    closeTable();
     if (line[0] === ">") {
       const inside = line.slice(1).trim();
       if (inside === "") continue;
@@ -146,6 +241,7 @@ export function parseMarkdown(text) {
     const heading = headingOf(line);
     blocks.push(heading ? { type: "heading", level: heading.level, children: parseInline(heading.text) } : { type: "paragraph", children: parseInline(line) });
   }
+  closeTable();
   return blocks;
 }
 
@@ -162,12 +258,12 @@ export function markdownFields(profile) {
   return [rules.textField, ...(Array.isArray(rules.extraTextFields) ? rules.extraTextFields : [])].filter((field) => typeof field === "string");
 }
 
-const BLOCK_PREFIX = /^(?:#{1,3}[ \t]+|>[ \t]*)/;
+const BLOCK_PREFIX = /^(?:#{1,3}[ \t]+|>[ \t]*|\|[ \t]*)/;
 
 /**
  * Texte d'un bloc où chaque partie non vide est précédée de son repère, dans l'ordre : le n-ième repère
- * rencontré désigne la n-ième partie rendue dans `marked`. Devant un titre ou une citation, le repère passe
- * après la marque de ligne, qui doit rester en tête de ligne.
+ * rencontré désigne la n-ième partie rendue dans `marked`. Devant un titre, une citation ou une ligne de
+ * tableau, le repère passe après la marque de ligne, qui doit rester en tête de ligne.
  */
 export function markParts(parts) {
   let text = "";

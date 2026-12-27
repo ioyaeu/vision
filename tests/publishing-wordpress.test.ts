@@ -88,6 +88,43 @@ describe("appels", () => {
     assert.equal(await wp.findCategory("", "Prikazy", 0), created);
   });
 
+  test("rubrique renommée sur le site : retrouvée par le slug que le gabarit déclare", async () => {
+    const fake = await site();
+    const wp = client(fake.url);
+    const orders = fake.category("ru", "Приказы", undefined, "prikaz");
+    const child = fake.category("ru", "Приложения", "Приказы", "annexes");
+    fake.site("ru").categories.find((category) => category.id === orders)!.name = "Распоряжения";
+    assert.equal(await wp.findCategory("/ru", "Приказы", 0, "prikaz"), orders);
+    // Sans slug déclaré, seul le nom exact compte : rien n'est deviné.
+    assert.equal(await wp.findCategory("/ru", "Приказы", 0), null);
+    assert.equal(await wp.findCategory("/ru", "prikaz", 0), null);
+    // La rubrique mère compte toujours : le même slug ailleurs dans l'arbre ne convient pas.
+    assert.equal(await wp.findCategory("/ru", "Приложения", orders, "annexes"), child);
+    assert.equal(await wp.findCategory("/ru", "Приложения", 0, "annexes"), null);
+    // Slug inconnu du site : le nom exact prend le relais.
+    assert.equal(await wp.findCategory("/ru", "Распоряжения", 0, "autre"), orders);
+  });
+
+  test("ancienne rubrique renommée, nouvelle rubrique du même nom : le slug déclaré tranche, sinon le nom exact", async () => {
+    const fake = await site();
+    const wp = client(fake.url);
+    const archive = fake.category("fr", "Prikazy", undefined, "prikazy");
+    fake.site("fr").categories.find((category) => category.id === archive)!.name = "Anciens prikazy (archive)";
+    const current = fake.category("fr", "Prikazy", undefined, "prikazy-2");
+    assert.equal(await wp.findCategory("", "Prikazy", 0), current);
+    assert.equal(await wp.findCategory("", "Prikazy", 0, "prikazy-2"), current);
+    assert.equal(await wp.findCategory("", "Prikazy", 0, "prikazy"), archive);
+  });
+
+  test("rubrique créée avec le slug déclaré, en caractères latins ; sans lui, le site choisit", async () => {
+    const fake = await site();
+    const wp = client(fake.url);
+    const created = await wp.createCategory("/ru", "Приказы", 0, "prikaz");
+    assert.equal(fake.site("ru").categories.find((category) => category.id === created)!.slug, "prikaz");
+    await wp.createCategory("", "Prikazy", 0);
+    assert.deepEqual(fake.calls.filter((made) => made.method === "POST").map((made) => made.body), [{ name: "Приказы", slug: "prikaz" }, { name: "Prikazy" }]);
+  });
+
   test("article : création en brouillon, lecture, mise à jour, recherche par rubrique et par jour", async () => {
     const fake = await site();
     const wp = client(fake.url);

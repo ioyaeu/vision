@@ -162,7 +162,7 @@ describe("profil prikaz 1.5.0", () => {
   test("version, schéma à onze champs requis, règles d'assemblage", () => {
     const profile = prikaz();
     const schema = profile.schema as { items: { properties: Record<string, { type: unknown }>; required: string[] } };
-    assert.equal(profile.version, "1.5.0");
+    assert.equal(profile.version, "1.5.1");
     assert.deepEqual(Object.keys(schema.items.properties), FIELDS);
     assert.deepEqual(schema.items.required, FIELDS);
     assert.equal(schema.items.properties.continues_next!.type, "boolean");
@@ -170,7 +170,7 @@ describe("profil prikaz 1.5.0", () => {
       textField: "text", continuesField: "continues_previous", continuesNextField: "continues_next",
       keyFields: ["number", "date", "place"], headingFields: ["number"], closingFields: ["date", "place", "signature"], extraTextFields: ["text_old"],
       extraKeyFields: ["title", "title_old", "signature", "signature_old"], blockLabel: { fr: { one: "ordre", other: "ordres" }, en: { one: "order", other: "orders" } },
-      openUntilClosed: true, markup: "markdown", endFields: { text: "signature", text_old: "signature_old" },
+      openUntilClosed: true, startFields: ["title"], markup: "markdown", endFields: { text: "signature", text_old: "signature_old" },
     });
   });
 

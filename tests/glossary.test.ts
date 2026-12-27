@@ -224,7 +224,17 @@ describe("glossaire de départ du profil prikaz", () => {
     assert.deepEqual(entry("будь готов"), { source: "будь готов", targets: { fr: "Toujours prêt", en: "Be Prepared" }, note: "devise scoute" });
     assert.deepEqual(entry("всегда готов"), { source: "всегда готов", targets: { fr: "Toujours prêt", en: "Be Prepared" }, note: "réponse à la devise" });
     for (const spelling of ["будь готов", "всегда готов"]) assert.deepEqual(both(spelling), ["Toujours prêt", "Be Prepared"], spelling);
-    const decided = ["скаутмастер", "скаутмастор", "старший скаутмастер", "старший скаутмастор", "ст. скаутмастер", "ст. скаутмастор", "старший скаут", "герль-гайд", "герл-гайд", "звено", "отряд", "патруль", "будь готов", "всегда готов"];
+    // Les routiers et la Route : toutes les formes déclinées, l'orthographe ancienne, la forme composée ; « роверинг »
+    // n'est pas pris pour « ровер » suivi d'une terminaison.
+    assert.deepEqual(both("ровер"), ["routier", "rover-scout"]);
+    assert.deepEqual(both("ровер-скаут"), ["routier", "rover-scout"]);
+    assert.deepEqual(both("роверинг"), ["la Route", "Rovering"]);
+    for (const form of ["ровер", "ровера", "роверу", "ровером", "ровере", "роверы", "роверов", "роверам", "роверами", "роверах", "РОВЕРА", "роверъ", "роверовъ", "роверамъ", "роверахъ"]) assert.deepEqual(targets(form), ["routier"], form);
+    for (const form of ["роверинг", "Роверинг", "роверинга", "роверингу", "роверингом", "роверинге", "роверингъ"]) assert.deepEqual(targets(form), ["la Route"], form);
+    assert.deepEqual(targets("Цель Роверинга — братство; роверы избирают предводителя."), ["routier", "la Route"]);
+    assert.deepEqual(targets("Роверинг и ровер."), ["routier", "la Route"]);
+    assert.ok(!targets("Ровер-скауты собрались.").includes("la Route"));
+    const decided = ["скаутмастер", "скаутмастор", "старший скаутмастер", "старший скаутмастор", "ст. скаутмастер", "ст. скаутмастор", "старший скаут", "герль-гайд", "герл-гайд", "звено", "отряд", "патруль", "будь готов", "всегда готов", "ровер", "ровер-скаут", "роверинг"];
     const carried = glossary.flatMap((item) => [item.source, ...(item.variants ?? [])]);
     for (const spelling of decided) assert.equal(carried.filter((candidate) => candidate === spelling).length, 1, spelling);
     for (const item of glossary) {
@@ -240,4 +250,32 @@ describe("glossaire de départ du profil prikaz", () => {
     for (const target of ["scout", "Chief Russian Scout", "Be Prepared"]) assert.ok(lines.some((line) => line.target === target), target);
     for (const transform of transforms!) assert.match(transform.prompt, /\{\{glossary\}\}/, transform.id);
   });
+});
+
+describe("deux entrées reconnaissent le même mot : la graphie la plus proche l'emporte", () => {
+  const entry = (source: string, fr: string) => ({ source, targets: { fr } });
+  const sent = (glossary: Parameters<typeof applicableGlossary>[0], text: string) => applicableGlossary(glossary, "fr", text).map((line) => line.target);
+  test("le mot exact n'est jamais masqué par un terme plus long qui ne l'atteint que par sa terminaison", () => {
+    const law = [entry("суд", "tribunal"), entry("судья", "juge")];
+    assert.deepEqual(sent(law, "Суд чести"), ["tribunal"]);
+    assert.deepEqual(sent(law, "судья"), ["juge"]);
+    // À égale distance, rien ne tranche : les deux lignes partent, le modèle choisit d'après le texte.
+    assert.deepEqual(sent(law, "суда"), ["tribunal", "juge"]);
+    assert.deepEqual(sent([entry("сбор", "réunion"), entry("сборы", "préparatifs")], "сбор"), ["réunion"]);
+    assert.deepEqual(sent([entry("ровер", "routier"), entry("роверинг", "la Route")], "роверинг"), ["la Route"]);
+  });
+
+  test("un terme composé ne tait pas le terme simple qu'il contient", () => {
+    const units = [entry("отряд", "troupe"), { source: "отряд волчат", targets: { en: "cub pack" } }];
+    assert.deepEqual(sent(units, "Отряд волчат собрался."), ["troupe"]);
+  });
+});
+
+test("un glossaire de graphies presque identiques et un long texte : reconnaissance sans garder chaque passage", () => {
+  // 600 graphies de même motif sur 100 000 passages : la version qui gardait tout épuisait la mémoire.
+  const same = Array.from({ length: 24 }, (_unused, k) => Array.from({ length: k + 2 }, (_none, i) => `${"-".repeat(i)}а${"-".repeat(k + 1 - i)}`)).flat().slice(0, 300);
+  const glossary: GlossaryEntry[] = same.map((source) => ({ source, targets: { fr: "x" } }));
+  assert.equal(applicableGlossary(glossary, "fr", "а ".repeat(100_000)).length, same.length);
+  // Un terme toujours masqué : tout le texte est parcouru, sans rien retenir.
+  assert.deepEqual(applicableGlossary([{ source: "ровер", targets: { fr: "routier" } }, { source: "роверинг", targets: { fr: "la Route" } }], "fr", "роверинг ".repeat(100_000)).map((line) => line.target), ["la Route"]);
 });

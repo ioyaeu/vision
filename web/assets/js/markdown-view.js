@@ -19,7 +19,14 @@ export function markdownView(text, { class: className = "", lang = null, mark = 
     return value.split(PART_MARK).flatMap((piece, index) => [index > 0 && mark ? mark(seen++) : null, piece === "" ? null : piece]);
   };
   const inline = (nodes) => nodes.flatMap((node) => (node.type === "text" ? pieces(node.text) : [h(node.type === "strong" ? "strong" : "em", {}, inline(node.children))]));
+  const row = (tag, cells) => h("tr", {}, cells.map((cell) => h(tag, { colspan: cell.span > 1 ? String(Math.min(cell.span, 1000)) : null }, inline(cell.children))));
   return h("div", { class: `md${className ? ` ${className}` : ""}`, dir: "auto", lang }, parseMarkdown(text).map((block) => {
+    if (block.type === "table") {
+      return h("table", { class: "md__table" }, [
+        block.head ? h("thead", {}, row("th", block.head)) : null,
+        block.rows.length > 0 ? h("tbody", {}, block.rows.map((cells) => row("td", cells))) : null,
+      ]);
+    }
     if (block.type === "quote") return h("blockquote", { class: "md__quote" }, block.paragraphs.map((paragraph) => h("p", {}, inline(paragraph))));
     if (block.type === "heading") return h(HEADING_TAGS[block.level - 1], { class: `md__h md__h--${block.level}` }, inline(block.children));
     return h("p", {}, inline(block.children));

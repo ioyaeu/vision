@@ -631,21 +631,21 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     ({ language, result: "blocked", reason, detail, ...extra });
 
   /**
-   * Rubriques d'un article sur un site : cherchées par nom et rubrique mère, créées seulement si la
+   * Rubriques d'un article sur un site : cherchées par slug déclaré, sinon par nom, sous leur rubrique mère, créées seulement si la
    * demande le confirme. Rend leurs identifiants, ou les noms de celles qui manquent.
    */
   async function resolveCategories(client: WordPressClient, site: DestinationSite, wanted: PublishCategory[], create: boolean, signal: AbortSignal): Promise<{ ids: number[] } | { missing: string[] }> {
     const known = new Map<string, number | null>();
     const missing: string[] = [];
     const ids: number[] = [];
-    const find = async (name: string, parentId: number): Promise<number | null> => {
-      const found = await client.findCategory(site.path, name, parentId, signal);
+    const find = async (name: string, parentId: number, slug?: string): Promise<number | null> => {
+      const found = await client.findCategory(site.path, name, parentId, slug, signal);
       if (found !== null) return found;
       if (!create) {
         missing.push(name);
         return null;
       }
-      return client.createCategory(site.path, name, parentId, signal);
+      return client.createCategory(site.path, name, parentId, slug, signal);
     };
     for (const category of wanted) {
       let parentId: number | null = 0;
@@ -660,7 +660,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
         known.set(category.name, null);
         continue;
       }
-      const id = await find(category.name, parentId);
+      const id = await find(category.name, parentId, category.slug);
       known.set(category.name, id);
       if (id !== null && !ids.includes(id)) ids.push(id);
     }
