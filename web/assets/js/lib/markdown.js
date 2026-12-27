@@ -312,13 +312,29 @@ export function markdownFields(profile) {
   return [rules.textField, ...(Array.isArray(rules.extraTextFields) ? rules.extraTextFields : [])].filter((field) => typeof field === "string");
 }
 
-// Devant un vers, les lignes « : » seules qui le précèdent (séparation de strophes) font partie de la marque.
-const BLOCK_PREFIX = /^(?:#{1,3}[ \t]+|>[ \t]*|\|[ \t]*|(?::{1,4}[ \t]*[\r\n]+)*:{1,4}[ \t]+)/;
+const BLOCK_PREFIX = /^(?:#{1,3}[ \t]+|>[ \t]*|\|[ \t]*|:{1,4}[ \t]+)/;
+// Ligne de deux-points seuls (séparation de strophes), fin de ligne comprise ; cherchée à une position donnée.
+const LONE_COLONS = /:{1,4}[ \t]*[\r\n]+/y;
+
+/**
+ * Marque de ligne en tête d'un texte : les lignes de deux-points seuls du début, qui ne portent pas de
+ * texte, puis la marque de la première ligne qui en porte. Une boucle, pas une répétition dans une
+ * expression : le nombre de lignes n'a pas de limite.
+ */
+function prefixOf(body) {
+  let end = 0;
+  for (;;) {
+    LONE_COLONS.lastIndex = end;
+    if (!LONE_COLONS.test(body)) break;
+    end = LONE_COLONS.lastIndex;
+  }
+  return body.slice(0, end) + (BLOCK_PREFIX.exec(body.slice(end))?.[0] ?? "");
+}
 
 /**
  * Texte d'un bloc où chaque partie non vide est précédée de son repère, dans l'ordre : le n-ième repère
  * rencontré désigne la n-ième partie rendue dans `marked`. Devant un titre, une citation, un vers ou une ligne de
- * tableau, le repère passe après la marque de ligne, qui doit rester en tête de ligne.
+ * tableau, le repère passe après la marque de ligne (et après les lignes de deux-points seuls qui la précèdent), qui doit rester en tête de ligne.
  */
 export function markParts(parts) {
   let text = "";
@@ -327,7 +343,7 @@ export function markParts(parts) {
     const body = String(part?.text ?? "").replaceAll(PART_MARK, "");
     if (body === "") continue;
     const separator = String(part?.separator ?? "").replaceAll(PART_MARK, "");
-    const prefix = text === "" || /[\r\n]$/.test(text + separator) ? BLOCK_PREFIX.exec(body)?.[0] ?? "" : "";
+    const prefix = text === "" || /[\r\n]$/.test(text + separator) ? prefixOf(body) : "";
     text += separator + prefix + PART_MARK + body.slice(prefix.length);
     marked.push(part);
   }

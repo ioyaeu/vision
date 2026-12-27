@@ -77,6 +77,16 @@ describe("nœuds de la page", () => {
     assert.equal(dom(marked), "<p>[0]Первый стих,<br>[1]второй стих.</p><p>третий.</p><p>\u2003\u2003[2]четвертый.</p>");
   });
 
+  test("vers : des lignes « : » seules en tête de partie gardent le repère, quoi qui suive, et sans limite de nombre", () => {
+    const prose = markParts([{ text: ": стих" }, { separator: "\n", text: ":\nПроза." }]);
+    assert.equal(prose.text, `: ${PART_MARK}стих\n:\n${PART_MARK}Проза.`);
+    assert.equal(dom(markdownView(prose.text, { mark: (index: number) => `[${index}]` })), "<p>[0]стих</p><p>[1]Проза.</p>");
+    const title = markParts([{ text: ": стих" }, { separator: "\n", text: ":\n::\n# Глава" }]);
+    assert.equal(title.text, `: ${PART_MARK}стих\n:\n::\n# ${PART_MARK}Глава`);
+    const many = markParts([{ text: `${":\n".repeat(3_000_000)}: стих` }]);
+    assert.ok(many.text.endsWith(`:\n: ${PART_MARK}стих`));
+  });
+
   test("tableau : étendue des cases posée par attribut, classe de la page, repère de page dans la première case", () => {
     const view = markdownView("| j | a | b |\n|---|---|---|\n| 26 | поход |\n| 25 | x || ");
     const table = view.children[0];
