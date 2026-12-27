@@ -103,8 +103,9 @@ const BROKEN_END = /[\p{L}\p{N},;\-\u2010\u00AD]$/u;
 // Balisage « markdown » : ligne de titre (« # », « ## », « ### » puis une espace) ou de citation (« > »).
 const MARKDOWN_BLOCK_START = /^(?:#{1,3}[ \t]|>)/;
 const MARKDOWN_HEADING_START = /^#{1,3}[ \t]/;
-// Ligne d'un tableau : elle tient sur sa ligne, rien ne s'y recolle et rien ne la prolonge.
-const MARKDOWN_TABLE_ROW = /^\s*\|/;
+// Ligne d'un tableau, vers d'un chant (un à quatre « : » puis une espace, ou seuls) : elle tient sur sa ligne, rien ne
+// s'y recolle et rien ne la prolonge.
+const MARKDOWN_TABLE_ROW = /^\s*(?:\||:{1,4}(?:[ \t]|$))/;
 const lastLineOf = (text: string): string => text.slice(Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1);
 // Mot coupé sous une emphase que la consigne fait fermer en fin de page : « **снаря-** ». L'astérisque
 // échappé (« \* ») n'est pas une marque : il suit une barre oblique, pas le trait d'union.

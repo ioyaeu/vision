@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 
-import { markdownBlocks as styledBlocks, TABLE_STYLES } from "../src/publishing/markdown.ts";
+import { markdownBlocks as styledBlocks, TABLE_STYLES, VERSE_STYLE } from "../src/publishing/markdown.ts";
 import { markdownFields, markParts, parseMarkdown, PART_MARK, plainBlocks } from "../web/assets/js/lib/markdown.js";
 import type { InlineNode, MarkdownBlock } from "../web/assets/js/lib/markdown.js";
 import { EDIT, PREVIEW, createToggles, toggleView, transition } from "../web/assets/js/lib/preview-toggle.js";
@@ -21,18 +21,20 @@ const { cases } = JSON.parse(readFileSync(join(import.meta.dirname, "markdown-ca
 
 /** HTML du service sans l'habillage fixe des tableaux, éprouvé à part (publishing-markdown.test.ts). */
 const markdownBlocks = (text: string) => styledBlocks(text).map((block) => (block.startsWith(`<div style="${TABLE_STYLES.frame}"><table`)
-  ? block.slice(block.indexOf("><") + 1, -"</div>".length).replace(` style="${TABLE_STYLES.table}"`, "").replaceAll(` style="${TABLE_STYLES.cell}"`, "") : block));
+  ? block.slice(block.indexOf("><") + 1, -"</div>".length).replace(` style="${TABLE_STYLES.table}"`, "").replaceAll(` style="${TABLE_STYLES.cell}"`, "") : block.replaceAll(` style="${VERSE_STYLE}"`, "")));
 /** Structure d'un arbre d'analyse, écrite avec les balises de la page et le texte brut. */
 const inline = (nodes: InlineNode[]): string => nodes.map((node) => (node.type === "text" ? node.text : `<${node.type}>${inline(node.children)}</${node.type}>`)).join("");
 const cellsOf = (tag: string, cells: { children: InlineNode[] }[]): string => `<tr>${cells.map((cell) => `<${tag}>${inline(cell.children)}</${tag}>`).join("")}</tr>`;
 const outline = (blocks: MarkdownBlock[]): string => blocks.map((block) => (block.type === "table"
   ? `<table>${block.head ? `<thead>${block.head.map((row) => cellsOf("th", row)).join("")}</thead>` : ""}${block.rows.length > 0 ? `<tbody>${block.rows.map((row) => cellsOf("td", row)).join("")}</tbody>` : ""}</table>`
+  : block.type === "verse"
+  ? block.stanzas.map((lines) => `<p>${lines.map(inline).join("<br>")}</p>`).join("")
   : block.type === "quote"
   ? `<blockquote>${block.paragraphs.map((paragraph) => `<p>${inline(paragraph)}</p>`).join("")}</blockquote>`
   : block.type === "heading" ? `<h${block.level + 3}>${inline(block.children)}</h${block.level + 3}>` : `<p>${inline(block.children)}</p>`)).join("");
 /** Structure des nœuds construits dans la page : balises réelles, texte tel que textContent l'a reçu. */
 const dom = (element: any): string => element.children.map((child: any) =>
-  (child.tagName === "#TEXT" ? child.textContent : `<${child.tagName.toLowerCase()}>${child.textContent}${dom(child)}</${child.tagName.toLowerCase()}>`)).join("");
+  (child.tagName === "#TEXT" ? child.textContent : child.tagName === "BR" ? "<br>" : `<${child.tagName.toLowerCase()}>${child.textContent}${dom(child)}</${child.tagName.toLowerCase()}>`)).join("");
 
 describe("jeu de cas partagé : navigateur et service lisent la même structure", () => {
   for (const item of cases) {
@@ -61,6 +63,18 @@ describe("nœuds de la page", () => {
     const hostile = markdownView(`<img src=x onerror=alert(1)> *<b>*`);
     const tags = [...hostile.walk()].map((element: any) => element.tagName);
     assert.deepEqual(tags, ["DIV", "P", "#TEXT", "EM", "#TEXT"], "aucun élément ne vient du texte");
+  });
+
+  test("vers : une strophe par paragraphe en retrait, classe de la page, repère de page après la marque", () => {
+    const view = markdownView(": a\n: b\n:\n: c");
+    assert.deepEqual(view.children.map((child: any) => [child.tagName, child.className]), [["P", "md__verse"], ["P", "md__verse"]]);
+    assert.deepEqual(view.children[0].children.map((child: any) => child.tagName), ["#TEXT", "BR", "#TEXT"]);
+    // Une partie (page) qui commence par un vers : le repère passe après la marque, la ligne reste un vers du même bloc.
+    const { text } = markParts([{ text: ": Первый стих," }, { separator: "\n", text: ": второй стих.\n:\n: третий." }, { separator: "\n", text: ":\n:: четвертый." }]);
+    assert.equal(text, `: ${PART_MARK}Первый стих,\n: ${PART_MARK}второй стих.\n:\n: третий.\n:\n:: ${PART_MARK}четвертый.`);
+    assert.deepEqual(parseMarkdown(text).map((block) => block.type), ["verse"]);
+    const marked = markdownView(text, { mark: (index: number) => `[${index}]` });
+    assert.equal(dom(marked), "<p>[0]Первый стих,<br>[1]второй стих.</p><p>третий.</p><p>\u2003\u2003[2]четвертый.</p>");
   });
 
   test("tableau : étendue des cases posée par attribut, classe de la page, repère de page dans la première case", () => {

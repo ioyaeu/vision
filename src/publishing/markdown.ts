@@ -4,7 +4,7 @@
 //
 // Sûreté : le texte ne passe dans la sortie que par escapeText ; les seules balises écrites sont celles de
 // ce fichier, sans attribut — sauf dans un tableau : l'étendue d'une case (colspan), un entier calculé ici,
-// et l'habillage (style), des valeurs fixes de ce fichier. Aucune entrée n'est une erreur : un Markdown mal formé reste du texte.
+// et l'habillage (style), des valeurs fixes de ce fichier ; et le retrait des vers, valeur fixe elle aussi. Aucune entrée n'est une erreur : un Markdown mal formé reste du texte.
 import { parseInline, parseMarkdown } from "../../web/assets/js/lib/markdown.js";
 import type { InlineNode, TableCell } from "../../web/assets/js/lib/markdown.js";
 import { escapeText } from "./escape.ts";
@@ -36,13 +36,20 @@ export const TABLE_STYLES = {
   cell: "border:1px solid #b5b5b5;padding:0.35em 0.6em;text-align:left;vertical-align:top",
 } as const;
 
+/**
+ * Retrait des vers (chant, poème), écrit avec eux : une valeur fixe, d'une propriété que le filtre de
+ * WordPress garde pour un compte Éditeur.
+ */
+export const VERSE_STYLE = "margin-left:2em";
+
 /** Ligne d'un tableau : ses cases, l'étendue écrite quand elle dépasse une colonne. */
 const rowHtml = (tag: "th" | "td", cells: TableCell[]): string =>
   `<tr>${cells.map((cell) => `<${tag}${Number.isInteger(cell.span) && cell.span > 1 ? ` colspan="${Math.min(cell.span, MAX_SPAN)}"` : ""} style="${TABLE_STYLES.cell}">${inlineHtml(cell.children)}</${tag}>`).join("")}</tr>`;
 
 /**
  * Blocs HTML d'un texte, dans l'ordre : un titre, une citation (les lignes « > » qui se suivent, un
- * paragraphe par ligne), un tableau (les lignes « | » qui se suivent) ou un paragraphe par ligne non vide. Un texte sans marque rend exactement les
+ * paragraphe par ligne), un tableau (les lignes « | » qui se suivent), des vers (les lignes « : » qui se
+ * suivent, un paragraphe en retrait par strophe) ou un paragraphe par ligne non vide. Un texte sans marque rend exactement les
  * paragraphes échappés d'avant.
  */
 export function markdownBlocks(text: string): string[] {
@@ -50,6 +57,7 @@ export function markdownBlocks(text: string): string[] {
     if (block.type === "table") {
       return `<div style="${TABLE_STYLES.frame}"><table style="${TABLE_STYLES.table}">${block.head ? `<thead>${block.head.map((row) => rowHtml("th", row)).join("")}</thead>` : ""}${block.rows.length > 0 ? `<tbody>${block.rows.map((row) => rowHtml("td", row)).join("")}</tbody>` : ""}</table></div>`;
     }
+    if (block.type === "verse") return block.stanzas.map((lines) => `<p style="${VERSE_STYLE}">${lines.map(inlineHtml).join("<br>")}</p>`).join("");
     if (block.type === "quote") return `<blockquote>${block.paragraphs.map((paragraph) => `<p>${inlineHtml(paragraph)}</p>`).join("")}</blockquote>`;
     const tag = block.type === "heading" ? HEADING_TAGS[block.level - 1]! : "p";
     return `<${tag}>${inlineHtml(block.children)}</${tag}>`;

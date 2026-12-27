@@ -575,3 +575,29 @@ describe("tableaux : la jointure des pages ne touche pas aux lignes d'un tableau
     assert.deepEqual(parseMarkdown(blocks[0]!.text).map((block) => block.type), ["heading", "table", "paragraph", "paragraph"]);
   });
 });
+
+describe("vers : la jointure des pages ne recolle pas les lignes d'un chant", () => {
+  const MD: AssemblyRules = { ...OPEN, markup: "markdown" };
+  test("un chant qui continue sur la page suivante, un texte après un chant, un chant après un texte : chacun sur sa ligne", () => {
+    assert.deepEqual(joinTexts(": Нам дорогу застилая,", ": Тьма и мгла стоит кругом.", " ", "markdown"), { previous: ": Нам дорогу застилая,", separator: "\n" });
+    assert.deepEqual(joinTexts("Текст.\n: Мы стоим перед грозою", "переехав границу.", " ", "markdown"), { previous: "Текст.\n: Мы стоим перед грозою", separator: "\n" });
+    assert.deepEqual(joinTexts("выраженное в пес-", ": Скауты, крепнет вьюга злая,", " ", "markdown"), { previous: "выраженное в пес-", separator: "\n" });
+    assert.deepEqual(joinTexts(": стих\n:", ": другой", " ", "markdown"), { previous: ": стих\n:", separator: "\n" });
+    assert.deepEqual(joinTexts(":: сдвинутый стих", "текст далее.", " ", "markdown"), { previous: ":: сдвинутый стих", separator: "\n" });
+    assert.deepEqual(joinTexts("Текст,", ":: сдвинутый стих", " ", "markdown"), { previous: "Текст,", separator: "\n" });
+    // Deux-points sans espace : du texte ordinaire, recollé comme avant ; sans le balisage, aucun sens particulier.
+    assert.deepEqual(joinTexts("Текст,", ":) и далее", " ", "markdown"), { previous: "Текст,", separator: " " });
+    assert.deepEqual(joinTexts("Текст,", ": и далее", " "), { previous: "Текст,", separator: " " });
+  });
+
+  test("une page qui finit sur un vers sans ponctuation n'est pas une phrase coupée", () => {
+    const blocks = assemble(MD, pages(
+      [{ number: "№ 70", text: "Песня:\n: Скауты, крепнет вьюга злая\n: Нам дорогу застилая", continues_next: true }],
+      [{ text: ": Тьма и мгла стоит кругом.\n9 ноября 1921 г.", date: "09/11/1921", continues_previous: true }],
+    ));
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0]!.text, "Песня:\n: Скауты, крепнет вьюга злая\n: Нам дорогу застилая\n: Тьма и мгла стоит кругом.\n9 ноября 1921 г.");
+    assert.deepEqual(reasons(blocks[0]!), []);
+    assert.deepEqual(parseMarkdown(blocks[0]!.text).map((block) => block.type), ["paragraph", "verse", "paragraph"]);
+  });
+});

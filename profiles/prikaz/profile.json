@@ -1,5 +1,5 @@
 {
-  "version": "1.5.1",
+  "version": "1.5.2",
   "settings": {
     "timeoutMs": 900000,
     "textField": "text",

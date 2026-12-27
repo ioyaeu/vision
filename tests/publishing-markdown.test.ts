@@ -3,7 +3,7 @@
 // adresse. Texte fictif, aucun réseau.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { markdownBlocks, markdownInline, TABLE_STYLES } from "../src/publishing/markdown.ts";
+import { markdownBlocks, markdownInline, TABLE_STYLES, VERSE_STYLE } from "../src/publishing/markdown.ts";
 import { escapeText, paragraphsOf, renderArticle } from "../src/publishing/template.ts";
 import type { ArticleSource } from "../src/publishing/template.ts";
 import type { AssemblyRules, BlockTransform, PublishTemplate } from "../src/types.ts";
@@ -19,6 +19,19 @@ describe("Markdown : blocs", () => {
       assert.match(declaration, /^[a-z-]+:[a-z0-9# .]+$/);
       assert.ok(allowed.includes(declaration.split(":")[0]!), declaration);
     }
+  });
+
+  test("vers : chaque strophe est un paragraphe en retrait, valeur fixe que WordPress garde ; les vers gardent leurs retours à la ligne", () => {
+    assert.equal(VERSE_STYLE, "margin-left:2em");
+    assert.equal(html("Песня:\n: Первый стих,\n: *второй* стих.\n:\n: Третий.\nКонец."),
+      `<p>Песня:</p>\n<p style="${VERSE_STYLE}">Первый стих,<br><em>второй</em> стих.</p><p style="${VERSE_STYLE}">Третий.</p>\n<p>Конец.</p>`);
+    assert.equal(html(":\n: \nTexte."), "<p>Texte.</p>", "des vers vides ne rendent rien");
+    assert.equal(html(": # Pas un titre\n: > ni une citation\n: | ni un tableau"), `<p style="${VERSE_STYLE}"># Pas un titre<br>&gt; ni une citation<br>| ni un tableau</p>`);
+    assert.equal(html(": <b style=\"x\">"), `<p style="${VERSE_STYLE}">&lt;b style=&quot;x&quot;&gt;</p>`);
+    assert.equal(html("> Remarque.\n: Vers.\n| a |\n: Autre."), `<blockquote><p>Remarque.</p></blockquote>\n<p style="${VERSE_STYLE}">Vers.</p>\n<div style="${TABLE_STYLES.frame}"><table style="${TABLE_STYLES.table}"><tbody><tr><td style="${TABLE_STYLES.cell}">a</td></tr></tbody></table></div>\n<p style="${VERSE_STYLE}">Autre.</p>`);
+    assert.equal(html(String.raw`\: imprimé`), "<p>: imprimé</p>");
+    assert.equal(html("10:30 сбор\n:) et ::\n::x"), "<p>10:30 сбор</p>\n<p>:) et ::</p>\n<p>::x</p>");
+    assert.equal(html(":: seul et décalé"), `<p style="${VERSE_STYLE}">\u2003\u2003seul et décalé</p>`);
   });
 
   test("un tableau de très nombreuses lignes ne fait pas déborder la pile", () => {
