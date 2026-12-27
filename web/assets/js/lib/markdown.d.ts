@@ -4,6 +4,7 @@ export type MarkdownBlock =
   | { type: "paragraph"; children: InlineNode[] }
   | { type: "heading"; level: 1 | 2 | 3; children: InlineNode[] }
   | { type: "quote"; paragraphs: InlineNode[][] }
+  | { type: "verse"; stanzas: InlineNode[][][] }
   | { type: "table"; head: TableCell[][] | null; rows: TableCell[][] };
 /** Case d'un tableau ; `span` : nombre de colonnes couvertes (1 ou plus). */
 export interface TableCell { children: InlineNode[]; span: number }

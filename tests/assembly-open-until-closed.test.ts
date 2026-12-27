@@ -575,3 +575,32 @@ describe("tableaux : la jointure des pages ne touche pas aux lignes d'un tableau
     assert.deepEqual(parseMarkdown(blocks[0]!.text).map((block) => block.type), ["heading", "table", "paragraph", "paragraph"]);
   });
 });
+
+describe("vers : la jointure des pages ne recolle pas les lignes d'un chant", () => {
+  const MD: AssemblyRules = { ...OPEN, markup: "markdown" };
+  test("un chant qui continue sur la page suivante, un texte après un chant, un chant après un texte : chacun sur sa ligne", () => {
+    assert.deepEqual(joinTexts(": Тихо шепчет темный бор,", ": Песня льется до утра.", " ", "markdown"), { previous: ": Тихо шепчет темный бор,", separator: "\n" });
+    assert.deepEqual(joinTexts("Текст.\n: Спит палатка у воды", "а утром в путь.", " ", "markdown"), { previous: "Текст.\n: Спит палатка у воды", separator: "\n" });
+    assert.deepEqual(joinTexts("споем у кост-", ": Над рекой горит костер,", " ", "markdown"), { previous: "споем у кост-", separator: "\n" });
+    assert.deepEqual(joinTexts(": стих\n:", ": другой", " ", "markdown"), { previous: ": стих\n:", separator: "\n" });
+    // Une page qui commence par la séparation de strophes, après une page finie en prose : sa propre ligne.
+    assert.deepEqual(joinTexts("Припев:", ":\n: стих", " ", "markdown"), { previous: "Припев:", separator: "\n" });
+    assert.deepEqual(joinTexts("Припев:", "::\r\n: стих", " ", "markdown"), { previous: "Припев:", separator: "\n" });
+    assert.deepEqual(joinTexts(":: сдвинутый стих", "текст далее.", " ", "markdown"), { previous: ":: сдвинутый стих", separator: "\n" });
+    assert.deepEqual(joinTexts("Текст,", ":: сдвинутый стих", " ", "markdown"), { previous: "Текст,", separator: "\n" });
+    // Deux-points sans espace : du texte ordinaire, recollé comme avant ; sans le balisage, aucun sens particulier.
+    assert.deepEqual(joinTexts("Текст,", ":) и далее", " ", "markdown"), { previous: "Текст,", separator: " " });
+    assert.deepEqual(joinTexts("Текст,", ": и далее", " "), { previous: "Текст,", separator: " " });
+  });
+
+  test("une page qui finit sur un vers sans ponctuation n'est pas une phrase coupée", () => {
+    const blocks = assemble(MD, pages(
+      [{ number: "№ 70", text: "Песня:\n: Над рекой горит костер\n: Тихо шепчет темный бор", continues_next: true }],
+      [{ text: ": Песня льется до утра.\n9 ноября 1921 г.", date: "09/11/1921", continues_previous: true }],
+    ));
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0]!.text, "Песня:\n: Над рекой горит костер\n: Тихо шепчет темный бор\n: Песня льется до утра.\n9 ноября 1921 г.");
+    assert.deepEqual(reasons(blocks[0]!), []);
+    assert.deepEqual(parseMarkdown(blocks[0]!.text).map((block) => block.type), ["paragraph", "verse", "paragraph"]);
+  });
+});

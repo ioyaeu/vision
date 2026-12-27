@@ -11,6 +11,14 @@ Pour un profil qui déclare ses textes en Markdown, le système SHALL convertir 
 - **WHEN** des lignes de citation se suivent
 - **THEN** elles forment un seul bloc de citation, un paragraphe par ligne
 
+#### Scenario: Vers d'un chant
+- **WHEN** des lignes qui se suivent commencent par « : » suivi d'une espace
+- **THEN** elles forment un bloc en retrait, chaque vers sur sa ligne, une ligne « : » seule ou une ligne vide séparant deux strophes ; le retrait part avec l'article en valeur fixe, et deux-points sans espace reste du texte
+
+#### Scenario: Vers décalé
+- **WHEN** un vers commence par deux, trois ou quatre deux-points suivis d'une espace
+- **THEN** il est décalé de deux cadratins par cran au-delà du premier, écrits dans le texte du vers, à l'écran comme sur le site
+
 #### Scenario: Tableau
 - **WHEN** des lignes qui se suivent commencent par « | »
 - **THEN** elles forment un tableau, une ligne de tirets fait de la ligne d'avant l'en-tête d'un tableau qui commence là, et une ligne vide termine le tableau

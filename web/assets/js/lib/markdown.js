@@ -16,7 +16,12 @@
 //     deux lignes, la première groupant des colonnes (« || », case vide, ou moins de cases que la seconde). Deux barres collées (« || ») : la case d'avant s'étend sur une colonne de plus ; une espace
 //     entre deux barres (« | | ») : une case vide. Une ligne plus courte que les autres : sa dernière case
 //     va jusqu'au bout du tableau (ligne imprimée en travers des colonnes) ;
-//   - « \ » devant « * », « # », « > », « | » ou « \ » : le caractère lui-même, tel qu'il est imprimé.
+//   - en début de ligne : « : » suivi d'une espace (vers d'un chant, d'un poème, imprimés en retrait) ; les
+//     lignes « : » qui se suivent forment un seul bloc en retrait, chaque vers sur sa ligne ; une ligne
+//     « : » seule, ou une ligne vide entre deux vers, sépare deux strophes. « :: », « ::: », « :::: » : un
+//     vers décalé d'un, deux ou trois crans de plus (deux cadratins par cran, écrits dans le texte du vers).
+//     Deux-points sans espace (« :) », « ::x »), ou plus de quatre : du texte ;
+//   - « \ » devant « * », « # », « > », « | », « : » ou « \ » : le caractère lui-même, tel qu'il est imprimé.
 // Tout le reste est du texte : une ligne non vide est un paragraphe, une liste garde ses marques imprimées
 // (« I. », « 1. », « а) »), il n'y a ni lien, ni image, ni code, ni HTML.
 //
@@ -29,7 +34,10 @@
 // lien vers la page. Un texte qui en contiendrait déjà un le perd (il ne s'imprime pas).
 export const PART_MARK = "\uE000";
 const MAX_HEADING = 3;
-const ESCAPABLE = "\\*#>|";
+const MAX_VERSE = 4;
+// Décalage d'un vers par cran au-delà du premier : deux cadratins, des caractères ordinaires du texte.
+const VERSE_STEP = "\u2003\u2003";
+const ESCAPABLE = "\\*#>|:";
 const KINDS = { 1: "em", 2: "strong" };
 const isSpace = (character) => character === undefined || /\s/.test(character);
 // Ponctuation devant laquelle une emphase peut s'ouvrir (parenthèse, crochet, guillemet ouvrant, tiret) et
@@ -122,6 +130,14 @@ export function parseInline(line) {
   flush();
   while (open.length > 0) abandon();
   return root;
+}
+
+/** Cran (1 à 4) et texte d'un vers, texte vide pour une ligne de deux-points seuls ; null si la ligne n'en est pas un. */
+function verseOf(line) {
+  let depth = 0;
+  while (line[depth] === ":") depth += 1;
+  if (depth < 1 || depth > MAX_VERSE || (depth < line.length && line[depth] !== " " && line[depth] !== "\t")) return null;
+  return { depth, text: line.slice(depth).trim() };
 }
 
 /** Niveau (1 à 3) et texte d'une ligne de titre ; null si la ligne n'en est pas une. */
@@ -223,13 +239,17 @@ function tablesOf(lines) {
 /**
  * Blocs d'un texte, dans l'ordre : `{ type: "heading", level, children }`, `{ type: "quote", paragraphs }`
  * (les lignes « > » qui se suivent, un paragraphe par ligne), `{ type: "table", head, rows }` (les lignes
- * « | » qui se suivent ; `head` : lignes d'en-tête ou null ; une case : `{ children, span }`) ou `{ type: "paragraph", children }` par ligne
- * non vide.
+ * « | » qui se suivent ; `head` : lignes d'en-tête ou null ; une case : `{ children, span }`),
+ * `{ type: "verse", stanzas }` (les lignes « : » qui se suivent ; une strophe : ses vers, chacun une liste
+ * de nœuds) ou `{ type: "paragraph", children }` par ligne non vide.
  */
 export function parseMarkdown(text) {
   const blocks = [];
   let quote = null;
   let table = null;
+  let verse = null;
+  // Une ligne « : » seule ou une ligne vide a été vue depuis le dernier vers : le suivant ouvre une strophe.
+  let stanzaEnded = false;
   const closeTable = () => {
     if (table) blocks.push(...tablesOf(table));
     table = null;
@@ -238,8 +258,26 @@ export function parseMarkdown(text) {
     const line = row.trim();
     if (line === "") {
       closeTable();
+      stanzaEnded = true;
       continue;
     }
+    const verseLine = verseOf(line);
+    if (verseLine) {
+      closeTable();
+      quote = null;
+      if (verseLine.text === "") stanzaEnded = true;
+      else {
+        if (!verse) blocks.push(verse = { type: "verse", stanzas: [[]] });
+        else if (stanzaEnded) verse.stanzas.push([]);
+        stanzaEnded = false;
+        const nodes = [];
+        if (verseLine.depth > 1) nodes.push({ type: "text", text: VERSE_STEP.repeat(verseLine.depth - 1) });
+        for (const node of parseInline(verseLine.text)) push(nodes, node);
+        verse.stanzas.at(-1).push(nodes);
+      }
+      continue;
+    }
+    verse = null;
     if (line[0] === "|") {
       quote = null;
       (table ??= []).push(line);
@@ -274,12 +312,29 @@ export function markdownFields(profile) {
   return [rules.textField, ...(Array.isArray(rules.extraTextFields) ? rules.extraTextFields : [])].filter((field) => typeof field === "string");
 }
 
-const BLOCK_PREFIX = /^(?:#{1,3}[ \t]+|>[ \t]*|\|[ \t]*)/;
+const BLOCK_PREFIX = /^(?:#{1,3}[ \t]+|>[ \t]*|\|[ \t]*|:{1,4}[ \t]+)/;
+// Ligne de deux-points seuls (séparation de strophes), fin de ligne comprise ; cherchée à une position donnée.
+const LONE_COLONS = /:{1,4}[ \t]*[\r\n]+/y;
+
+/**
+ * Marque de ligne en tête d'un texte : les lignes de deux-points seuls du début, qui ne portent pas de
+ * texte, puis la marque de la première ligne qui en porte. Une boucle, pas une répétition dans une
+ * expression : le nombre de lignes n'a pas de limite.
+ */
+function prefixOf(body) {
+  let end = 0;
+  for (;;) {
+    LONE_COLONS.lastIndex = end;
+    if (!LONE_COLONS.test(body)) break;
+    end = LONE_COLONS.lastIndex;
+  }
+  return body.slice(0, end) + (BLOCK_PREFIX.exec(body.slice(end))?.[0] ?? "");
+}
 
 /**
  * Texte d'un bloc où chaque partie non vide est précédée de son repère, dans l'ordre : le n-ième repère
- * rencontré désigne la n-ième partie rendue dans `marked`. Devant un titre, une citation ou une ligne de
- * tableau, le repère passe après la marque de ligne, qui doit rester en tête de ligne.
+ * rencontré désigne la n-ième partie rendue dans `marked`. Devant un titre, une citation, un vers ou une ligne de
+ * tableau, le repère passe après la marque de ligne (et après les lignes de deux-points seuls qui la précèdent), qui doit rester en tête de ligne.
  */
 export function markParts(parts) {
   let text = "";
@@ -288,7 +343,7 @@ export function markParts(parts) {
     const body = String(part?.text ?? "").replaceAll(PART_MARK, "");
     if (body === "") continue;
     const separator = String(part?.separator ?? "").replaceAll(PART_MARK, "");
-    const prefix = text === "" || /[\r\n]$/.test(text + separator) ? BLOCK_PREFIX.exec(body)?.[0] ?? "" : "";
+    const prefix = text === "" || /[\r\n]$/.test(text + separator) ? prefixOf(body) : "";
     text += separator + prefix + PART_MARK + body.slice(prefix.length);
     marked.push(part);
   }

@@ -655,6 +655,11 @@
   color: var(--text-secondary);
 }
 
+/* Vers d'un chant ou d'un poème : une strophe en retrait, comme sur la page imprimée. */
+.md__verse {
+  margin-inline-start: 2em;
+}
+
 /* Tableau d'un texte mis en forme : défile en largeur plutôt que de déborder ; filets fins. */
 .md__table {
   display: block;

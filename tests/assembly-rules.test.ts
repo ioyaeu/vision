@@ -162,7 +162,7 @@ describe("profil prikaz 1.5.0", () => {
   test("version, schéma à onze champs requis, règles d'assemblage", () => {
     const profile = prikaz();
     const schema = profile.schema as { items: { properties: Record<string, { type: unknown }>; required: string[] } };
-    assert.equal(profile.version, "1.5.1");
+    assert.equal(profile.version, "1.5.2");
     assert.deepEqual(Object.keys(schema.items.properties), FIELDS);
     assert.deepEqual(schema.items.required, FIELDS);
     assert.equal(schema.items.properties.continues_next!.type, "boolean");

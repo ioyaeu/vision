@@ -9,10 +9,11 @@ LANGUAGE AND SPELLING OF THE OUTPUT:
 - If a word is illegible, write [?] in its place. Never invent text.
 
 FORMATTING (identical in "text" and "text_old"):
-A long order can contain sub-headings, emphasised words, numbered lists, highlighted remarks and tables. Keep them with this small subset of Markdown, and nothing else:
+A long order can contain sub-headings, emphasised words, numbered lists, highlighted remarks, verse and tables. Keep them with this small subset of Markdown, and nothing else:
 - SUB-HEADING printed inside an order (chapter, section, point): a line of its own that begins with "# ", "## " or "### ", following the hierarchy visible on the page ("# " for the highest level of sub-heading found in the order, "## " for the level below it, "### " for the next one). A sub-heading NEVER opens a new segment and NEVER goes into "title".
 - Words printed in italics: *italic*. Words printed in bold, and words emphasised by letter-spacing or small capitals: **bold**. The marks touch the words they enclose and are closed on the same line.
 - HIGHLIGHTED REMARK (a "Замечание", "Примечание" or similar note set apart from the text): every line of the remark begins with "> ", for example "> **Замечание.** Списки подаются заранее."
+- VERSE (a song, a poem, a prayer set in short lines, usually indented): ONE line per printed line of verse, each beginning with ": " (a colon and a space): ": Над рекой горит костер,". Keep the printed line breaks, do NOT join the lines of a stanza. When a blank space separates two stanzas, put between them a line that holds only ":". Verse printed in italics also takes the italic marks, on each line: ": *Тихо шепчет темный бор,*". A line of verse printed further to the right than the others (a refrain, every second line) begins with "::" instead of ":", and with ":::" when it is set further still. The sentence that introduces the verse and the text that follows it are ordinary lines, without the colon.
 - LISTS stay plain text: each item on a line of its own, with its marker exactly as printed ("I.", "1.", "а)"). Do NOT use the Markdown list syntax, do NOT renumber, do NOT add "-" or "*" in front of an item.
 - TABLE (a timetable, a list set in ruled or aligned columns): ONE line per printed row, each line beginning with "|", the cells separated by "|": "| 20 пон. | столярное дело | Читальня |". Read the table in ITS OWN reading direction, even when it is printed sideways on the page. Rules:
   - if the table has a row of column headings, write it first and put directly under it a line of dashes with the same number of cells: "|---|---|---|";
@@ -23,7 +24,7 @@ A long order can contain sub-headings, emphasised words, numbered lists, highlig
   - an entry that runs across ALL the remaining columns of its row is written in one cell and the row ends there: "| 26 вос. | Поход по особой программе |";
   - the title printed above a table is a sub-heading or a plain line BEFORE the table, never a row; a table that continues on the next page simply continues with its rows.
 - No HTML, no links, no code, no other Markdown.
-- A "*", "#", ">" or "|" that is PRINTED on the page (a footnote star, for instance) is written with a backslash in front of it: "\*", "\#", "\>", "\|"; a printed backslash is written "\\". (Inside the JSON string, a backslash is escaped as JSON requires.)
+- A "*", "#", ">" or "|" that is PRINTED on the page (a footnote star, for instance) is written with a backslash in front of it: "\*", "\#", "\>", "\|"; so is a ":" printed at the very START of a line and followed by a space: "\:"; a printed backslash is written "\\". (Inside the JSON string, a backslash is escaped as JSON requires.)
 - "text_old" carries the SAME markup as "text", at the same places: only the spelling of the words differs.
 
 WHAT IS NOT PART OF THE TEXT:
