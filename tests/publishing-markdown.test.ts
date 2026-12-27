@@ -3,7 +3,7 @@
 // adresse. Texte fictif, aucun réseau.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { markdownBlocks, markdownInline } from "../src/publishing/markdown.ts";
+import { markdownBlocks, markdownInline, TABLE_STYLES } from "../src/publishing/markdown.ts";
 import { escapeText, paragraphsOf, renderArticle } from "../src/publishing/template.ts";
 import type { ArticleSource } from "../src/publishing/template.ts";
 import type { AssemblyRules, BlockTransform, PublishTemplate } from "../src/types.ts";
@@ -11,6 +11,16 @@ import type { AssemblyRules, BlockTransform, PublishTemplate } from "../src/type
 const html = (text: string) => markdownBlocks(text).join("\n");
 
 describe("Markdown : blocs", () => {
+  test("tableau : habillage écrit avec lui, le thème d'un site n'en donnant pas toujours ; valeurs fixes, que WordPress garde", () => {
+    assert.equal(html("| a | b |\n|---|---|\n| \" style=\"x || "), `<div style="overflow:auto"><table style="${TABLE_STYLES.table}"><thead><tr><th style="${TABLE_STYLES.cell}">a</th><th style="${TABLE_STYLES.cell}">b</th></tr></thead><tbody><tr><td colspan="2" style="${TABLE_STYLES.cell}">&quot; style=&quot;x</td></tr></tbody></table></div>`);
+    // Le filtre de WordPress ôte une déclaration dont il ne connaît pas la propriété, ou qui porte une parenthèse ou une esperluette.
+    const allowed = ["overflow", "border-collapse", "margin", "border", "padding", "text-align", "vertical-align"];
+    for (const style of Object.values(TABLE_STYLES)) for (const declaration of style.split(";")) {
+      assert.match(declaration, /^[a-z-]+:[a-z0-9# .]+$/);
+      assert.ok(allowed.includes(declaration.split(":")[0]!), declaration);
+    }
+  });
+
   test("un tableau de très nombreuses lignes ne fait pas déborder la pile", () => {
     const [table] = markdownBlocks("|a|b\n".repeat(200_000));
     assert.equal(table!.length > 200_000, true);

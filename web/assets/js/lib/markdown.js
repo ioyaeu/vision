@@ -12,7 +12,8 @@
 //   - en début de ligne : « | » (ligne d'un tableau, cases séparées par « | ») ; les lignes « | » qui se
 //     suivent forment un tableau, une ligne vide le termine. Une ligne qui n'a que des tirets
 //     (« |---|---| ») fait de la ligne d'avant l'en-tête d'un tableau, qui commence là : deux tableaux à la
-//     suite, ou des intitulés réimprimés en tête de page, donnent deux tableaux. Deux barres collées (« || ») : la case d'avant s'étend sur une colonne de plus ; une espace
+//     suite, ou des intitulés réimprimés en tête de page, donnent deux tableaux. Un en-tête peut tenir sur
+//     deux lignes : un intitulé étendu (« || ») au-dessus de ses colonnes, une case vide sous les autres. Deux barres collées (« || ») : la case d'avant s'étend sur une colonne de plus ; une espace
 //     entre deux barres (« | | ») : une case vide. Une ligne plus courte que les autres : sa dernière case
 //     va jusqu'au bout du tableau (ligne imprimée en travers des colonnes) ;
 //   - « \ » devant « * », « # », « > », « | » ou « \ » : le caractère lui-même, tel qu'il est imprimé.
@@ -170,15 +171,29 @@ function tableCells(line) {
   return cells;
 }
 
-/** Tableau d'un en-tête (ou null) et de ses lignes : chaque ligne plus courte voit sa dernière case aller jusqu'au bout. */
+/** Tableau d'un en-tête (ses lignes, ou null) et de ses lignes : chaque ligne plus courte voit sa dernière case aller jusqu'au bout. */
 function tableOf(head, rows) {
   const width = (cells) => cells.reduce((sum, cell) => sum + cell.span, 0);
-  const columns = rows.reduce((most, cells) => Math.max(most, width(cells)), head ? width(head) : 0);
+  const columns = [head ?? [], rows].reduce((most, lines) => lines.reduce((wide, cells) => Math.max(wide, width(cells)), most), 0);
   const finish = (cells) => {
     cells[cells.length - 1].span += columns - width(cells);
     return cells.map((cell) => ({ children: parseInline(cell.raw), span: cell.span }));
   };
-  return { type: "table", head: head ? finish(head) : null, rows: rows.map(finish) };
+  return { type: "table", head: head ? head.map(finish) : null, rows: rows.map(finish) };
+}
+
+const cellText = (cell) => cell.raw.replaceAll(PART_MARK, "").trim();
+
+/**
+ * Nombre de lignes, à la fin de `rows`, qui forment l'en-tête annoncé par une ligne de tirets : celles de
+ * l'en-tête précédent si elles sont réimprimées telles quelles ; deux si le tableau commence par un intitulé
+ * étendu au-dessus d'une ligne qui laisse une case vide sous un autre ; une sinon.
+ */
+function headSize(rows, before) {
+  const same = (cells, others) => cells.length === others.length && cells.every((cell, index) => cellText(cell) === cellText(others[index]));
+  if (before && before.length <= rows.length && rows.slice(-before.length).every((cells, index) => same(cells, before[index]))) return before.length;
+  const grouped = !before && rows.length === 2 && rows[0].some((cell) => cell.span > 1) && rows[1].some((cell) => cellText(cell) === "");
+  return grouped ? 2 : 1;
 }
 
 /** Tableaux des lignes « | » qui se suivent, dans l'ordre ; aucun si aucune ligne n'a de case. */
@@ -191,10 +206,10 @@ function tablesOf(lines) {
   };
   for (const cells of lines.map(tableCells)) {
     if (cells.length === 0) continue;
-    if (rows.length > 0 && cells.every((cell) => SEPARATOR_CELL.test(cell.raw.replaceAll(PART_MARK, "").trim()))) {
-      const next = rows.pop();
+    if (rows.length > 0 && cells.every((cell) => SEPARATOR_CELL.test(cellText(cell)))) {
+      const next = rows.splice(-headSize(rows, head));
       // Une page commence par cette ligne : son repère passe à la fin de l'en-tête, sans changer de rang.
-      if (cells.some((cell) => cell.raw.includes(PART_MARK))) next[next.length - 1].raw += PART_MARK;
+      if (cells.some((cell) => cell.raw.includes(PART_MARK))) next.at(-1).at(-1).raw += PART_MARK;
       close();
       head = next;
       rows = [];
@@ -207,7 +222,7 @@ function tablesOf(lines) {
 /**
  * Blocs d'un texte, dans l'ordre : `{ type: "heading", level, children }`, `{ type: "quote", paragraphs }`
  * (les lignes « > » qui se suivent, un paragraphe par ligne), `{ type: "table", head, rows }` (les lignes
- * « | » qui se suivent ; une case : `{ children, span }`) ou `{ type: "paragraph", children }` par ligne
+ * « | » qui se suivent ; `head` : lignes d'en-tête ou null ; une case : `{ children, span }`) ou `{ type: "paragraph", children }` par ligne
  * non vide.
  */
 export function parseMarkdown(text) {
