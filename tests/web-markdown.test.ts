@@ -74,6 +74,13 @@ describe("nœuds de la page", () => {
     assert.equal(dom([...marked.walk()].find((element: any) => element.tagName === "TD")), "[1]a");
   });
 
+  test("une page qui commence par la ligne de tirets : l'en-tête reste un en-tête, les repères gardent leur rang", () => {
+    const { text, marked } = markParts([{ text: "| a | b |" }, { separator: "\n", text: "|---|---|\n| 1 | 2 |" }, { separator: "\n", text: "| 3 | 4 |" }]);
+    assert.equal(marked.length, 3);
+    const view = markdownView(text, { mark: (index: number) => `[${index}]` });
+    assert.equal(dom(view), "<table><thead><tr><th>[0]a</th><th>b[1]</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr><tr><td>[2]3</td><td>4</td></tr></tbody></table>");
+  });
+
   test("texte vide : rien", () => {
     assert.equal(markdownView("").children.length, 0);
     assert.equal(markdownView(null).children.length, 0);

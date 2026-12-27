@@ -534,3 +534,19 @@ describe("migration vers la version 13", () => {
     db.close();
   });
 });
+
+test("essai de reconnaissance : une entrée désactivée ne cache pas celle que la traduction emploiera", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vision-match-"));
+  try {
+    const profile = { id: "ordres", version: "1.0.0", name: "Ordres", schema: {}, prompt: "", labels: {}, transforms: {}, glossary: [
+      { source: "ровер", targets: { fr: "routier" } }, { source: "роверинг", targets: { fr: "la Route" } },
+    ] } as unknown as Profile;
+    const store = openStore(dir, { profiles: new Map([["ordres", profile]]) } as never);
+    assert.deepEqual(store.glossary.match("ordres", "Роверинг")!.map((match) => match.source), ["роверинг"]);
+    assert.equal(store.glossary.apply("ordres", { action: "disable", source: "роверинг" }).ok, true);
+    assert.deepEqual(store.glossary.match("ordres", "Роверинг")!.map((match) => [match.source, match.origin]), [["ровер", "profile"], ["роверинг", "disabled"]]);
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

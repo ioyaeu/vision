@@ -43,6 +43,11 @@ export type UncertaintyReason =
    * n'annonçait de suite (ni le segment précédent, ni lui-même) : il ne lui appartient peut-être pas.
    */
   | "attached_without_continuation"
+  /**
+   * Règle `startFields` : un texte titré a ouvert son bloc alors que l'ordre d'avant, qui a un en-tête, n'a
+   * reçu aucun champ de fin. C'est peut-être un intertitre de cet ordre : les deux blocs sont signalés.
+   */
+  | "title_before_end"
   /** Deux parties du bloc donnent des valeurs différentes pour un même champ ; la première est gardée. */
   | "conflicting_key";
 
@@ -99,7 +104,7 @@ const BROKEN_END = /[\p{L}\p{N},;\-\u2010\u00AD]$/u;
 const MARKDOWN_BLOCK_START = /^(?:#{1,3}[ \t]|>)/;
 const MARKDOWN_HEADING_START = /^#{1,3}[ \t]/;
 // Ligne d'un tableau : elle tient sur sa ligne, rien ne s'y recolle et rien ne la prolonge.
-const MARKDOWN_TABLE_ROW = /^\|/;
+const MARKDOWN_TABLE_ROW = /^\s*\|/;
 const lastLineOf = (text: string): string => text.slice(Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1);
 // Mot coupé sous une emphase que la consigne fait fermer en fin de page : « **снаря-** ». L'astérisque
 // échappé (« \* ») n'est pas une marque : il suit une barre oblique, pas le trait d'union.
@@ -337,6 +342,11 @@ export function assemble(rules: AssemblyRules, pages: AssemblyPage[]): Block[] {
           mark(current, flag("no_continuation_after_break", page));
           if (!headed) mark(block, flag("no_continuation_after_break", page));
         }
+      }
+      // Un texte titré ouvre son bloc après un ordre resté sans fin : l'un est peut-être coupé, l'autre un intertitre.
+      if (untilClosed && starts && !headed && current && !closed && Object.values(current.heading).some((value) => value !== null)) {
+        mark(current, flag("title_before_end", page));
+        mark(block, flag("title_before_end", page));
       }
       append(block, page, text, joiner, markup);
       appendExtras(block, segment, page);

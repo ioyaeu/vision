@@ -475,6 +475,22 @@ describe("startFields : un texte titré que rien n'annonçait ouvre son bloc", (
     assert.deepEqual(blocks.flatMap(reasons), []);
   });
 
+  test("ordre numéroté sans date, lieu ni signature : le texte titré ouvre son bloc, et les deux sont signalés", () => {
+    // Même page : le premier texte, comme la consigne le veut, ne continue pas. Un intertitre pris pour un titre
+    // couperait l'ordre : ni la partie restée ni la partie détachée ne passent sans alerte.
+    const same = assemble(START, pages([
+      { number: "№ 7", title: "О лагере", text: "Лагерь открывается в июле." },
+      { title: "Снаряжение", text: "Каждому иметь котелок.\n5 июня 1925 г.", date: "05/06/1925" },
+    ]));
+    assert.deepEqual(same.map((block) => block.key.title), ["О лагере", "Снаряжение"]);
+    assert.deepEqual(same.map(reasons), [["title_before_end@0"], ["title_before_end@0"]]);
+    const next = assemble(START, pages([{ number: "№ 9", text: "Общие положения." }], [{ title: "Раздел второй", text: "Пункт второй.", date: "03/05/1930" }]));
+    assert.deepEqual(next.map(reasons), [["title_before_end@1"], ["title_before_end@1"]]);
+    // L'ordre clos par sa date : rien à signaler.
+    const closed = assemble(START, pages([{ number: "№ 9", text: "Общие положения.", date: "01/05/1930" }, { title: "О роверах", text: "Письмо." }]));
+    assert.deepEqual(closed.map(reasons), [[], []]);
+  });
+
   test("un intertitre lu comme un titre reste dans l'ordre quand une suite était annoncée", () => {
     const blocks = assemble(START, pages(
       [{ number: "№ 50", title: "О лагере", text: "Вводная часть.", continues_next: true }],
@@ -542,6 +558,8 @@ describe("tableaux : la jointure des pages ne touche pas aux lignes d'un tableau
   test("texte après un tableau, tableau après un texte : chacun sur sa ligne, même après un mot coupé", () => {
     assert.deepEqual(joinTexts("Текст.\n| a | b", "и т. д.", " ", "markdown"), { previous: "Текст.\n| a | b", separator: "\n" });
     assert.deepEqual(joinTexts("Расписание сле-", "| a | b |", " ", "markdown"), { previous: "Расписание сле-", separator: "\n" });
+    // Une ligne de tableau décalée par des espaces reste une ligne de tableau, comme pour l'analyse.
+    assert.deepEqual(joinTexts("| a | b |\n  | c | d |", "Явка обязательна.", " ", "markdown"), { previous: "| a | b |\n  | c | d |", separator: "\n" });
     // Sans le balisage, une barre n'a pas de sens particulier.
     assert.deepEqual(joinTexts("сле-", "дующее | a", " "), { previous: "сле", separator: "" });
   });

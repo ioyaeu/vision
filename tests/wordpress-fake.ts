@@ -60,7 +60,7 @@ export interface FakeWordPress {
   post(language: string, id: number): FakePost | undefined;
   /** Article déjà présent sur le site (saisi à la main) ; rend son identifiant. */
   seed(language: string, post: Partial<FakePost> & { title: string }): number;
-  category(language: string, name: string, parent?: string): number;
+  category(language: string, name: string, parent?: string, slug?: string): number;
   /** Modification faite sur le site : contenu et date de modification changent. */
   edit(language: string, id: number, changes?: Partial<FakePost>): void;
   /** Réponse imposée à la prochaine requête qui satisfait `match` (panne simulée), une seule fois. */
@@ -245,7 +245,7 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       const name = String(body.name ?? "");
       const parent = Number(body.parent ?? 0);
       if (site.categories.some((category) => category.name === name && category.parent === parent)) return fail(400, "term_exists");
-      const category = { id: site.nextTermId++, name, parent, slug: slugOf(name) };
+      const category = { id: site.nextTermId++, name, parent, slug: String(body.slug ?? slugOf(name)) };
       site.categories.push(category);
       return send(res, 201, category);
     }
@@ -348,12 +348,12 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       site.posts.push(created);
       return created.id;
     },
-    category(language, name, parent) {
+    category(language, name, parent, slug = slugOf(name)) {
       const site = siteOf(language);
       const parentId = parent === undefined ? 0 : site.categories.find((category) => category.name === parent)!.id;
       const known = site.categories.find((category) => category.name === name && category.parent === parentId);
       if (known) return known.id;
-      const category = { id: site.nextTermId++, name, parent: parentId, slug: slugOf(name) };
+      const category = { id: site.nextTermId++, name, parent: parentId, slug };
       site.categories.push(category);
       return category.id;
     },

@@ -74,6 +74,14 @@ Le système SHALL créer les articles en brouillon et MUST NOT les mettre en lig
 - **WHEN** une rubrique du gabarit n'existe pas sur le site
 - **THEN** elle n'est créée qu'avec une confirmation explicite
 
+#### Scenario: Rubrique renommée sur le site
+- **WHEN** le gabarit déclare le slug d'une rubrique et que celle-ci a changé de nom sur le site
+- **THEN** elle est retrouvée par ce slug, sous sa rubrique mère, avant toute recherche par nom exact
+
+#### Scenario: Slug déclaré, articles déjà envoyés
+- **WHEN** un slug est ajouté à une rubrique du gabarit
+- **THEN** aucun article déjà envoyé ne devient « à mettre à jour »
+
 #### Scenario: Échec en cours d'envoi
 - **WHEN** l'envoi échoue ou le service s'arrête après la création d'un brouillon
 - **THEN** la reprise poursuit sur ce brouillon et n'en crée pas un second

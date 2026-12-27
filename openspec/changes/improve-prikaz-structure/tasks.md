@@ -58,4 +58,5 @@
 - [x] 8.2 Tests en échec puis code : appel de note « *) » et astérisques dans un mot ou un nombre laissés en texte (jeu de cas partagé)
 - [x] 8.3 Tests en échec puis code : motif `attached_without_continuation` (rattachement sans annonce de suite, ordre jamais clos en fin de document), libellés et export ; « ni date, ni lieu, ni signature »
 - [x] 8.4 Tests en échec puis code : saisie en cours protégée des relances (`except` / `held`), « Revenir au modèle » désactivé pendant la saisie, saisie abandonnée dite
+- [x] 8.6 Tests en échec puis code, revue des tableaux et des annexes : tableaux successifs séparés, signalement `title_before_end`, graphie la plus proche dans le glossaire et recherche sans garder les passages, rubrique désignée par son slug déclaré
 - [ ] 8.5 Vérifier dans un navigateur les points 8.2 à 8.4 (non fait : fonctions pures et faux document seulement)

@@ -10,8 +10,9 @@
 //     précède la fin de la ligne, une espace ou une ponctuation : pas d'emphase au milieu d'un mot ou d'un
 //     nombre, et un appel de note (« *) ») reste du texte ;
 //   - en début de ligne : « | » (ligne d'un tableau, cases séparées par « | ») ; les lignes « | » qui se
-//     suivent forment un tableau. Si la deuxième ligne n'a que des tirets (« |---|---| »), la première est
-//     l'en-tête. Deux barres collées (« || ») : la case d'avant s'étend sur une colonne de plus ; une espace
+//     suivent forment un tableau, une ligne vide le termine. Une ligne qui n'a que des tirets
+//     (« |---|---| ») fait de la ligne d'avant l'en-tête d'un tableau, qui commence là : deux tableaux à la
+//     suite, ou des intitulés réimprimés en tête de page, donnent deux tableaux. Deux barres collées (« || ») : la case d'avant s'étend sur une colonne de plus ; une espace
 //     entre deux barres (« | | ») : une case vide. Une ligne plus courte que les autres : sa dernière case
 //     va jusqu'au bout du tableau (ligne imprimée en travers des colonnes) ;
 //   - « \ » devant « * », « # », « > », « | » ou « \ » : le caractère lui-même, tel qu'il est imprimé.
@@ -132,7 +133,8 @@ function headingOf(line) {
 }
 
 // Ligne de séparation d'un en-tête de tableau : des cases de tirets, deux-points d'alignement tolérés.
-const SEPARATOR_CELL = /^:?-+:?$/;
+// Deux tirets au moins : un tiret seul est une case imprimée (« rien »).
+const SEPARATOR_CELL = /^:?-{2,}:?$/;
 
 /**
  * Cases d'une ligne de tableau (elle commence par « | ») : `{ raw, span }`, le texte brut de la case et le
@@ -168,23 +170,38 @@ function tableCells(line) {
   return cells;
 }
 
-/** Tableau des lignes « | » qui se suivent ; null si aucune n'a de case. */
-function tableOf(lines) {
-  let rows = lines.map(tableCells).filter((cells) => cells.length > 0);
-  if (rows.length === 0) return null;
-  let head = null;
-  if (rows.length > 1 && rows[1].every((cell) => SEPARATOR_CELL.test(cell.raw))) {
-    head = rows[0];
-    rows = rows.slice(2);
-  }
-  const all = head ? [head, ...rows] : rows;
+/** Tableau d'un en-tête (ou null) et de ses lignes : chaque ligne plus courte voit sa dernière case aller jusqu'au bout. */
+function tableOf(head, rows) {
   const width = (cells) => cells.reduce((sum, cell) => sum + cell.span, 0);
-  const columns = Math.max(...all.map(width));
+  const columns = rows.reduce((most, cells) => Math.max(most, width(cells)), head ? width(head) : 0);
   const finish = (cells) => {
     cells[cells.length - 1].span += columns - width(cells);
     return cells.map((cell) => ({ children: parseInline(cell.raw), span: cell.span }));
   };
   return { type: "table", head: head ? finish(head) : null, rows: rows.map(finish) };
+}
+
+/** Tableaux des lignes « | » qui se suivent, dans l'ordre ; aucun si aucune ligne n'a de case. */
+function tablesOf(lines) {
+  const tables = [];
+  let head = null;
+  let rows = [];
+  const close = () => {
+    if (head || rows.length > 0) tables.push(tableOf(head, rows));
+  };
+  for (const cells of lines.map(tableCells)) {
+    if (cells.length === 0) continue;
+    if (rows.length > 0 && cells.every((cell) => SEPARATOR_CELL.test(cell.raw.replaceAll(PART_MARK, "").trim()))) {
+      const next = rows.pop();
+      // Une page commence par cette ligne : son repère passe à la fin de l'en-tête, sans changer de rang.
+      if (cells.some((cell) => cell.raw.includes(PART_MARK))) next[next.length - 1].raw += PART_MARK;
+      close();
+      head = next;
+      rows = [];
+    } else rows.push(cells);
+  }
+  close();
+  return tables;
 }
 
 /**
@@ -198,11 +215,15 @@ export function parseMarkdown(text) {
   let quote = null;
   let table = null;
   const closeTable = () => {
-    const block = table && tableOf(table);
-    if (block) blocks.push(block);
+    if (table) blocks.push(...tablesOf(table));
     table = null;
   };
-  for (const line of linesOf(text)) {
+  for (const row of String(text ?? "").split(/\r\n|\r|\n/)) {
+    const line = row.trim();
+    if (line === "") {
+      closeTable();
+      continue;
+    }
     if (line[0] === "|") {
       quote = null;
       (table ??= []).push(line);

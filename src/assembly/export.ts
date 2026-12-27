@@ -13,6 +13,7 @@ const REASONS: Record<UncertaintyReason, string> = {
   unfinished: "le dernier segment dit que le texte continue, et aucune page ne le suit",
   heading_before_end: "un en-tête ouvre le bloc suivant alors que celui-ci n'a ni date, ni lieu, ni signature de fin",
   attached_without_continuation: "un passage sans en-tête a été rattaché à ce bloc sans qu'une suite ait été annoncée : il ne lui appartient peut-être pas",
+  title_before_end: "un texte titré ouvre un autre bloc alors que l'ordre qui précède n'a ni date, ni lieu, ni signature de fin : c'est peut-être un intertitre de cet ordre",
   conflicting_key: "deux parties du bloc donnent des valeurs différentes pour un même champ ; la première est gardée",
 };
 const RULE = "=".repeat(60);

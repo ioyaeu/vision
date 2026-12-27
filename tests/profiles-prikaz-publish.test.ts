@@ -129,9 +129,9 @@ describe("profil prikaz 1.5.0 : gabarit de publication", () => {
   test("trois langues, le russe d'abord ; date de l'ordre ; rubriques par leur nom", () => {
     const { publish } = prikaz();
     assert.deepEqual([publish!.source, publish!.dateField, publish!.numberField, Object.keys(publish!.languages)], ["ru", "date", "number", ["ru", "fr", "en"]]);
-    assert.deepEqual(publish!.languages.ru!.categories, [{ name: "Приказы" }]);
-    assert.deepEqual(publish!.languages.fr!.categories, [{ name: "Prikazy" }]);
-    assert.deepEqual(publish!.languages.en!.categories, [{ name: "Prikazy" }]);
+    assert.deepEqual(publish!.languages.ru!.categories, [{ name: "Приказы", slug: "prikaz" }]);
+    assert.deepEqual(publish!.languages.fr!.categories, [{ name: "Prikazy", slug: "prikazy" }]);
+    assert.deepEqual(publish!.languages.en!.categories, [{ name: "Prikazy", slug: "prikazy" }]);
   });
 
   test("ordre numéroté : chaque site dans sa langue ; en russe, l'orthographe d'origine repliée à la suite", () => {

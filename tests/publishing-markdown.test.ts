@@ -11,6 +11,11 @@ import type { AssemblyRules, BlockTransform, PublishTemplate } from "../src/type
 const html = (text: string) => markdownBlocks(text).join("\n");
 
 describe("Markdown : blocs", () => {
+  test("un tableau de très nombreuses lignes ne fait pas déborder la pile", () => {
+    const [table] = markdownBlocks("|a|b\n".repeat(200_000));
+    assert.equal(table!.length > 200_000, true);
+  });
+
   test("un texte sans marque est rendu comme avant : un paragraphe échappé par ligne non vide", () => {
     const text = " Первый абзац. \n\n\nВторой <b>абзац</b> & [code].\r\nI. Пункт первый.\n1. Подпункт.\nа) Буква. ";
     assert.deepEqual(markdownBlocks(text), paragraphsOf(text).map((line) => `<p>${escapeText(line)}</p>`));

@@ -115,8 +115,12 @@ export type PublishPart =
    * ne peut être rempli y est omis, au lieu d'empêcher l'article.
    */
   | { type: "details"; summary: string; body: PublishPart[] };
-/** Rubrique désignée par son nom ; `parent` : nom de sa rubrique mère, nommée avant elle dans la liste. */
-export interface PublishCategory { name: string; parent?: string }
+/**
+ * Rubrique désignée par son nom ; `parent` : nom de sa rubrique mère, nommée avant elle dans la liste ;
+ * `slug` : son identifiant dans les adresses du site, en caractères latins. Déclaré, il désigne la rubrique
+ * avant le nom (elle peut être renommée sur le site) et il est donné à celle que vision crée.
+ */
+export interface PublishCategory { name: string; parent?: string; slug?: string }
 /**
  * Assemblage (src/assembly) : `textField` porte le texte d'un segment ; `continuesField` (booléen) dit
  * que le premier segment d'une page poursuit la page précédente ; `continuesNextField` (booléen,

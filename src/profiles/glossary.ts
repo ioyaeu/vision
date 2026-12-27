@@ -179,45 +179,58 @@ function patternOf(spelling: string): RegExp | null {
 /** Nombre de motifs gardés (pour les essais). */
 export const patternCacheSize = () => patterns.size;
 
-/** Tous les passages du texte (déjà plié) où la graphie figure, casse ignorée : début et fin de chacun. */
-function hitsOf(spelling: string, folded: string): { start: number; end: number }[] {
-  const pattern = patternOf(spelling);
-  if (!pattern) return [];
-  const hits: { start: number; end: number }[] = [];
-  pattern.lastIndex = 0;
-  for (let match = pattern.exec(folded); match !== null; match = pattern.exec(folded)) {
-    hits.push({ start: match.index, end: match.index + match[0].length });
-    if (match[0].length === 0) pattern.lastIndex += 1;
-  }
-  return hits;
-}
-
 interface Recognised { entry: GlossaryEntry; spelling: string; passage: string }
+
+/** Longueur d'une graphie ou d'un passage, ses mots séparés d'une seule espace. */
+const lengthOf = (text: string) => wordsOf(text).join(" ").length;
 
 /**
  * Graphies reconnues dans le texte (déjà plié), entrées et graphies dans l'ordre du glossaire, avec le premier
- * passage qui vaut pour chacune. Un passage ne vaut pas pour une graphie quand une AUTRE entrée reconnaît, au
- * même endroit, un passage plus long ou, à longueur égale, par une graphie plus longue : « роверинг » est le
- * terme « роверинг », pas « ровер » suivi d'une terminaison.
+ * passage qui vaut pour chacune. Quand plusieurs entrées reconnaissent exactement le même passage, seule vaut
+ * celle dont une graphie en est la plus proche par la longueur : « роверинг » est le terme « роверинг », pas
+ * « ровер » suivi d'une terminaison ; « суд » reste « суд », pas « судья ». À égale distance, toutes valent.
+ * Un terme composé ne tait pas le terme simple qu'il contient : leurs passages diffèrent.
+ * Les passages ne sont pas gardés : la recherche d'une graphie s'arrête au premier qui vaut pour elle.
  */
 function recognise(glossary: readonly GlossaryEntry[], folded: string): Recognised[] {
-  const all = glossary.flatMap((entry, index) => spellings(entry).flatMap((spelling) => hitsOf(spelling, folded).map((hit) => ({ index, spelling, ...hit }))));
-  const best = new Map<number, { end: number; size: number; index: number }>();
-  for (const hit of all) {
-    const known = best.get(hit.start);
-    if (!known || hit.end > known.end || (hit.end === known.end && hit.spelling.length > known.size)) best.set(hit.start, { end: hit.end, size: hit.spelling.length, index: hit.index });
-  }
-  const first = new Map<string, string>();
-  for (const hit of all) {
-    const winner = best.get(hit.start)!;
-    const shadowed = winner.index !== hit.index && (winner.end > hit.end || (winner.end === hit.end && winner.size > hit.spelling.length));
-    const key = `${hit.index}\u0000${hit.spelling}`;
-    if (!shadowed && !first.has(key)) first.set(key, folded.slice(hit.start, hit.end));
-  }
-  return glossary.flatMap((entry, index) => spellings(entry).flatMap((spelling) => {
-    const passage = first.get(`${index}\u0000${spelling}`);
-    return passage === undefined ? [] : [{ entry, spelling, passage }];
-  }));
+  const all = glossary.flatMap((entry, index) => spellings(entry).map((spelling) => ({ index, entry, spelling, size: lengthOf(spelling), initial: wordsOf(spelling)[0]?.[0] })));
+  // Un motif commence toujours par la première lettre de sa graphie : seules celles-là peuvent couvrir un passage.
+  const rivals = Map.groupBy(all, (item) => item.initial);
+  /** Entrées qui l'emportent pour un passage, par texte de passage : deux occurrences du même mot se décident pareil. */
+  const winners = new Map<string, Set<number>>();
+  const winnersOf = (passage: string): Set<number> => {
+    let found = winners.get(passage);
+    if (!found) {
+      const size = lengthOf(passage);
+      let nearest = Infinity;
+      found = new Set();
+      for (const rival of rivals.get(passage[0]) ?? []) {
+        const distance = Math.abs(size - rival.size);
+        if (distance > nearest) continue;
+        const pattern = patternOf(rival.spelling)!;
+        pattern.lastIndex = 0;
+        const match = pattern.exec(passage);
+        if (match === null || match.index !== 0 || match[0].length !== passage.length) continue;
+        if (distance < nearest) found.clear();
+        nearest = distance;
+        found.add(rival.index);
+      }
+      winners.set(passage, found);
+    }
+    return found;
+  };
+  return all.flatMap(({ index, entry, spelling }) => {
+    const pattern = patternOf(spelling);
+    // Le motif est partagé (cache) : sa position est reposée avant chaque recherche.
+    for (let from = 0; pattern !== null;) {
+      pattern.lastIndex = from;
+      const passage = pattern.exec(folded)?.[0];
+      if (passage === undefined) break;
+      from = pattern.lastIndex;
+      if (winnersOf(passage).has(index)) return [{ entry, spelling, passage }];
+    }
+    return [];
+  });
 }
 
 /**

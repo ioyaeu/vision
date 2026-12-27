@@ -120,6 +120,14 @@ describe("rendu d'un article", () => {
     assert.match(rendered.sha256, /^[0-9a-f]{64}$/);
   });
 
+  test("déclarer le slug d'une rubrique ne change pas l'empreinte : aucun article envoyé ne devient « à mettre à jour »", () => {
+    const named = article("ru");
+    const slugged = renderArticle({ ...TEMPLATE, languages: { ...TEMPLATE.languages, ru: { ...TEMPLATE.languages.ru!, categories: [{ name: "Приказы", slug: "prikaz" }] } } }, RULES, "ru", block());
+    assert.ok(slugged.ok);
+    assert.deepEqual(slugged.article.categories, [{ name: "Приказы", slug: "prikaz" }]);
+    assert.equal(slugged.article.sha256, named.sha256);
+  });
+
   test("le numéro passe tel quel dans les titres de toutes les langues, suffixe compris", () => {
     const lettered = block({ key: { number: "№ 7а", date: "04/10/1928", title: null, title_old: null } });
     assert.deepEqual([article("ru", lettered).title, article("fr", lettered).title], ["Приказъ № 7а.", "Prikaz n° 7а"]);
@@ -288,6 +296,7 @@ describe("gabarit déclaré par le profil", () => {
       [withRu({ ...ru, body: [{ type: "image" }, { type: "text", field: "text" }] }), /\/publish\/languages\/ru\/body\/0/],
       [withRu({ ...ru, body: [{ type: "heading", templates: ["{inconnu}"] }, { type: "text", field: "text" }] }), /\/publish\/languages\/ru\/body\/0.*inconnu/],
       [withRu({ ...ru, categories: [{ name: "" }] }), /\/publish\/languages\/ru\/categories/],
+      ...["приказы", "Prikaz", "a b", "a--b", "-a", "", "a/b", 5].map((slug) => [withRu({ ...ru, categories: [{ name: "Приказы", slug }] }), /\/publish\/languages\/ru\/categories\/0.*slug/] as [unknown, RegExp]),
       [withRu({ ...ru, categories: [{ name: "Sous", parent: "Absente" }] }), /\/publish\/languages\/ru\/categories.*Absente/],
       ["oui", /\/publish/],
     ];

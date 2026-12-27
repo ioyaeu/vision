@@ -545,6 +545,7 @@
   "blocks.reason.unfinished": "The last segment says the text continues, and no page follows it:",
   "blocks.reason.heading_before_end": "A new heading arrives while this block has no ending (no date, place or signature): its end may not have been read. See:",
   "blocks.reason.attached_without_continuation": "A passage without a heading was attached to this block although nothing announced a continuation: it may not belong to it (table of contents, other text). See:",
+  "blocks.reason.title_before_end": "A titled text starts a new article while the order before it has no ending (no date, place or signature): it may be a sub-heading of that order. See:",
   "blocks.reason.conflicting_key": "Two parts of this block give different values for the same field; the first is kept. See:",
   "blocks.extra.reconstructed": "Text reconstructed by the model while reading each page: it is not the text read, the image remains the reference.",
   "blocks.extra.none": "No page of this block carries this text.",
