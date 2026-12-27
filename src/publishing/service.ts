@@ -17,7 +17,7 @@ import type {
   BlockStore, DestinationSite, DocumentBlock, DocumentBlocks, NewDestination, Profile, Publication, PublicationStore, PublishCategory, PublishConfirm,
   PublishJob, PublishOutcome, PublishTemplate, StoredDestination,
 } from "../types.ts";
-import { numberOf, orderTitleNumber, parseReference, renderArticle, sameNumber, transformReferences } from "./template.ts";
+import { numberOf, orderTitleNumber, parseBlockDate, parseReference, renderArticle, sameNumber, transformReferences } from "./template.ts";
 import { requestedSources } from "../profiles/outputs.ts";
 import type { Article, ArticlePart, RenderBlocker } from "./template.ts";
 import { WordPressError, checkBaseUrl, checkSitePath, createWordPressClient } from "./wordpress.ts";
@@ -96,6 +96,8 @@ export interface LanguageCell {
   /** Transformations dont cette langue dépend, pour les lancer depuis l'écran. */
   transforms?: string[];
   article?: ArticleView;
+  /** Article en ligne créé par l'application, dont la date envoyée a été remplacée par le jour de sa mise en ligne (« AAAA-MM-JJ »). */
+  lostDate?: { site: string; expected: string };
   /** Dernière issue non aboutie pour cette langue (blocage à confirmer, erreur). */
   outcome?: PublishOutcome;
 }
@@ -122,6 +124,18 @@ export interface PublicationOverview {
   /** Articles connus dont le bloc n'existe plus (en-tête corrigé, page retirée) : à oublier ou à rattacher à la main. */
   orphans: { id?: number; blockId: string; language: string; postId: number; link?: string; destinationId: number }[];
   counts: { blocks: number; published: number };
+  /** Articles en ligne dont la date est perdue (voir `lostDate`), d'après le dernier relevé. */
+  lostDates: number;
+}
+/**
+ * Ce que `restoreDates` a fait ; `skipped` : articles laissés tels quels, ou à vérifier, et pourquoi.
+ * « went_offline », « content_changed » : date écrite, mais l'article a quitté la ligne ou son contenu a
+ * changé en même temps ; les suivants ne sont pas touchés.
+ */
+export interface DatesRestored {
+  restored: number;
+  skipped: { blockId: string; language: string; reason: "busy" | "remote_missing" | "not_online" | "changed" | "protected_html" | "future_date" | "refused" | "went_offline" | "content_changed" }[];
+  overview: PublicationOverview;
 }
 /** `markup` : balisage des textes de l'aperçu (« markdown »), pour que l'écran les montre mis en forme. */
 export interface ArticlePreview { language: string; title: string; html: string; date: string; categories: PublishCategory[]; parts: ArticlePart[]; markup?: "markdown" }
@@ -157,6 +171,12 @@ export interface Publishing {
   forgetRecord(documentId: number, recordId: number): boolean;
   /** Relève sur le site le statut et la date de modification des articles connus ; rien n'est écrit sur le site. */
   refresh(documentId: number, body: unknown, signal?: AbortSignal): Promise<PublicationOverview>;
+  /**
+   * Remet aux articles en ligne qui l'ont perdue la date qui leur avait été envoyée, d'après le dernier
+   * relevé : la date seule, jamais le statut ni le contenu. L'article est relu juste avant : l'état du site
+   * décide. Pendant ce temps, envoyer, rattacher, oublier ou actualiser ce document est refusé (« conflict »).
+   */
+  restoreDates(documentId: number, body: unknown, signal?: AbortSignal): Promise<DatesRestored>;
   /** Traite une demande prise dans la file : une issue par langue. Lève seulement sur annulation ou erreur interne. */
   run(task: PublishTask, signal: AbortSignal): Promise<PublishOutcome[]>;
 }
@@ -191,6 +211,7 @@ const RECENT_MS = 60 * 60 * 1000;
 // « récent » tolère donc le plus grand écart de fuseau possible ; le titre provisoire et l'absence de lien
 // connu restent exigés.
 const ZONE_SKEW_MS = 14 * 60 * 60 * 1000;
+const DAY_MS = 86_400_000;
 /**
  * Nom du jeton dans le coffre : il entre dans les données authentifiées du chiffré, avec l'origine
  * (schéma, hôte, port) et le compte pour lesquels le jeton a été saisi. Un chiffré ne se lit donc pas pour
@@ -439,8 +460,28 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     ...(record.sentAt !== undefined && { sentAt: record.sentAt }),
   });
 
+  /**
+   * Jour du site et jour attendu quand un article en ligne, créé par l'application, a perdu sa date ; `date` :
+   * celle à remettre. C'est toujours une date que l'utilisateur a validée : celle du bloc si toutes ses pages
+   * sont relues, sinon celle qui a été envoyée, passée par les confirmations d'un envoi — jamais celle d'une
+   * page relancée et pas encore relue. Un lien d'avant ce suivi n'a pas de date envoyée : sans relecture, celle
+   * du bloc ne vaut que si l'article serait renvoyé à l'identique.
+   * Une mise en ligne groupée met l'instant présent : un jour antérieur à l'envoi de la date est une date
+   * choisie sur le site, pas une date perdue. Un jour de marge, et le jour seul : l'heure suit le fuseau du site.
+   */
+  function lostDateOf(context: Loaded, block: DocumentBlock, record: Publication | undefined, now: { sha256: string | undefined; reviewed: boolean }): { site: string; expected: string; date: string } | undefined {
+    if (!record || record.provisional || record.attached || record.sentSha256 === undefined || record.remoteStatus !== "publish" || !record.remoteDate) return undefined;
+    const own = parseBlockDate(block.key[context.template.dateField]);
+    const date = (now.reviewed ? own : null) ?? record.sentDate ?? (record.sentSha256 === now.sha256 ? own : null);
+    if (date === null) return undefined;
+    const [site, expected] = [record.remoteDate.slice(0, 10), date.slice(0, 10)];
+    const since = Date.parse(record.sentDateAt ?? record.sentAt ?? "");
+    if (site === expected || (Number.isFinite(since) && site < new Date(since - DAY_MS).toISOString().slice(0, 10))) return undefined;
+    return { site, expected, date };
+  }
+
   /** État d'un bloc dans une langue, pour une destination ; `rendered` : l'article qui serait envoyé, s'il peut l'être. */
-  function cellOf(context: Loaded, block: DocumentBlock, key: string, language: string, destination: StoredDestination | null, job: PublishJob | undefined): { cell: LanguageCell; article?: Article } {
+  function cellOf(context: Loaded, block: DocumentBlock, key: string, language: string, destination: StoredDestination | null, job: PublishJob | undefined, reviewed: Set<number>): { cell: LanguageCell; article?: Article } {
     const rendered = renderArticle(context.template, context.profile.assembly!, language, block);
     const record = context.records.find((candidate) => candidate.blockKey === key && candidate.language === language);
     const blockers: { code: string; detail: string }[] = rendered.ok ? [] : [...rendered.blockers];
@@ -473,6 +514,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       || (last.reason === "provisional_changed" && !record?.provisional) || (last.reason === "online_article" && (!record || record.remoteStatus === "draft"))
       || (["site_mismatch", "translation_exists", "provisional_ambiguous"].includes(last.reason ?? "") && known !== undefined));
     const outcome = lapsed ? undefined : last;
+    const lost = destination && record?.destinationId === destination.id ? lostDateOf(context, block, record, { sha256: rendered.ok ? rendered.article.sha256 : undefined, reviewed: unreviewedOf(block, reviewed).length === 0 }) : undefined;
     return {
       cell: {
         state,
@@ -480,6 +522,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
         blockers, action,
         ...(translation !== undefined && { translation }),
         ...(record && { article: articleView(record) }),
+        ...(lost && { lostDate: { site: lost.site, expected: lost.expected } }),
         ...(outcome && { outcome }),
       },
       ...(rendered.ok && { article: rendered.article }),
@@ -508,7 +551,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
           },
         }),
         languages: Object.fromEntries(languages.map((language) => {
-          const { cell } = cellOf(context, block, key, language, chosen, job);
+          const { cell } = cellOf(context, block, key, language, chosen, job, reviewed);
           // Une transformation ne compte que si ce bloc lui donne quelque chose à transformer.
           const transforms = transformsOf(context.template, language).filter((id) =>
             Object.keys(requestedSources(context.view.transforms.find((transform) => transform.id === id), block)).length > 0);
@@ -530,6 +573,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
         ...(record.id !== undefined && { id: record.id }), blockId: record.blockId, language: record.language, postId: record.postId, destinationId: record.destinationId, ...(record.link !== undefined && { link: record.link }),
       })),
       counts: { blocks: blocks.length, published: new Set(context.records.filter((record) => !record.provisional && context.keys.includes(record.blockKey)).map((record) => record.blockKey)).size },
+      lostDates: blocks.reduce((sum, block) => sum + Object.values(block.languages).filter((cell) => cell.lostDate).length, 0),
     };
   }
 
@@ -573,14 +617,22 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     .filter(([, cell]) => cell.action !== null && cell.article?.status !== undefined && cell.article.status !== "draft" && cell.article.status !== "missing")
     .map(([language, cell]) => ({ language, status: cell.article!.status! }));
 
+  /** Documents dont les dates sont en cours d'écriture : rien d'autre ne touche leurs liens pendant ce temps. */
+  const dating = new Set<number>();
+  function assertNotDating(documentId: number): void {
+    if (dating.has(documentId)) throw new PublishingError(409, "conflict", "Les dates de ce document sont en cours de rétablissement sur le site : attendez la fin, puis recommencez.");
+  }
+
   function request(documentId: number, blockId: string, body: unknown): { blockId: string; languages: string[] } {
+    assertNotDating(documentId);
     const context = loaded(documentId);
     const { block, key } = findBlock(context, blockId);
     const { destination, languages: asked, confirm } = readRequest(context, body);
     const languages = asked ?? Object.keys(context.template.languages).filter((language) => Object.hasOwn(destination.sites, language));
-    const unreviewed = unreviewedOf(block, publications.reviewedJobs(documentId));
+    const reviewed = publications.reviewedJobs(documentId);
+    const unreviewed = unreviewedOf(block, reviewed);
     const missing = missingConfirmations(block, unreviewed, confirm);
-    const cells = Object.fromEntries(languages.map((language) => [language, cellOf(context, block, key, language, destination, undefined).cell]));
+    const cells = Object.fromEntries(languages.map((language) => [language, cellOf(context, block, key, language, destination, undefined, reviewed).cell]));
     const online = confirm.online ? [] : onlineOf(Object.entries(cells));
     if (missing.length > 0 || online.length > 0) {
       throw new PublishingError(409, "confirmation_required", [
@@ -599,6 +651,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
   }
 
   function requestAll(documentId: number, body: unknown): ReturnType<Publishing["requestAll"]> {
+    assertNotDating(documentId);
     const context = loaded(documentId);
     const { destination, languages: asked, confirm } = readRequest(context, body);
     const languages = asked ?? Object.keys(context.template.languages);
@@ -609,7 +662,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     context.view.blocks.forEach((block, index) => {
       const key = context.keys[index]!;
       const reasons: { code: string; detail?: string }[] = missingConfirmations(block, unreviewedOf(block, reviewed), confirm).map((code) => ({ code }));
-      const cells = languages.map((language) => cellOf(context, block, key, language, destination, undefined).cell);
+      const cells = languages.map((language) => cellOf(context, block, key, language, destination, undefined, reviewed).cell);
       // Tout ou rien par bloc : une seule langue bloquée, et le bloc entier attend.
       for (const cell of cells) reasons.push(...cell.blockers);
       // Un article qui n'est plus un brouillon ne part jamais dans un envoi groupé sans la confirmation « online ».
@@ -686,8 +739,10 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     const wanted = [...article.categories, ...(site.categories ?? [])];
     const fields = (categories: number[]) => ({ title: article.titleHtml, content: article.html, date: article.date, categories });
     const sent = (post: RemotePost) => ({
-      postId: post.id, ...(post.link !== undefined && { link: post.link }), remoteStatus: post.status, remoteModified: post.modified, seenModified: post.modified,
+      postId: post.id, ...(post.link !== undefined && { link: post.link }), remoteStatus: post.status, remoteDate: post.date, remoteModified: post.modified, seenModified: post.modified,
       sentSha256: article.sha256, sentAt: new Date().toISOString(),
+      // Seul un brouillon reçoit la date (voir updatePost) : sur un autre article, celle d'avant reste la dernière envoyée.
+      ...(post.status === "draft" && { sentDate: article.date, sentDateAt: new Date().toISOString() }),
     });
     const noCategories = (missing: string[]) => blocked(language, "categories_missing", "createCategories", { categories: missing });
     const failed = (reason: string, message: string): PublishOutcome => ({ language, result: "failed", reason, message });
@@ -706,7 +761,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
         return blocked(language, "remote_missing", language);
       }
       const changed = record.remoteModified !== undefined && remote.modified !== record.remoteModified;
-      const seen = { ...record, remoteStatus: remote.status, seenModified: remote.modified, ...(remote.link !== undefined && { link: remote.link }) };
+      const seen = { ...record, remoteStatus: remote.status, remoteDate: remote.date, seenModified: remote.modified, ...(remote.link !== undefined && { link: remote.link }) };
       publications.saveRecord(seen);
       const online = () => blocked(language, "online_article", "online", { status: remote.status });
 
@@ -1036,6 +1091,7 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     },
 
     async attach(documentId, blockId, language, body, signal) {
+      assertNotDating(documentId);
       const context = loaded(documentId);
       const { block, key } = findBlock(context, blockId);
       if (!Object.hasOwn(context.template.languages, language)) throw new PublishingError(404, "not_found", "Langue inconnue du gabarit de ce profil.");
@@ -1074,10 +1130,11 @@ export function createPublishing(deps: PublishingDeps): Publishing {
         attached: true, provisional: false, linked: null,
       });
       if (saved !== "saved") throw saved === "busy" ? busy() : exists();
-      return cellOf(loaded(documentId), block, key, language, destination, undefined).cell;
+      return cellOf(loaded(documentId), block, key, language, destination, undefined, publications.reviewedJobs(documentId)).cell;
     },
 
     forget(documentId, blockId, language) {
+      assertNotDating(documentId);
       const context = loaded(documentId);
       // Le bloc courant seulement. Un lien dont le bloc n'existe plus garde l'identifiant d'écran de son
       // ancien bloc, qu'un autre bloc peut porter depuis : il ne s'oublie que par sa propre clé.
@@ -1086,11 +1143,13 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     },
 
     forgetRecord(documentId, recordId) {
+      assertNotDating(documentId);
       loaded(documentId);
       return publications.forgetRecord(documentId, recordId);
     },
 
     async refresh(documentId, body, signal) {
+      assertNotDating(documentId);
       const context = loaded(documentId);
       if (!isObject(body) || typeof body.destinationId !== "number" || Object.keys(body).some((name) => name !== "destinationId")) throw invalid("« destinationId » doit être un identifiant de destination.");
       const destination = findDestination(body.destinationId);
@@ -1100,9 +1159,12 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       const next = async (): Promise<void> => {
         for (let record = pending.shift(); record; record = pending.shift()) {
           const remote = await client.getPost(record.sitePath, record.postId, signal);
+          // Lien oublié, remplacé ou réécrit par un envoi pendant la lecture : ce relevé ne le concerne plus.
+          const known = publications.records(documentId).find((candidate) => candidate.id === record.id);
+          if (!known || known.postId !== record.postId || known.remoteModified !== record.remoteModified || known.sentAt !== record.sentAt) continue;
           publications.saveRecord(!remote || remote.status === "trash"
             ? { ...record, remoteStatus: "missing" }
-            : { ...record, remoteStatus: remote.status, seenModified: remote.modified, ...(remote.link !== undefined && { link: remote.link }) });
+            : { ...record, remoteStatus: remote.status, remoteDate: remote.date, seenModified: remote.modified, ...(remote.link !== undefined && { link: remote.link }) });
         }
       };
       try {
@@ -1112,6 +1174,86 @@ export function createPublishing(deps: PublishingDeps): Publishing {
         throw error;
       }
       return overview(documentId, destination.id)!;
+    },
+
+    async restoreDates(documentId, body, signal) {
+      const context = loaded(documentId);
+      if (!isObject(body) || typeof body.destinationId !== "number" || Object.keys(body).some((name) => name !== "destinationId")) throw invalid("« destinationId » doit être un identifiant de destination.");
+      const destination = findDestination(body.destinationId);
+      const client = clientOf(destination);
+      assertNotDating(documentId);
+      dating.add(documentId);
+      const reviewed = publications.reviewedJobs(documentId);
+      const skipped: DatesRestored["skipped"] = [];
+      let restored = 0;
+      /** Un article ; false : le site l'a retiré de la ligne ou a changé son contenu en réponse, mieux vaut ne pas continuer. */
+      const restoreOne = async (block: DocumentBlock, key: string, language: string): Promise<boolean> => {
+        const current = () => publications.records(documentId).find((candidate) => candidate.blockKey === key && candidate.language === language && candidate.destinationId === destination.id);
+        const record = current();
+        const rendered = renderArticle(context.template, context.profile.assembly!, language, block);
+        const now = { sha256: rendered.ok ? rendered.article.sha256 : undefined, reviewed: unreviewedOf(block, reviewed).length === 0 };
+        const lost = lostDateOf(context, block, record, now);
+        if (!record || !lost) return true;
+        const skip = (reason: DatesRestored["skipped"][number]["reason"]) => {
+          skipped.push({ blockId: block.id, language, reason });
+          return true;
+        };
+        // Une date à venir retirerait l'article du site (il deviendrait « programmé »).
+        if (Date.parse(`${lost.date}Z`) + ZONE_SKEW_MS > Date.now()) return skip("future_date");
+        if (publications.jobs(documentId).some((job) => job.blockKey === key && (job.state === "pending" || job.state === "running"))) return skip("busy");
+        /** Ce qui vient d'être vu, ajouté au lien tel qu'il est MAINTENANT ; disparu ou changé entre-temps, il n'est pas réécrit. */
+        const save = (seen: Partial<Publication>): Publication | undefined => {
+          const known = current();
+          if (!known || known.postId !== record.postId || known.sitePath !== record.sitePath) return undefined;
+          const next = { ...known, ...seen };
+          publications.saveRecord(next);
+          return next;
+        };
+        const seenIn = (post: RemotePost) => ({ remoteStatus: post.status, remoteDate: post.date, seenModified: post.modified, ...(post.link !== undefined && { link: post.link }) });
+        const remote = await client.getPost(record.sitePath, record.postId, signal);
+        if (!remote || remote.status === "trash") {
+          save({ remoteStatus: "missing" });
+          return skip("remote_missing");
+        }
+        const seen = save(seenIn(remote));
+        if (!seen) return true;
+        if (remote.status !== "publish") return skip("not_online");
+        // Déjà remise à la main sur le site : rien à écrire.
+        if (!lostDateOf(context, block, seen, now)) return true;
+        let written: Awaited<ReturnType<WordPressClient["setPublishedDate"]>>;
+        try {
+          written = await client.setPublishedDate(record.sitePath, record.postId, lost.date, remote, signal);
+        } catch (error) {
+          if (error instanceof WordPressError && (error.code === "changed" || error.code === "protected_html")) return skip(error.code);
+          throw error;
+        }
+        const { post, sameContent } = written;
+        // Article resté tel que l'application l'a envoyé : la nouvelle date de modification est la sienne. Sinon,
+        // ou s'il a été retouché entre-temps, il reste dit modifié : un envoi demandera à l'écraser.
+        const untouched = sameContent && seen.remoteModified === remote.modified;
+        const after = save({ ...seenIn(post), ...(untouched && { remoteModified: post.modified }) });
+        if (post.status !== "publish") {
+          skip("went_offline");
+          return false;
+        }
+        if (after && lostDateOf(context, block, after, now)) return skip("refused");
+        restored += 1;
+        // Retouché au même moment, ou filtré par le site en l'enregistrant : à vérifier avant de continuer.
+        if (!sameContent) skip("content_changed");
+        return sameContent;
+      };
+      try {
+        // Un article à la fois : l'écriture se suit, et une panne laisse un état clair (ce qui est fait est su).
+        all: for (const [index, block] of context.view.blocks.entries()) {
+          for (const language of Object.keys(context.template.languages)) if (!await restoreOne(block, context.keys[index]!, language)) break all;
+        }
+      } catch (error) {
+        if (error instanceof WordPressError) throw new PublishingError(502, `site_${error.code}`, error.message);
+        throw error;
+      } finally {
+        dating.delete(documentId);
+      }
+      return { restored, skipped, overview: overview(documentId, destination.id)! };
     },
 
     run,

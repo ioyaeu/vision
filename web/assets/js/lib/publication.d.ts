@@ -10,9 +10,12 @@ export interface CellView {
   categories: string[];
   outdated: boolean; canPublish: boolean; translate: "run" | "redo" | null; article: Record<string, unknown> | null;
   online: "publish" | "future" | "private" | "pending" | "other" | null;
+  lostDate: { site: string; expected: string } | null;
 }
 export function onlineKind(cell: unknown): CellView["online"];
 export function cellView(cell: unknown): CellView;
+export function lostDatesOf(view: unknown): { id: string; title: string; language: string; site: string; expected: string }[];
+export function skippedByReason(skipped: unknown): [string, number][];
 export function confirmationsFor(block: unknown, cell: unknown): string[];
 export function reviewView(block: unknown): { state: string; badge: string; pages: number };
 export function batchPlan(view: unknown, confirm: Record<string, boolean | undefined>): {

@@ -80,7 +80,27 @@ export function cellView(cell) {
     /** « run » : à traduire ; « redo » : une traduction existe ; null : rien à lancer (aucune traduction, ou en cours). */
     translate: translation === null || translation === "pending" ? null : translation === "absent" || translation === "error" ? "run" : "redo",
     article: cell?.article ?? null,
+    /** Article en ligne à un autre jour que celui de son ordre : `{ site, expected }` ; null sinon. */
+    lostDate: typeof cell?.lostDate?.site === "string" && typeof cell.lostDate.expected === "string" ? { site: cell.lostDate.site, expected: cell.lostDate.expected } : null,
   };
+}
+
+/** Articles en ligne dont la date est perdue, un par ligne : `{ id, title, language, site, expected }`. */
+export const lostDatesOf = (view) => (view?.blocks ?? []).flatMap((block) => (view.languages ?? []).flatMap((language) => {
+  const { lostDate } = cellView(block.languages?.[language]);
+  return lostDate ? [{ id: block.id, title: block.title, language, ...lostDate }] : [];
+}));
+
+/** Raisons connues des articles laissés tels quels au rétablissement des dates ; une autre est dite « other ». */
+const DATE_REASONS = ["busy", "remote_missing", "not_online", "changed", "protected_html", "future_date", "refused", "went_offline", "content_changed"];
+/** Nombre d'articles laissés par raison, dans l'ordre où elles se présentent : `[["changed", 2], …]`. */
+export function skippedByReason(skipped) {
+  const counts = new Map();
+  for (const { reason } of Array.isArray(skipped) ? skipped : []) {
+    const known = DATE_REASONS.includes(reason) ? reason : "other";
+    counts.set(known, (counts.get(known) ?? 0) + 1);
+  }
+  return [...counts];
 }
 
 /** Confirmations explicites qu'un envoi de cette langue demande : état du bloc, puis ce que le site a répondu. */

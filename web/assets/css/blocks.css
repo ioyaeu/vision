@@ -562,3 +562,14 @@
   flex-wrap: wrap;
   gap: var(--space-2);
 }
+
+/* Dates à remettre sur le site : une ligne par article, la liste défile si elle est longue. */
+.publication__dates {
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.publication__dates ul {
+  margin: 0;
+  padding-inline-start: var(--space-4);
+}

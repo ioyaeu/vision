@@ -10,7 +10,7 @@ import { XmlRpcError, buildCall, parseResponse } from "./xmlrpc.ts";
 
 export type WordPressErrorCode =
   | "invalid_address" | "unreachable" | "timeout" | "auth" | "forbidden" | "not_found" | "quota" | "server"
-  | "refused" | "redirect" | "invalid_response" | "changed" | "no_listing";
+  | "refused" | "redirect" | "invalid_response" | "changed" | "protected_html" | "no_listing";
 
 /** Erreur à rendre telle quelle : son message est écrit ici, il ne porte ni jeton ni texte venu du site. */
 export class WordPressError extends Error {
@@ -33,6 +33,8 @@ const MAX_REDIRECTS = 3;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const SITE_PATH = /^(\/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*$/;
 const REMOTE_CODE = /^[a-z0-9_]{1,64}$/;
+/** Balises, gestionnaires d'événements et adresses « javascript: » que WordPress retire du contenu quand un compte sans droit de HTML libre réenregistre un article. */
+const PROTECTED_HTML = /<\/?\s*(?:script|style|iframe|object|embed|applet|form|input|select|textarea|svg|link|meta|noscript)\b|<[^<>]*\s(?:on[a-z]+\s*=|(?:href|src)\s*=\s*["']?\s*javascript:)/i;
 const POST_FIELDS = "id,title,status,date,modified,modified_gmt,link";
 const ANY_STATUS = "publish,future,draft,pending,private";
 
@@ -126,6 +128,15 @@ export interface WordPressClient {
    * en ligne ; sur un article en ligne, elle le redaterait.
    */
   updatePost(sitePath: string, id: number, fields: PostFields, seen: PostGuard, signal?: AbortSignal): Promise<RemotePost>;
+  /**
+   * Date d'un article EN LIGNE, et elle seule. Relu juste avant l'écriture : s'il n'est plus en ligne ou plus
+   * tel que l'appelant l'a vu, erreur « changed » et rien n'est écrit (dater un article programmé dans le
+   * passé le mettrait en ligne). À l'appelant de ne pas donner une date à venir : elle le retirerait du site.
+   * WordPress réenregistre le contenu avec la date, et en retire ce que le compte n'a pas le droit d'écrire
+   * (cadre, script posés par un administrateur) : un tel article est refusé, erreur « protected_html ».
+   * `sameContent` : titre et contenu sont, après l'écriture, ceux qui ont été relus juste avant.
+   */
+  setPublishedDate(sitePath: string, id: number, date: string, seen: PostGuard, signal?: AbortSignal): Promise<{ post: RemotePost; sameContent: boolean }>;
   /** Brouillons du site, du plus récemment modifié au plus ancien (cent au plus) ; rien n'est écrit. */
   findDrafts(sitePath: string, signal?: AbortSignal): Promise<RemotePost[]>;
   /**
@@ -300,10 +311,13 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
     };
   }
 
+  const changed = () => new WordPressError("changed", "L'article a changé sur le site pendant l'envoi (statut ou modification) : rien n'a été écrit. Relancez l'envoi.");
   /** Sans date ni statut : ce qui peut s'écrire sur un article quel que soit son statut. */
   const content = (fields: PostFields) => ({
     title: fields.title, content: fields.content, categories: fields.categories, comment_status: "closed", ping_status: "closed",
   });
+  /** Contenu brut d'un article lu en édition ; null si le site ne le donne pas. */
+  const rawContent = (value: unknown): string | null => (isObject(value) && isObject(value.content) && typeof value.content.raw === "string" ? value.content.raw : null);
   const readPost = async (sitePath: string, id: number, signal?: AbortSignal): Promise<RemotePost> =>
     toPost(await call("GET", address(sitePath, `wp/v2/posts/${id}`, { context: "edit", _fields: POST_FIELDS }), undefined, signal));
 
@@ -407,10 +421,19 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
     async updatePost(sitePath, id, fields, seen, signal) {
       // Relu au plus près de l'écriture : c'est ce statut-là, pas un statut supposé, qui décide de ce qui part.
       const current = await readPost(sitePath, id, signal);
-      if (current.status !== seen.status || current.modified !== seen.modified) {
-        throw new WordPressError("changed", "L'article a changé sur le site pendant l'envoi (statut ou modification) : rien n'a été écrit. Relancez l'envoi.");
-      }
+      if (current.status !== seen.status || current.modified !== seen.modified) throw changed();
       return toPost(await call("POST", address(sitePath, `wp/v2/posts/${id}`), { ...content(fields), ...(current.status === "draft" && { date: fields.date }) }, signal));
+    },
+
+    async setPublishedDate(sitePath, id, date, seen, signal) {
+      const read = await call("GET", address(sitePath, `wp/v2/posts/${id}`, { context: "edit", _fields: `${POST_FIELDS},content` }), undefined, signal);
+      const current = toPost(read);
+      if (current.status !== "publish" || current.status !== seen.status || current.modified !== seen.modified) throw changed();
+      const before = rawContent(read);
+      if (before === null || PROTECTED_HTML.test(before)) throw new WordPressError("protected_html", "L'article contient un cadre ou un script que ce compte ne peut pas réenregistrer : sa date se remet sur le site.");
+      const written = await call("POST", address(sitePath, `wp/v2/posts/${id}`), { date }, signal);
+      const post = toPost(written);
+      return { post, sameContent: rawContent(written) === before && post.title === current.title };
     },
 
     async findDrafts(sitePath, signal) {

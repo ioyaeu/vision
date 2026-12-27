@@ -292,6 +292,10 @@ const GLOSSARY_VERSION = 13;
 // Version 14 : relevé du site visé gardé avec une intention de liaison (« publish_intents.baseline », voir
 // publications.ts). Colonne ajoutée si elle manque : les intentions gardées restent, sans relevé.
 const BASELINE_VERSION = 14;
+// Version 15 : date de publication vue sur le site (« publications.remote_date »), date envoyée au site et
+// quand (« sent_date », « sent_date_at »). Colonnes ajoutées si elles manquent ; les liens gardés restent, sans
+// ces dates tant que l'état n'est pas relevé, ou l'article envoyé, de nouveau.
+const REMOTE_DATE_VERSION = 15;
 /** Longueur gardée d'une réponse refusée : de quoi comprendre, sans garder un texte en boucle. */
 const MAX_ERROR_RAW = 20_000;
 /** Identité d'une ligne dont le bloc n'a pas pu être établi : elle ne correspond à aucun bloc. */
@@ -698,6 +702,16 @@ export function openStore(dataDir: string, deps: StoreDeps): LocalStore {
       if (version() >= BASELINE_VERSION) return;
       addColumns([["publish_intents", "baseline", "TEXT"]]);
       db.exec(`PRAGMA user_version = ${BASELINE_VERSION}`);
+    });
+  }
+  if (version() < REMOTE_DATE_VERSION) {
+    transaction(() => {
+      if (version() >= REMOTE_DATE_VERSION) return;
+      addColumns([["publications", "remote_date", "TEXT"], ["publications", "sent_date", "TEXT"], ["publications", "sent_date_at", "TEXT"]]);
+      // Quand la date d'un article déjà envoyé l'a-t-elle été ? Après l'arrivée du document : assez pour distinguer
+      // une date remplacée à la mise en ligne d'une date choisie sur le site. La date elle-même n'est pas connue.
+      run("UPDATE publications SET sent_date_at = (SELECT created_at FROM documents WHERE documents.id = publications.document_id) WHERE sent_date_at IS NULL AND sent_sha256 IS NOT NULL");
+      db.exec(`PRAGMA user_version = ${REMOTE_DATE_VERSION}`);
     });
   }
   // Une déclaration de suppression ne survit jamais à sa transaction ; une ligne posée à la main est retirée.

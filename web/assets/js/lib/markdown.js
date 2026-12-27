@@ -13,7 +13,7 @@
 //     suivent forment un tableau, une ligne vide le termine. Une ligne qui n'a que des tirets
 //     (« |---|---| ») fait de la ligne d'avant l'en-tête d'un tableau, qui commence là : deux tableaux à la
 //     suite, ou des intitulés réimprimés en tête de page, donnent deux tableaux. Un en-tête peut tenir sur
-//     deux lignes : un intitulé étendu (« || ») au-dessus de ses colonnes, une case vide sous les autres. Deux barres collées (« || ») : la case d'avant s'étend sur une colonne de plus ; une espace
+//     deux lignes, la première groupant des colonnes (« || », case vide, ou moins de cases que la seconde). Deux barres collées (« || ») : la case d'avant s'étend sur une colonne de plus ; une espace
 //     entre deux barres (« | | ») : une case vide. Une ligne plus courte que les autres : sa dernière case
 //     va jusqu'au bout du tableau (ligne imprimée en travers des colonnes) ;
 //   - « \ » devant « * », « # », « > », « | » ou « \ » : le caractère lui-même, tel qu'il est imprimé.
@@ -186,14 +186,15 @@ const cellText = (cell) => cell.raw.replaceAll(PART_MARK, "").trim();
 
 /**
  * Nombre de lignes, à la fin de `rows`, qui forment l'en-tête annoncé par une ligne de tirets : celles de
- * l'en-tête précédent si elles sont réimprimées telles quelles ; deux si le tableau commence par un intitulé
- * étendu au-dessus d'une ligne qui laisse une case vide sous un autre ; une sinon.
+ * l'en-tête précédent si elles sont réimprimées telles quelles ; deux si le tableau commence par deux lignes
+ * dont la première groupe des colonnes (case étendue, case vide, ou moins de cases que la seconde) ; une sinon.
  */
 function headSize(rows, before) {
   const same = (cells, others) => cells.length === others.length && cells.every((cell, index) => cellText(cell) === cellText(others[index]));
   if (before && before.length <= rows.length && rows.slice(-before.length).every((cells, index) => same(cells, before[index]))) return before.length;
-  const grouped = !before && rows.length === 2 && rows[0].some((cell) => cell.span > 1) && rows[1].some((cell) => cellText(cell) === "");
-  return grouped ? 2 : 1;
+  if (before || rows.length !== 2) return 1;
+  const [upper, lower] = rows;
+  return upper.some((cell) => cell.span > 1 || cellText(cell) === "") || upper.length < lower.length ? 2 : 1;
 }
 
 /** Tableaux des lignes « | » qui se suivent, dans l'ordre ; aucun si aucune ligne n'a de case. */

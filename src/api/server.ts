@@ -1189,6 +1189,14 @@ const routes: [RegExp, Record<string, Handler>][] = [
       return [200, await publishing.refresh(documentId, await readJson(context.req, MAX_PUBLISH_BYTES))];
     }),
   }],
+  // Date de leur bloc remise aux articles en ligne qui l'ont perdue : la date seule, jamais le statut ni le contenu.
+  [/^\/documents\/([^/]+)\/publication\/dates$/, {
+    POST: published(async (publishing, context) => {
+      const documentId = publicationDocument(context);
+      if (publishing.overview(documentId) === null) throw notFound(`Document introuvable : ${documentId}`);
+      return [200, await publishing.restoreDates(documentId, await readJson(context.req, MAX_PUBLISH_BYTES))];
+    }),
+  }],
   [/^\/documents\/([^/]+)\/publish$/, {
     POST: published(async (publishing, context) => {
       const documentId = publicationDocument(context);

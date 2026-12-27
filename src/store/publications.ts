@@ -144,7 +144,7 @@ interface DestinationRow {
 }
 interface PublicationRow {
   id: number; document_id: number; block_key: string; block_id: string; language: string; destination_id: number; site_path: string; blog_id: number; post_id: number;
-  link: string | null; remote_status: string | null; remote_modified: string | null; seen_modified: string | null; sent_sha256: string | null; sent_at: string | null;
+  link: string | null; remote_status: string | null; remote_date: string | null; sent_date: string | null; sent_date_at: string | null; remote_modified: string | null; seen_modified: string | null; sent_sha256: string | null; sent_at: string | null;
   attached: number; provisional: number; linked: number | null; site_verified: number;
 }
 interface JobRow {
@@ -228,6 +228,9 @@ export function createPublicationStore(ctx: PublicationContext): { publications:
     sitePath: row.site_path, blogId: row.blog_id, postId: row.post_id,
     ...(row.link !== null && { link: row.link }),
     ...(row.remote_status !== null && { remoteStatus: row.remote_status }),
+    ...(row.remote_date !== null && { remoteDate: row.remote_date }),
+    ...(row.sent_date !== null && { sentDate: row.sent_date }),
+    ...(row.sent_date_at !== null && { sentDateAt: row.sent_date_at }),
     ...(row.remote_modified !== null && { remoteModified: row.remote_modified }),
     ...(row.seen_modified !== null && { seenModified: row.seen_modified }),
     ...(row.sent_sha256 !== null && { sentSha256: row.sent_sha256 }),
@@ -296,15 +299,16 @@ export function createPublicationStore(ctx: PublicationContext): { publications:
     }),
     saveRecord(record) {
       run(`INSERT INTO publications (document_id, block_key, block_id, language, destination_id, site_path, blog_id, post_id, link, remote_status,
-             remote_modified, seen_modified, sent_sha256, sent_at, attached, provisional, linked, site_verified)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             remote_date, sent_date, sent_date_at, remote_modified, seen_modified, sent_sha256, sent_at, attached, provisional, linked, site_verified)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (document_id, block_key, language) DO UPDATE SET
              block_id = excluded.block_id, destination_id = excluded.destination_id, site_path = excluded.site_path, blog_id = excluded.blog_id,
-             post_id = excluded.post_id, link = excluded.link, remote_status = excluded.remote_status, remote_modified = excluded.remote_modified, seen_modified = excluded.seen_modified,
+             post_id = excluded.post_id, link = excluded.link, remote_status = excluded.remote_status, remote_date = excluded.remote_date,
+             sent_date = excluded.sent_date, sent_date_at = excluded.sent_date_at, remote_modified = excluded.remote_modified, seen_modified = excluded.seen_modified,
              sent_sha256 = excluded.sent_sha256, sent_at = excluded.sent_at, attached = excluded.attached, provisional = excluded.provisional, linked = excluded.linked,
              site_verified = excluded.site_verified`,
         record.documentId, record.blockKey, record.blockId, record.language, record.destinationId, record.sitePath, record.blogId, record.postId,
-        record.link ?? null, record.remoteStatus ?? null, record.remoteModified ?? null, record.seenModified ?? null, record.sentSha256 ?? null, record.sentAt ?? null,
+        record.link ?? null, record.remoteStatus ?? null, record.remoteDate ?? null, record.sentDate ?? null, record.sentDateAt ?? null, record.remoteModified ?? null, record.seenModified ?? null, record.sentSha256 ?? null, record.sentAt ?? null,
         record.attached ? 1 : 0, record.provisional ? 1 : 0, record.linked === null ? null : record.linked ? 1 : 0, record.siteVerified ? 1 : 0);
     },
     linkOf(destinationId, sitePath, postId) {
