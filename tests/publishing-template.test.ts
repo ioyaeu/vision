@@ -84,7 +84,7 @@ describe("date et numéro", () => {
     for (const [value, number] of [["№ 86", "86"], ["№86.", "86"], [" 86 ", "86"], ["N° 86", "86"], ["No. 86", "86"], ["# 86", "86"], ["№ 7а", "7а"], ["№ 7 А", "7А"], ["№ 12-bis", "12-bis"], ["№ 3/2", "3/2"], ["№ 32ª", "32ª"], ["№ 186¹", "186¹"], ["№ 214²", "214²"], ["№ 5 ³", "5³"]]) {
       assert.equal(numberOf(value), number, value);
     }
-    for (const value of ["", null, undefined, "О 2-мъ слетѣ", "Приказ 12", "№", "12 октября 1928 г.", "№ 7 а б в г"]) assert.equal(numberOf(value as string | null), null, String(value));
+    for (const value of ["", null, undefined, "О 2-мъ слетѣ", "Приказ 12", "№", "12 октября 1928 г.", "№ 7 а б в г", "№ 186\u2072"]) assert.equal(numberOf(value as string | null), null, String(value));
   });
 
   test("titre distant : son numéro n'est lu que s'il a la forme d'un titre d'ordre du gabarit", () => {
