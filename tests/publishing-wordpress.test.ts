@@ -125,6 +125,22 @@ describe("appels", () => {
     assert.deepEqual(fake.calls.filter((made) => made.method === "POST").map((made) => made.body), [{ name: "Приказы", slug: "prikaz" }, { name: "Prikazy" }]);
   });
 
+  test("date d'un article en ligne : elle seule est envoyée, à l'article tel qu'il a été vu", async () => {
+    const fake = await site();
+    const wp = client(fake.url);
+    const id = fake.seed("ru", { title: "№ 1", content: "<p>Texte.</p>", status: "publish", date: "2026-12-26T12:00:00" });
+    const seen = (await wp.getPost("/ru", id))!;
+    const dated = await wp.setPublishedDate("/ru", id, "1928-10-04T12:00:00", seen);
+    assert.deepEqual([dated.post.date, dated.post.status, dated.sameContent, fake.post("ru", id)!.content], ["1928-10-04T12:00:00", "publish", true, "<p>Texte.</p>"]);
+    assert.deepEqual(fake.calls.filter((made) => made.method === "POST").map((made) => made.body), [{ date: "1928-10-04T12:00:00" }]);
+    // Modifié depuis, ou plus en ligne : rien n'est écrit (une date passée mettrait en ligne un article programmé).
+    await assert.rejects(wp.setPublishedDate("/ru", id, "1928-10-05T12:00:00", { ...seen, modified: "2000-01-01T00:00:00" }), { code: "changed" });
+    fake.edit("ru", id, { status: "future", date: "2090-01-01T00:00:00" });
+    const later = (await wp.getPost("/ru", id))!;
+    await assert.rejects(wp.setPublishedDate("/ru", id, "1928-10-05T12:00:00", later), { code: "changed" });
+    assert.equal(fake.calls.filter((made) => made.method === "POST").length, 1);
+  });
+
   test("article : création en brouillon, lecture, mise à jour, recherche par rubrique et par jour", async () => {
     const fake = await site();
     const wp = client(fake.url);

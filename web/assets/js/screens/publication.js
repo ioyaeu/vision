@@ -6,9 +6,9 @@
 // brouillon : le texte, le bouton et la confirmation disent que son contenu sera remplacé.
 import { append, badge, clear, h } from "../dom.js";
 import { labelOf, targetView } from "../lib/blocks.js";
-import { formatDateTime } from "../lib/format.js";
+import { formatDateTime, formatDay } from "../lib/format.js";
 import { errorMessage } from "../lib/messages.js";
-import { batchPlan, blockWord, cellView, confirmationsFor, isBusy, reviewView, safeLink } from "../lib/publication.js";
+import { batchPlan, blockWord, cellView, confirmationsFor, isBusy, lostDatesOf, reviewView, safeLink, skippedByReason } from "../lib/publication.js";
 import { markdownView } from "../markdown-view.js";
 import { dismissOnBackdrop, trapFocus } from "../modal.js";
 import { transmitBanner } from "../transmit-banner.js";
@@ -77,18 +77,20 @@ export function mountPublication(root, ctx, documentId, { profile = null, consen
   const refreshButton = h("button", { type: "button", class: "btn", text: t("publication.refresh"), title: t("publication.refresh.hint"), dataset: { key: "publication-refresh" }, onclick: refreshRemote });
   const publishAllButton = h("button", { type: "button", class: "btn btn--primary", text: t("publication.all"), dataset: { key: "publication-all" }, onclick: publishAll });
   const status = h("p", { class: "blocks__summary", "aria-live": "polite" });
+  const datesBox = h("div", { class: "notice notice--warning", role: "status", hidden: true });
   const tableBox = h("div", { class: "card group publication__table", hidden: true });
   const orphansBox = h("div", { class: "publication__orphans", hidden: true });
   const transmit = h("div", { class: "blocks__transmit" });
 
   root.append(h("div", { class: "publication" },
     h("div", { class: "blocks__bar" }, destinationBox, h("div", { class: "blocks__exports" }, refreshButton, publishAllButton)),
-    status, alert, notice, transmit, tableBox, orphansBox));
+    status, alert, notice, datesBox, transmit, tableBox, orphansBox));
 
   const destination = () => view?.destinations.find((candidate) => candidate.id === view.destinationId) ?? null;
   const languageName = (language) => (t.has(`publication.language.${language}`) ? t(`publication.language.${language}`) : language.toUpperCase());
   const titleOf = (block) => (block.title !== "" ? block.title : t("blocks.untitled"));
   const statusName = (status) => (t.has(`publication.status.${status}`) ? t(`publication.status.${status}`) : status);
+  const lostDateText = ({ site, expected }) => t("publication.dates.cell", { site: formatDay(site, locale), expected: formatDay(expected, locale) });
   const reasonText = (reason) => {
     const key = `publication.reason.${reason.code}`;
     const text = t.has(key) ? t(key, { detail: reason.detail ?? "" }) : reason.code;
@@ -162,6 +164,16 @@ export function mountPublication(root, ctx, documentId, { profile = null, consen
       notice.hidden = false;
     }
     const usable = Boolean(target?.ready);
+    // Articles en ligne qui ne portent plus la date de leur ordre : dit une fois, avec de quoi la remettre.
+    const lost = view.lostDates ?? 0;
+    clear(datesBox);
+    datesBox.hidden = lost === 0;
+    if (lost > 0) {
+      datesBox.append(
+        h("p", { class: "notice__title", text: t("publication.dates.lost", { count: lost }) }),
+        h("p", { text: t("publication.dates.why") }),
+        h("button", { type: "button", class: "btn", disabled: !usable, text: t("publication.dates.restore"), dataset: { key: "publication-dates" }, onclick: restoreDates }));
+    }
     refreshButton.disabled = !usable || view.counts.published === 0;
     const plan = batchPlan(view, { uncertain: true, unreviewed: true, online: true });
     publishAllButton.disabled = !usable || plan.ready.length === 0;
@@ -232,6 +244,7 @@ export function mountPublication(root, ctx, documentId, { profile = null, consen
         },
         badge(shown.badge, t(shown.label)),
         shown.outdated ? h("span", { class: "publication__reason", text: t("publication.outdated") }) : null,
+        shown.lostDate ? h("span", { class: "publication__reason", text: lostDateText(shown.lostDate) }) : null,
         first ? h("span", { class: "publication__reason", text: reasonText(first) }) : null));
       }));
   }
@@ -261,6 +274,34 @@ export function mountPublication(root, ctx, documentId, { profile = null, consen
     refreshButton.disabled = true;
     consents.add(target.id);
     await act(() => api.refreshPublication(documentId, target.id), t("publication.refreshed"));
+  }
+
+  /** Remet sur le site la date envoyée aux articles en ligne qui l'ont perdue ; chaque changement est montré avant. */
+  async function restoreDates() {
+    const target = destination();
+    const lost = lostDatesOf(view);
+    if (!target || lost.length === 0) return;
+    const agreed = await openModal(({ element, id, settle }) => {
+      const cancel = h("button", { type: "button", class: "btn", text: t("queue.cancel"), onclick: () => settle(null) });
+      append(element, [
+        h("h2", { class: "confirm__title", id: `${id}-title`, text: t("publication.dates.confirm", { count: lost.length, destination: target.name }) }),
+        h("p", { text: t("publication.dates.confirm.help") }),
+        h("div", { class: "group__scroll publication__dates" }, h("ul", {}, lost.map((item) => h("li", { dir: "auto",
+          text: `${item.title || t("blocks.untitled")} — ${languageName(item.language)} : ${formatDay(item.site, locale)} → ${formatDay(item.expected, locale)}` })))),
+        h("div", { class: "confirm__actions" }, cancel,
+          h("button", { type: "button", class: "btn btn--primary", text: t("publication.dates.restore"), dataset: { key: "publication-dates-confirm" }, onclick: () => settle(true) })),
+      ]);
+      return cancel;
+    });
+    if (destroyed) return;
+    if (!agreed) return root.querySelector('[data-key="publication-dates"]')?.focus();
+    consents.add(target.id);
+    const button = root.querySelector('[data-key="publication-dates"]');
+    if (button) button.disabled = true;
+    await act(() => api.restoreDates(documentId, target.id), (result) => [
+      t("publication.dates.restored", { count: result.restored }),
+      ...skippedByReason(result.skipped).map(([reason, count]) => t(`publication.dates.skipped.${reason}`, { count })),
+    ].join(" "));
   }
 
   /** Oublie un lien, désigné par sa propre clé (jamais par l'identifiant d'un bloc). */
@@ -352,7 +393,8 @@ export function mountPublication(root, ctx, documentId, { profile = null, consen
 
       append(element, [
         h("h2", { class: "confirm__title", id: `${id}-title`, dir: "auto", text: t("publication.dialog.title", { block: title, language: languageName(language) }) }),
-        h("div", { class: "article__state" }, badge(shown.badge, t(shown.label)), shown.outdated ? h("span", { class: "publication__reason", text: t("publication.outdated") }) : null),
+        h("div", { class: "article__state" }, badge(shown.badge, t(shown.label)), shown.outdated ? h("span", { class: "publication__reason", text: t("publication.outdated") }) : null,
+          shown.lostDate ? h("span", { class: "publication__reason", text: lostDateText(shown.lostDate) }) : null),
         facts ? h("p", { class: "block__facts", text: facts, dir: "auto" }) : null,
         shown.reasons.length > 0 ? h("ul", { class: "notice block__reasons" }, shown.reasons.map((reason) => h("li", { text: reasonText(reason) }))) : null,
         candidates, preview,

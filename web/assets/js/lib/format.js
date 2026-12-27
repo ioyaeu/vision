@@ -20,6 +20,14 @@ export function formatDateTime(iso, locale) {
   return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
+/** Jour « AAAA-MM-JJ » (ce qui suit est ignoré), écrit selon la langue ; en temps universel, pour ne pas glisser d'un jour. */
+export function formatDay(value, locale) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(value)) return "";
+  const date = new Date(`${value.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" }).format(date);
+}
+
 export function formatBytes(bytes, locale) {
   if (typeof bytes !== "number" || !Number.isFinite(bytes)) return "";
   if (bytes < 1000) return new Intl.NumberFormat(locale, { style: "unit", unit: "byte", unitDisplay: "long" }).format(bytes);

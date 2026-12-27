@@ -102,6 +102,45 @@ Le système SHALL créer les articles en brouillon et MUST NOT les mettre en lig
 - **WHEN** tous les blocs prêts sont publiés et que l'un d'eux a un article qui n'est plus un brouillon
 - **THEN** cet article est nommé avant l'envoi et ne part pas sans sa confirmation
 
+### Requirement: Date perdue à la mise en ligne
+Le système SHALL signaler les articles en ligne qu'il a créés et dont la date envoyée a été remplacée par le jour de leur mise en ligne, et MUST NOT écrire sur le site pour les corriger sans une demande explicite.
+
+#### Scenario: Mise en ligne groupée sur le site
+- **WHEN** des brouillons ont été mis en ligne par une modification groupée, qui remplace leur date, puis que l'état est actualisé
+- **THEN** l'écran compte ces articles, montre pour chacun le jour du site et le jour attendu, et propose de rétablir les dates
+
+#### Scenario: Dates rétablies
+- **WHEN** l'utilisateur demande de rétablir les dates
+- **THEN** l'ancienne et la nouvelle date de chaque article lui sont montrées ; après son accord, chaque article est relu, puis seule sa date repart : celle du bloc si toutes ses pages sont relues, sinon celle qui avait été envoyée ; ni son texte, ni son statut, ni ses rubriques ne changent
+
+#### Scenario: Page relue autrement depuis l'envoi
+- **WHEN** une page relancée donne au bloc une autre date, pas encore relue
+- **THEN** c'est la date envoyée qui est remise, jamais la nouvelle
+
+#### Scenario: Date choisie sur le site
+- **WHEN** la date du site est antérieure au jour où l'application a envoyé la sienne
+- **THEN** elle n'est pas tenue pour perdue
+
+#### Scenario: Lien touché pendant l'écriture
+- **WHEN** un envoi, un rattachement, un oubli ou une actualisation est demandé pendant le rétablissement
+- **THEN** il est refusé en conflit, et le rétablissement ne réécrit jamais un lien disparu ou remplacé
+
+#### Scenario: Article laissé tel quel
+- **WHEN** un article n'est pas daté (il a changé, n'est plus en ligne, contient un cadre ou un script que le compte ne peut pas réenregistrer, ou le site refuse)
+- **THEN** la raison est dite, et le rétablissement s'arrête si le site a retiré un article de la ligne ou changé son contenu
+
+#### Scenario: Article envoyé avant ce suivi
+- **WHEN** la date envoyée n'a pas été gardée
+- **THEN** la date du bloc vaut si toutes ses pages sont relues ou si l'article serait renvoyé à l'identique, et un renvoi du contenu n'efface pas le signalement
+
+#### Scenario: Article qui n'est pas concerné
+- **WHEN** l'article est un brouillon, programmé, privé, en attente, rattaché, ou que la date de son bloc est à venir
+- **THEN** sa date n'est jamais écrite
+
+#### Scenario: Fuseau du site
+- **WHEN** le site rend une autre heure pour le même jour
+- **THEN** la date n'est pas tenue pour perdue
+
 ### Requirement: Sans doublon
 Le système SHALL mettre à jour l'article existant d'un bloc au lieu d'en créer un second, et reconnaître un article déjà présent sur le site.
 

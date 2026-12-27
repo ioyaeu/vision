@@ -516,7 +516,7 @@ describe("migration vers la version 13", () => {
     assert.deepEqual(store.glossary.apply("ordres", { action: "save", entry: { source: "поход", targets: { fr: "sortie" } } }), { ok: true });
     store.close();
     db = new DatabaseSync(join(dir, "vision.sqlite"));
-    assert.equal(version(db), 14);
+    assert.equal(version(db), 15);
     db.close();
 
     // Idempotente : rouvrir garde les entrées ; une base à jour dont la version a été perdue se rouvre sans erreur.
@@ -530,7 +530,7 @@ describe("migration vers la version 13", () => {
     assert.equal(store.glossary.effective("ordres").at(-1)!.source, "поход");
     store.close();
     db = new DatabaseSync(join(dir, "vision.sqlite"));
-    assert.equal(version(db), 14);
+    assert.equal(version(db), 15);
     db.close();
   });
 });

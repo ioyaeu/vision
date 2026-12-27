@@ -79,6 +79,11 @@ export interface FakeWordPress {
   homeLang: Record<string, string | null>;
   /** Site lent (essais) : chaque réponse attend ce délai, en millisecondes ; 0 par défaut. */
   delayMs: number;
+  /** Une fois : ce que quelqu'un d'autre fait sur le site juste avant, ou juste après, le traitement de la prochaine requête qui satisfait `match`. */
+  before(match: (call: FakeCall) => boolean, act: () => void): void;
+  after(match: (call: FakeCall) => boolean, act: () => void): void;
+  /** Adresses d'articles qui portent leur date (« /ru/1928/10/04/100/ »), comme sur bien des sites. */
+  datedLinks: boolean;
   close(): Promise<void>;
 }
 
@@ -104,6 +109,11 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
   const now = () => new Date(started + 1000 * tick++).toISOString().slice(0, 19);
   const today = () => new Date(started + 1000 * tick).toISOString().slice(0, 19);
 
+  const hooks: { when: "before" | "after"; match: (call: FakeCall) => boolean; act: () => void }[] = [];
+  const around = (when: "before" | "after", call: FakeCall) => {
+    const index = hooks.findIndex((hook) => hook.when === when && hook.match(call));
+    if (index !== -1) hooks.splice(index, 1)[0]!.act();
+  };
   const losses: { match: (call: FakeCall) => boolean; status: number }[] = [];
   let lost: number | null = null;
   const send = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) => {
@@ -116,7 +126,7 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
 
   const view = (site: FakeSite, post: FakePost) => ({
     id: post.id, date: post.date, date_gmt: post.date, modified: post.modified, modified_gmt: post.modified,
-    status: post.status, link: `${fake.url}${site.path}/?p=${post.id}`,
+    status: post.status, link: fake.datedLinks ? `${fake.url}${site.path}/${post.date.slice(0, 10).replaceAll("-", "/")}/${post.id}/` : `${fake.url}${site.path}/?p=${post.id}`,
     title: { raw: post.title, rendered: post.title }, content: { raw: post.content, rendered: post.content },
     categories: post.categories, comment_status: post.comment_status, ping_status: post.ping_status,
   });
@@ -279,8 +289,10 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       if (call.method === "GET") return send(res, 200, view(site, post));
       if (call.method === "POST") {
         if (!checkShortcodes(res, body.title, body.content) || !checkEmbeds(res, body.content)) return;
+        around("before", call);
         const refusal = writePost(site, post, body);
         if (refusal) return fail(400, refusal);
+        around("after", call);
         return send(res, 200, view(site, post));
       }
     }
@@ -361,6 +373,9 @@ export async function fakeWordPress(options: FakeWordPressOptions = {}): Promise
       const post = siteOf(language).posts.find((candidate) => candidate.id === id)!;
       Object.assign(post, changes, { modified: now() });
     },
+    before: (match, act) => void hooks.push({ when: "before", match, act }),
+    after: (match, act) => void hooks.push({ when: "after", match, act }),
+    datedLinks: false,
     failNext: (match, status, body) => void failures.push({ match, status, body }),
     loseNext: (match, status = 504) => void losses.push({ match, status }),
     close: () => {

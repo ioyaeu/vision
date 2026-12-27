@@ -656,6 +656,11 @@ export interface Publication {
   link?: string;
   /** Statut distant connu (« draft », « publish »…). */
   remoteStatus?: string;
+  /** Date de publication vue sur le site (heure du site) au dernier relevé ou au dernier envoi. */
+  remoteDate?: string;
+  /** Date de publication envoyée au site (un brouillon seul en reçoit une), et quand : ce que l'article devrait encore porter. */
+  sentDate?: string;
+  sentDateAt?: string;
   /** Date de modification relevée sur le site après le dernier envoi, au rattachement, ou à la vérification d'un brouillon provisoire. */
   remoteModified?: string;
   /** Dernière date de modification vue sur le site ; différente de `remoteModified` : l'article y a été modifié depuis. */

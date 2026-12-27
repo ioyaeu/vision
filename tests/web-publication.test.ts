@@ -1,13 +1,51 @@
 // Écran du document et onglet Publication : règles d'affichage sans document ni réseau (données fictives).
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, test } from "node:test";
+import { formatDay } from "../web/assets/js/lib/format.js";
 import {
+  lostDatesOf, skippedByReason,
   batchPlan, blockWord, cellView, confirmationsFor, declaresPublish, isBusy, nextTab, parseSiteCategories, reviewView, safeLink, siteCategoriesText, tabsFor,
 } from "../web/assets/js/lib/publication.js";
 
 const cell = (state: string, extra: Record<string, unknown> = {}) => ({ state, blockers: [], action: null, ...extra });
 const block = (id: string, languages: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   ({ id, title: id, uncertain: false, unreviewed: [], languages, ...extra });
+
+describe("date perdue", () => {
+  test("montrée quand le site en donne une autre que l'ordre ; rien sinon, ni sur une valeur inattendue", () => {
+    assert.deepEqual(cellView({ state: "modified", lostDate: { site: "2026-12-26", expected: "1925-03-02" } }).lostDate, { site: "2026-12-26", expected: "1925-03-02" });
+    for (const lostDate of [undefined, null, "x", {}, { site: "2026-12-26" }]) assert.equal(cellView({ state: "online", lostDate }).lostDate, null);
+  });
+  test("liste des dates à remettre : une ligne par article ; raisons regroupées, une inconnue n'est pas tue", () => {
+    const lost = { site: "2026-12-26", expected: "1925-03-02" };
+    const view = { languages: ["ru", "fr"], blocks: [
+      { id: "a", title: "№ 1", languages: { ru: { state: "modified", lostDate: lost }, fr: { state: "draft" } } },
+      { id: "b", title: "", languages: { ru: { state: "online" }, fr: { state: "online", lostDate: lost } } }] };
+    assert.deepEqual(lostDatesOf(view), [{ id: "a", title: "№ 1", language: "ru", ...lost }, { id: "b", title: "", language: "fr", ...lost }]);
+    assert.deepEqual(lostDatesOf(null), []);
+    const at = (reason: string) => ({ blockId: "a", language: "ru", reason });
+    assert.deepEqual(skippedByReason([at("changed"), at("future_date"), at("changed"), at("inconnue")]), [["changed", 2], ["future_date", 1], ["other", 1]]);
+    assert.deepEqual(skippedByReason(undefined), []);
+  });
+  test("chaque raison du service a son texte, dans les deux langues", () => {
+    const service = readFileSync(join(import.meta.dirname, "../src/publishing/service.ts"), "utf8");
+    const reasons = [...service.match(/export interface DatesRestored \{[\s\S]*?reason: ([^}]*?) \}/)![1]!.matchAll(/"([a-z_]+)"/g)].map((match) => match[1]!);
+    assert.equal(reasons.length, 9);
+    for (const locale of ["fr", "en"]) {
+      const texts = JSON.parse(readFileSync(join(import.meta.dirname, `../web/assets/locales/${locale}.json`), "utf8"));
+      for (const reason of [...reasons, "other"]) for (const form of ["one", "other"]) assert.ok(texts[`publication.dates.skipped.${reason}.${form}`], `${locale} ${reason} ${form}`);
+    }
+    assert.deepEqual(skippedByReason(reasons.map((reason) => ({ blockId: "a", language: "ru", reason }))).map(([reason]) => reason), reasons);
+  });
+  test("jour écrit selon la langue, sans glisser d'un jour avec le fuseau", () => {
+    assert.equal(formatDay("1925-03-02", "fr"), "2 mars 1925");
+    assert.equal(formatDay("1925-03-02", "en"), "Mar 2, 1925");
+    assert.equal(formatDay("2026-12-26T23:59:59", "fr"), "26 déc. 2026");
+    for (const value of ["", "x", null, undefined, "2026-13-45"]) assert.equal(formatDay(value, "fr"), "");
+  });
+});
 
 describe("onglets d'un document", () => {
   const profiles = [

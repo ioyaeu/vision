@@ -23,7 +23,7 @@ export function markdownView(text, { class: className = "", lang = null, mark = 
   return h("div", { class: `md${className ? ` ${className}` : ""}`, dir: "auto", lang }, parseMarkdown(text).map((block) => {
     if (block.type === "table") {
       return h("table", { class: "md__table" }, [
-        block.head ? h("thead", {}, row("th", block.head)) : null,
+        block.head ? h("thead", {}, block.head.map((cells) => row("th", cells))) : null,
         block.rows.length > 0 ? h("tbody", {}, block.rows.map((cells) => row("td", cells))) : null,
       ]);
     }

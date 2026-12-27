@@ -83,7 +83,7 @@ describe("migration", () => {
     const { documentId } = document([segments(["1", "Texte."])]);
     store.close();
     const db = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 14);
+    assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 15);
     // Base revenue à la version 8, sans les tables : la réouverture les recrée sans toucher au reste.
     db.exec("DROP TABLE publications; DROP TABLE publish_jobs; DROP TABLE destinations; DROP TABLE publish_intents; PRAGMA user_version = 8");
     db.close();
@@ -278,16 +278,43 @@ describe("articles connus", () => {
     store.close();
     // Idempotente : une base à jour dont la version a été perdue se rouvre sans erreur, sans rien perdre.
     db = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    assert.equal(version(db), 14);
+    assert.equal(version(db), 15);
     db.exec("PRAGMA user_version = 13");
     db.close();
     store = openStore(dataDir, { profiles });
     assert.deepEqual(store.publications.intent(documentId, key, "en")!.baseline, { maxPostId: 5 });
     store.close();
     db = new DatabaseSync(join(dataDir, "vision.sqlite"));
-    assert.equal(version(db), 14);
+    assert.equal(version(db), 15);
     db.close();
     store = openStore(dataDir, { profiles });
+  });
+
+  test("migration vers la version 15 : date vue sur le site, liens gardés intacts ; rouvrir ne change rien", () => {
+    const { documentId, jobIds } = document([segments(["1", "Un."])]);
+    const blockId = `j${jobIds[0]}-s1`;
+    store.publications.saveRecord(record(documentId, blockId, "ru", 1, { remoteStatus: "publish", sentSha256: "a".repeat(64), sentAt: "2099-01-01T00:00:00.000Z" }));
+    store.publications.saveRecord(record(documentId, blockId, "fr", 1, { remoteStatus: "publish", attached: true }));
+    store.close();
+    let db = new DatabaseSync(join(dataDir, "vision.sqlite"));
+    const created = (db.prepare("SELECT created_at FROM documents WHERE id = ?").get(documentId) as { created_at: string }).created_at;
+    for (const column of ["remote_date", "sent_date", "sent_date_at"]) db.exec(`ALTER TABLE publications DROP COLUMN ${column}`);
+    db.exec("PRAGMA user_version = 14");
+    db.close();
+    store = openStore(dataDir, { profiles });
+    const [kept] = store.publications.records(documentId);
+    // Quand la date a été envoyée n'est pas su : après l'arrivée du document, c'est sûr. Un lien jamais envoyé n'en reçoit pas.
+    assert.deepEqual([kept!.postId, kept!.remoteStatus, kept!.remoteDate, kept!.sentDate, kept!.sentDateAt], [41, "publish", undefined, undefined, created]);
+    assert.equal(store.publications.records(documentId).find((candidate) => candidate.language === "fr")!.sentDateAt, undefined);
+    const dated = { remoteDate: "2026-12-26T12:00:00", sentDate: "1928-10-04T12:00:00", sentDateAt: "2026-12-20T12:00:00.000Z" };
+    store.publications.saveRecord({ ...kept!, ...dated });
+    store.close();
+    db = new DatabaseSync(join(dataDir, "vision.sqlite"));
+    db.exec("PRAGMA user_version = 14");
+    db.close();
+    store = openStore(dataDir, { profiles });
+    const [again] = store.publications.records(documentId);
+    assert.deepEqual({ remoteDate: again!.remoteDate, sentDate: again!.sentDate, sentDateAt: again!.sentDateAt }, dated);
   });
 
   test("supprimer le document efface ses liens ; supprimer une page efface ceux des blocs qu'elle ouvrait", () => {

@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 
-import { markdownBlocks } from "../src/publishing/markdown.ts";
+import { markdownBlocks as styledBlocks, TABLE_STYLES } from "../src/publishing/markdown.ts";
 import { markdownFields, markParts, parseMarkdown, PART_MARK, plainBlocks } from "../web/assets/js/lib/markdown.js";
 import type { InlineNode, MarkdownBlock } from "../web/assets/js/lib/markdown.js";
 import { EDIT, PREVIEW, createToggles, toggleView, transition } from "../web/assets/js/lib/preview-toggle.js";
@@ -19,11 +19,14 @@ const { markdownView } = await import(new URL("../web/assets/js/markdown-view.js
 interface Case { name: string; text: string; html: string; view: string }
 const { cases } = JSON.parse(readFileSync(join(import.meta.dirname, "markdown-cases.json"), "utf8")) as { cases: Case[] };
 
+/** HTML du service sans l'habillage fixe des tableaux, éprouvé à part (publishing-markdown.test.ts). */
+const markdownBlocks = (text: string) => styledBlocks(text).map((block) => (block.startsWith(`<div style="${TABLE_STYLES.frame}"><table`)
+  ? block.slice(block.indexOf("><") + 1, -"</div>".length).replace(` style="${TABLE_STYLES.table}"`, "").replaceAll(` style="${TABLE_STYLES.cell}"`, "") : block));
 /** Structure d'un arbre d'analyse, écrite avec les balises de la page et le texte brut. */
 const inline = (nodes: InlineNode[]): string => nodes.map((node) => (node.type === "text" ? node.text : `<${node.type}>${inline(node.children)}</${node.type}>`)).join("");
 const cellsOf = (tag: string, cells: { children: InlineNode[] }[]): string => `<tr>${cells.map((cell) => `<${tag}>${inline(cell.children)}</${tag}>`).join("")}</tr>`;
 const outline = (blocks: MarkdownBlock[]): string => blocks.map((block) => (block.type === "table"
-  ? `<table>${block.head ? `<thead>${cellsOf("th", block.head)}</thead>` : ""}${block.rows.length > 0 ? `<tbody>${block.rows.map((row) => cellsOf("td", row)).join("")}</tbody>` : ""}</table>`
+  ? `<table>${block.head ? `<thead>${block.head.map((row) => cellsOf("th", row)).join("")}</thead>` : ""}${block.rows.length > 0 ? `<tbody>${block.rows.map((row) => cellsOf("td", row)).join("")}</tbody>` : ""}</table>`
   : block.type === "quote"
   ? `<blockquote>${block.paragraphs.map((paragraph) => `<p>${inline(paragraph)}</p>`).join("")}</blockquote>`
   : block.type === "heading" ? `<h${block.level + 3}>${inline(block.children)}</h${block.level + 3}>` : `<p>${inline(block.children)}</p>`)).join("");

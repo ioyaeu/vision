@@ -149,6 +149,8 @@ export const api = {
   // Publication des blocs d'un document. Lire l'état n'appelle jamais le site ; « refresh » le fait, sur demande.
   publication: (id, destination, signal) => get(`documents/${id}/publication`, { destination }, signal),
   refreshPublication: (id, destinationId) => post(`documents/${id}/publication/refresh`, { destinationId }),
+  // Remet la date de leur bloc aux articles en ligne qui l'ont perdue ; rend { restored, skipped, overview }.
+  restoreDates: (id, destinationId) => post(`documents/${id}/publication/dates`, { destinationId }),
   publicationPreview: (id, blockId, language) => get(`documents/${id}/blocks/${segment(blockId)}/publication/${segment(language)}/preview`),
   publishBlock: (id, blockId, body) => post(`documents/${id}/blocks/${segment(blockId)}/publish`, body),
   cancelPublish: (id, blockId) => post(`documents/${id}/blocks/${segment(blockId)}/publish/cancel`),

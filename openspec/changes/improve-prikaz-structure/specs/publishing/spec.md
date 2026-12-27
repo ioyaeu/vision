@@ -15,6 +15,14 @@ Pour un profil qui déclare ses textes en Markdown, le système SHALL convertir 
 - **WHEN** des lignes qui se suivent commencent par « | »
 - **THEN** elles forment un tableau, une ligne de tirets fait de la ligne d'avant l'en-tête d'un tableau qui commence là, et une ligne vide termine le tableau
 
+#### Scenario: Intitulés sur deux lignes
+- **WHEN** un tableau commence par un intitulé étendu sur plusieurs colonnes, au-dessus d'une ligne d'intitulés qui laisse une case vide, suivie des tirets
+- **THEN** les deux lignes forment l'en-tête d'un seul tableau
+
+#### Scenario: Thème sans style de tableau
+- **WHEN** un article contient un tableau
+- **THEN** ses filets et ses marges partent avec lui, en valeurs fixes, et il défile dans son cadre s'il est plus large que l'écran
+
 #### Scenario: Case étendue
 - **WHEN** une case est suivie de barres collées, ou qu'une ligne a moins de cases que la plus longue
 - **THEN** la case couvre les colonnes correspondantes, et aucun texte n'est perdu
