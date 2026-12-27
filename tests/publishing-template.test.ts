@@ -81,10 +81,10 @@ describe("date et numéro", () => {
   });
 
   test("numéro d'un bloc : sa marque retirée, son suffixe gardé ; un texte libre n'est pas un numéro", () => {
-    for (const [value, number] of [["№ 86", "86"], ["№86.", "86"], [" 86 ", "86"], ["N° 86", "86"], ["No. 86", "86"], ["# 86", "86"], ["№ 7а", "7а"], ["№ 7 А", "7А"], ["№ 12-bis", "12-bis"], ["№ 3/2", "3/2"]]) {
+    for (const [value, number] of [["№ 86", "86"], ["№86.", "86"], [" 86 ", "86"], ["N° 86", "86"], ["No. 86", "86"], ["# 86", "86"], ["№ 7а", "7а"], ["№ 7 А", "7А"], ["№ 12-bis", "12-bis"], ["№ 3/2", "3/2"], ["№ 32ª", "32ª"], ["№ 186¹", "186¹"], ["№ 214²", "214²"], ["№ 5 ³", "5³"]]) {
       assert.equal(numberOf(value), number, value);
     }
-    for (const value of ["", null, undefined, "О 2-мъ слетѣ", "Приказ 12", "№", "12 октября 1928 г.", "№ 7 а б в г"]) assert.equal(numberOf(value as string | null), null, String(value));
+    for (const value of ["", null, undefined, "О 2-мъ слетѣ", "Приказ 12", "№", "12 октября 1928 г.", "№ 7 а б в г", "№ 186\u2072"]) assert.equal(numberOf(value as string | null), null, String(value));
   });
 
   test("titre distant : son numéro n'est lu que s'il a la forme d'un titre d'ordre du gabarit", () => {
@@ -94,6 +94,10 @@ describe("date et numéro", () => {
     }
     assert.equal(orderTitleNumber(wide, "Приказъ № 7а."), "7а");
     assert.equal(orderTitleNumber(wide, "Prikaz n° 7А"), "7а", "comparé sans tenir compte de la casse");
+    // Un numéro donné deux fois dans le recueil est distingué par un chiffre en exposant : il fait partie du numéro.
+    assert.equal(orderTitleNumber(wide, "Приказ № 214²"), "214²");
+    assert.equal(orderTitleNumber(wide, "Prikaz No. 186¹"), "186¹");
+    assert.notEqual(orderTitleNumber(wide, "Prikaz n° 186¹"), orderTitleNumber(wide, "Prikaz n° 186"));
     // Un chiffre dans un titre libre, un numéro noyé dans une phrase, une date : ce ne sont pas des titres d'ordre.
     for (const title of ["О 2-мъ слетѣ", "Приказ №86 от 4 октября 1928 г.", "Приказ 1928 года № 5", "Отчётъ о приказѣ № 7", "Prikaz", "86", "Предисловие", ""]) {
       assert.equal(orderTitleNumber(wide, title), null, title);
@@ -132,6 +136,9 @@ describe("rendu d'un article", () => {
     const lettered = block({ key: { number: "№ 7а", date: "04/10/1928", title: null, title_old: null } });
     assert.deepEqual([article("ru", lettered).title, article("fr", lettered).title], ["Приказъ № 7а.", "Prikaz n° 7а"]);
     assert.notEqual(article("fr", lettered).title, article("fr", block({ key: { number: "№ 7", date: "04/10/1928", title: null, title_old: null } })).title);
+    // Un chiffre en exposant ne fait pas retomber sur le titre traduit : les trois langues nomment le même ordre.
+    const marked = block({ key: { number: "№ 214²", date: "25/09/1928", title: "Памятка.", title_old: null } });
+    assert.deepEqual([article("ru", marked).title, article("fr", marked).title], ["Приказъ № 214².", "Prikaz n° 214²"]);
     // Un champ « numéro » qui porte un texte libre n'est pas réduit à ses premiers chiffres : le modèle suivant s'applique.
     const free = block({ key: { number: "О 2-мъ слетѣ", date: "04/10/1928", title: "О слете", title_old: null }, transforms: [done("fr", "Texte."), done("title-fr", "Du rassemblement")] });
     assert.equal(article("fr", free).title, "Du rassemblement");

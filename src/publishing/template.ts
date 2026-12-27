@@ -25,9 +25,10 @@ export function parseBlockDate(value: string | null | undefined): string | null 
   return `${match[3]}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}T12:00:00`;
 }
 
-// Un numéro : des chiffres, puis au plus un court suffixe (« 7а », « 12-bis », « 3/2 »), précédés ou non d'une marque (« № », « n° », « No. », « # »).
+// Un numéro : des chiffres, puis au plus un court suffixe (« 7а », « 12-bis », « 3/2 », ou un chiffre en
+// exposant qui distingue deux textes du même numéro : « 186¹ »), précédés ou non d'une marque (« № », « n° », « No. », « # »).
 const NUMBER_MARK = String.raw`(?:№|n[°ºo]\.?|#)`;
-const NUMBER_BODY = String.raw`\d+(?:\s?[-/]?\s?[\p{L}\d]{1,3})?`;
+const NUMBER_BODY = String.raw`\d+(?:\s?[-/]?\s?[\p{L}\d\u00B9\u00B2\u00B3\u2070\u2074-\u2079]{1,3})?`;
 const NUMBER = new RegExp(String.raw`^\s*${NUMBER_MARK}?\s*(${NUMBER_BODY})\s*\.?\s*$`, "iu");
 
 /**
