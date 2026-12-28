@@ -198,13 +198,14 @@ export const comparableHtml = (html: string): string =>
 
 /**
  * L'article du site porte-t-il tout ce qu'un envoi y écrirait ? Même titre, même jour (l'heure suit le
- * fuseau du site), même contenu à la réécriture du site près, exactement les rubriques voulues,
- * commentaires et rétroliens fermés. Sinon un envoi changerait quelque chose : il n'est pas conforme.
+ * fuseau du site), même contenu à la réécriture du site près, toutes les rubriques voulues (un envoi
+ * garde celles que le site a en plus : un classement fait à la main), commentaires et rétroliens fermés.
+ * Sinon un envoi changerait quelque chose : il n'est pas conforme.
  */
 export function sameAsSent(remote: RemoteArticle, article: Article, categories: number[]): boolean {
   return remote.post.title === article.title && remote.post.date.slice(0, 10) === article.date.slice(0, 10)
     && comparableHtml(remote.content) === comparableHtml(article.html)
-    && remote.closed && remote.categories.length === categories.length && categories.every((id) => remote.categories.includes(id));
+    && remote.closed && categories.every((id) => remote.categories.includes(id));
 }
 
 const CONFIRM_KEYS = ["uncertain", "unreviewed", "overwrite", "createCategories", "attach", "online", "createAnyway"] as const;
@@ -803,7 +804,8 @@ export function createPublishing(deps: PublishingDeps): Publishing {
         if (remote.status !== "draft" && !confirm.online) return online();
         const categories = await resolveCategories(client, site, wanted, confirm.createCategories === true, signal);
         if ("missing" in categories) return noCategories(categories.missing);
-        const updated = await client.updatePost(record.sitePath, record.postId, fields(categories.ids), seenAs(remote), signal);
+        // Brouillon créé vide par le module de langues, jamais touché : sa rubrique par défaut est remplacée.
+        const updated = await client.updatePost(record.sitePath, record.postId, fields(categories.ids), seenAs(remote), signal, { replaceCategories: untouched });
         publications.saveRecord({ ...seen, ...sent(updated), provisional: false });
         return untouched ? { language, result: "created", ...(record.linked === false && { unlinked: true as const }) } : { language, result: "updated" };
       }
@@ -946,7 +948,9 @@ export function createPublishing(deps: PublishingDeps): Publishing {
         publications.saveRecord(provisional);
         if (proven && !source.siteVerified) publications.saveRecord({ ...source, blogId: sourceBlogId, siteVerified: true });
         publications.clearIntent(where.documentId, key, language);
-        const updated = await client.updatePost(site.path, draft.id, fields(categories.ids), seenAs(draft), signal);
+        // Brouillon que la liaison vient de créer : sa rubrique par défaut est remplacée. Retrouvé par recherche après
+        // un envoi interrompu, quelqu'un a pu le ranger entre-temps : ses rubriques sont gardées.
+        const updated = await client.updatePost(site.path, draft.id, fields(categories.ids), seenAs(draft), signal, { replaceCategories: proven });
         publications.saveRecord({ ...provisional, ...sent(updated), provisional: false });
         return { language, result: "created" };
       }

@@ -92,6 +92,13 @@ export interface RemotePost {
   /** Adresse de l'article, seulement si elle mène au site de la destination. */
   link?: string;
 }
+/**
+ * `replaceCategories` : les rubriques envoyées remplacent celles de l'article (premier remplissage d'un
+ * brouillon créé vide par le module de langues, qui porte la rubrique par défaut du site). Sans elle, les
+ * rubriques que l'article a déjà sur le site sont gardées et celles envoyées s'y ajoutent : un classement
+ * fait à la main n'est jamais retiré.
+ */
+export interface UpdateOptions { replaceCategories?: boolean }
 /** Un article du site avec ce qu'un envoi y écrirait. `closed` : commentaires et rétroliens fermés, comme l'application les laisse. */
 export interface RemoteArticle { post: RemotePost; content: string; categories: number[]; closed: boolean }
 export interface PostFields { title: string; content: string; date: string; categories: number[] }
@@ -134,7 +141,7 @@ export interface WordPressClient {
    * écrit. La date n'est envoyée qu'à un brouillon : sur un article programmé, une date passée le mettrait
    * en ligne ; sur un article en ligne, elle le redaterait.
    */
-  updatePost(sitePath: string, id: number, fields: PostFields, seen: PostGuard, signal?: AbortSignal): Promise<RemotePost>;
+  updatePost(sitePath: string, id: number, fields: PostFields, seen: PostGuard, signal?: AbortSignal, options?: UpdateOptions): Promise<RemotePost>;
   /**
    * Date d'un article EN LIGNE, et elle seule. Relu juste avant l'écriture : s'il n'est plus en ligne ou plus
    * tel que l'appelant l'a vu, erreur « changed » et rien n'est écrit (dater un article programmé dans le
@@ -437,11 +444,19 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
       return toPost(await call("POST", address(sitePath, "wp/v2/posts"), { ...content(fields), date: fields.date, status: "draft" }, signal));
     },
 
-    async updatePost(sitePath, id, fields, seen, signal) {
+    async updatePost(sitePath, id, fields, seen, signal, options = {}) {
       // Relu au plus près de l'écriture : c'est ce statut-là, pas un statut supposé, qui décide de ce qui part.
-      const current = await readPost(sitePath, id, signal);
+      const read = await call("GET", address(sitePath, `wp/v2/posts/${id}`, { context: "edit", _fields: `${POST_FIELDS},categories` }), undefined, signal);
+      const current = toPost(read);
       if (current.status !== seen.status || current.modified !== seen.modified) throw changed();
-      return toPost(await call("POST", address(sitePath, `wp/v2/posts/${id}`), { ...content(fields), ...(current.status === "draft" && { date: fields.date }) }, signal));
+      let categories = fields.categories;
+      if (!options.replaceCategories) {
+        // Les rubriques déjà posées sur le site restent, dans leur ordre ; celles de l'envoi s'y ajoutent.
+        if (!isObject(read) || !Array.isArray(read.categories) || read.categories.some((category) => typeof category !== "number" || !Number.isSafeInteger(category))) throw invalid("rubriques");
+        const kept = read.categories as number[];
+        categories = [...kept, ...fields.categories.filter((category) => !kept.includes(category))];
+      }
+      return toPost(await call("POST", address(sitePath, `wp/v2/posts/${id}`), { ...content({ ...fields, categories }), ...(current.status === "draft" && { date: fields.date }) }, signal));
     },
 
     async setPublishedDate(sitePath, id, date, seen, signal) {
