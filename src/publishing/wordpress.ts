@@ -119,6 +119,8 @@ export interface WordPressClient {
   createCategory(sitePath: string, name: string, parentId: number, slug?: string, signal?: AbortSignal): Promise<number>;
   /** null : l'article n'existe pas (ou plus) sur le site. */
   getPost(sitePath: string, id: number, signal?: AbortSignal): Promise<RemotePost | null>;
+  /** L'article et son contenu tel que le site le garde, lus ensemble ; null : il n'existe pas, ou son contenu n'est pas lisible par ce compte. */
+  getPostContent(sitePath: string, id: number, signal?: AbortSignal): Promise<{ post: RemotePost; content: string } | null>;
   /** Toujours en brouillon, commentaires et rétroliens fermés. */
   createPost(sitePath: string, fields: PostFields, signal?: AbortSignal): Promise<RemotePost>;
   /**
@@ -403,6 +405,17 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
       const value = await call("POST", address(sitePath, "wp/v2/categories"), { name, ...(slug !== undefined && { slug }), ...(parentId > 0 && { parent: parentId }) }, signal);
       if (!isObject(value) || typeof value.id !== "number") throw invalid("rubrique");
       return value.id;
+    },
+
+    async getPostContent(sitePath, id, signal) {
+      try {
+        const read = await call("GET", address(sitePath, `wp/v2/posts/${id}`, { context: "edit", _fields: `${POST_FIELDS},content` }), undefined, signal);
+        const content = rawContent(read);
+        return content === null ? null : { post: toPost(read), content };
+      } catch (error) {
+        if (error instanceof WordPressError && error.code === "not_found") return null;
+        throw error;
+      }
     },
 
     async getPost(sitePath, id, signal) {

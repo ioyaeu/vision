@@ -187,6 +187,21 @@ const DISCOVERY_TIMEOUT_MS = 60_000;
 const MIN_TOKEN = 8;
 const MAX_TOKEN = 512;
 const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
+/**
+ * Contenu d'article ramené à une forme comparable : le site réécrit les entités numériques (« &#039; »
+ * devient « &#39; »), les retours à la ligne (« <br /> ») et les fins de ligne ; rien d'autre n'est ignoré.
+ */
+export const comparableHtml = (html: string): string =>
+  html.replace(/\r\n?/g, "\n").replace(/<br\s*\/?>/g, "<br>").replace(/&#0*(\d+);/g, "&#$1;").trim();
+
+/**
+ * L'article du site porte-t-il ce qui serait envoyé ? Même titre, même jour (l'heure suit le fuseau du
+ * site), même contenu à la réécriture du site près. Les rubriques ne sont pas comparées.
+ */
+export function sameAsSent(post: RemotePost, content: string, article: Article): boolean {
+  return post.title === article.title && post.date.slice(0, 10) === article.date.slice(0, 10) && comparableHtml(content) === comparableHtml(article.html);
+}
+
 const CONFIRM_KEYS = ["uncertain", "unreviewed", "overwrite", "createCategories", "attach", "online", "createAnyway"] as const;
 const REFRESH_AT_ONCE = 4;
 /**
@@ -478,6 +493,14 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     const since = Date.parse(record.sentDateAt ?? record.sentAt ?? "");
     if (site === expected || (Number.isFinite(since) && site < new Date(since - DAY_MS).toISOString().slice(0, 10))) return undefined;
     return { site, expected, date };
+  }
+
+  /** Article qui serait envoyé aujourd'hui pour un lien : celui de son bloc, s'il existe encore et peut être rendu. */
+  function articleOfRecord(context: Loaded, record: Publication): Article | undefined {
+    const index = context.keys.indexOf(record.blockKey);
+    if (index === -1) return undefined;
+    const rendered = renderArticle(context.template, context.profile.assembly!, record.language, context.view.blocks[index]!);
+    return rendered.ok ? rendered.article : undefined;
   }
 
   /** État d'un bloc dans une langue, pour une destination ; `rendered` : l'article qui serait envoyé, s'il peut l'être. */
@@ -1162,9 +1185,24 @@ export function createPublishing(deps: PublishingDeps): Publishing {
           // Lien oublié, remplacé ou réécrit par un envoi pendant la lecture : ce relevé ne le concerne plus.
           const known = publications.records(documentId).find((candidate) => candidate.id === record.id);
           if (!known || known.postId !== record.postId || known.remoteModified !== record.remoteModified || known.sentAt !== record.sentAt) continue;
-          publications.saveRecord(!remote || remote.status === "trash"
-            ? { ...record, remoteStatus: "missing" }
-            : { ...record, remoteStatus: remote.status, remoteDate: remote.date, seenModified: remote.modified, ...(remote.link !== undefined && { link: remote.link }) });
+          if (!remote || remote.status === "trash") {
+            publications.saveRecord({ ...record, remoteStatus: "missing" });
+            continue;
+          }
+          const seen = { ...record, remoteStatus: remote.status, remoteDate: remote.date, seenModified: remote.modified, ...(remote.link !== undefined && { link: remote.link }) };
+          // Article envoyé par l'application, modifié sur le site depuis ou à mettre à jour : s'il porte déjà ce
+          // qui serait envoyé (mis à jour à la main, ou réenregistré sans changement), il est tenu pour envoyé.
+          const article = record.provisional || record.attached || record.sentSha256 === undefined ? undefined : articleOfRecord(context, record);
+          if (article && (remote.modified !== record.remoteModified || record.sentSha256 !== article.sha256)) {
+            const read = await client.getPostContent(record.sitePath, record.postId, signal);
+            const still = publications.records(documentId).find((candidate) => candidate.id === record.id);
+            if (!still || still.postId !== record.postId || still.remoteModified !== record.remoteModified || still.sentAt !== record.sentAt) continue;
+            if (read && read.post.status === remote.status && read.post.modified === remote.modified && sameAsSent(read.post, read.content, article)) {
+              publications.saveRecord({ ...seen, remoteModified: remote.modified, sentSha256: article.sha256 });
+              continue;
+            }
+          }
+          publications.saveRecord(seen);
         }
       };
       try {
