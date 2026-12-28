@@ -3,6 +3,7 @@
 // « modifié sur le site ». Faux site local, données fictives.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { comparableHtml } from "../src/publishing/service.ts";
 import { confirmAll, start, writes } from "./publication-helpers.ts";
 import type { Started } from "./publication-helpers.ts";
 
@@ -26,6 +27,18 @@ async function corrected() {
   const [post] = s.wp.site("fr").posts;
   return { s, documentId, post: post! };
 }
+
+describe("comparaison des contenus", () => {
+  test("seules les réécritures du site sont ignorées ; une très longue suite de zéros ne coûte rien", () => {
+    assert.equal(comparableHtml("<p>l&#39;a<br />b</p>\r\n"), comparableHtml("<p>l&#039;a<br>b</p>"));
+    assert.equal(comparableHtml("&#0;&#000;&#0038;"), "&#0;&#0;&#38;");
+    assert.notEqual(comparableHtml("<p>a b</p>"), comparableHtml("<p>a  b</p>"));
+    assert.notEqual(comparableHtml("<p>A</p>"), comparableHtml("<p>a</p>"));
+    const started = Date.now();
+    comparableHtml(`&#${"0".repeat(2_000_000)}`);
+    assert.ok(Date.now() - started < 1000);
+  });
+});
 
 describe("article conforme constaté à l'actualisation", () => {
   test("le site porte ce qui serait envoyé, à la mise en forme du site près : enregistré comme envoyé, rien n'est écrit", async () => {
@@ -70,6 +83,45 @@ describe("article conforme constaté à l'actualisation", () => {
     // Le même jour à une autre heure (fuseau du site) : conforme.
     s.wp.edit("fr", post.id, { date: "1928-10-04T10:00:00" });
     assert.deepEqual([(await refresh(s, documentId)).body.blocks[0].languages.fr.state, (await cell(s, documentId, "fr")).action], ["draft", null]);
+  });
+
+  test("rubrique ajoutée ou retirée, commentaires ou rétroliens rouverts sur le site : pas conforme, un envoi les écraserait", async () => {
+    const { s, documentId, post } = await corrected();
+    const { html } = await preview(s, documentId, "fr");
+    const sent = [...post.categories];
+    const other = s.wp.category("fr", "Ajoutée sur le site");
+    for (const changes of [{ categories: [...sent, other] }, { categories: [other] }, { categories: sent, comment_status: "open" }, { comment_status: "closed", ping_status: "open" }]) {
+      s.wp.edit("fr", post.id, { content: html, ...changes });
+      const view = (await refresh(s, documentId)).body;
+      assert.deepEqual([view.blocks[0].languages.fr.state, view.blocks[0].languages.fr.action], ["modified", "update"], JSON.stringify(changes));
+    }
+    // Tout remis comme l'application l'enverrait : conforme.
+    const before = writes(s.wp).length;
+    s.wp.edit("fr", post.id, { ping_status: "closed" });
+    const view = (await refresh(s, documentId)).body;
+    assert.deepEqual([view.blocks[0].languages.fr.state, view.blocks[0].languages.fr.action, writes(s.wp).length], ["draft", null, before]);
+  });
+
+  test("un article que le site ne laisse pas relire en entier n'interrompt pas l'actualisation : il garde son état", async () => {
+    const { s, documentId, post } = await corrected();
+    const { html } = await preview(s, documentId, "fr");
+    s.wp.edit("fr", post.id, { content: html });
+    s.wp.failNext((call) => call.method === "GET" && call.path.endsWith(`/posts/${post.id}`) && (call.query.get("_fields") ?? "").includes("content"), 200, "pas du JSON");
+    const reply = await refresh(s, documentId);
+    assert.equal(reply.status, 200, reply.text);
+    assert.equal(reply.body.blocks[0].languages.fr.state, "modified");
+    // Au relevé suivant, relu normalement : conforme.
+    assert.equal((await refresh(s, documentId)).body.blocks[0].languages.fr.state, "draft");
+  });
+
+  test("conforme : la date tenue pour envoyée est celle de l'article d'aujourd'hui", async () => {
+    const { s, documentId, post } = await corrected();
+    const { html, date } = await preview(s, documentId, "fr");
+    s.wp.edit("fr", post.id, { content: html });
+    await refresh(s, documentId);
+    const record = s.store.publications.records(documentId).find((candidate) => candidate.language === "fr")!;
+    assert.equal(record.sentDate, date);
+    assert.equal(record.seenModified, record.remoteModified);
   });
 
   test("un article rattaché, jamais envoyé par l'application, n'est pas déclaré envoyé", async () => {

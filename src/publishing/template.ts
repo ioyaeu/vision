@@ -429,7 +429,8 @@ export function renderArticle(template: PublishTemplate, rules: AssemblyRules, l
           previousHeading = lastHeading;
         } else if ("blocker" in heading) {
           if (!("sameAsTitle" in part)) blockers.push(heading.blocker);
-        } else if (tooLong(heading)) {
+        } else if (tooLong(heading) && !optional) {
+          // La limite est celle d'un titre d'article : un intertitre facultatif (le titre propre d'un ordre) n'en est pas un.
           blockers.push({ code: "title_too_long", detail: language });
         } else {
           parts.push({ type: "heading", text: heading.text });

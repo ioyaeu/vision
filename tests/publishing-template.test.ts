@@ -520,6 +520,17 @@ describe("intertitre facultatif : le titre propre d'un ordre numéroté ouvre so
     assert.ok((result as Extract<typeof result, { ok: false }>).blockers.every((blocker) => blocker.code === "translation_pending"));
   });
 
+  test("un titre propre très long ouvre le texte sans bloquer l'article : la limite ne vaut que pour le titre de l'article", () => {
+    const long = "Очень длинное название ".repeat(20).trim();
+    assert.ok(long.length > 300);
+    const article = render("ru", block({ key: { number: "№ 43", date: "04/10/1928", title: long, title_old: null } }));
+    assert.equal(article.title, "Приказ № 43");
+    assert.ok(article.html.startsWith(`<h2>${long}</h2>`));
+    // Sans numéro, ce titre serait celui de l'article : trop long, comme avant.
+    const result = renderArticle(OWN, RULES, "ru", block({ key: { number: null, date: "04/10/1928", title: long, title_old: null } }));
+    assert.deepEqual(result, { ok: false, blockers: [{ code: "title_too_long", detail: "ru" }] });
+  });
+
   test("« optional » ne vaut que true, sur un intertitre à modèles", () => {
     const context = { assembly: RULES, transforms: [{ id: "fr" }, { id: "title-fr", source: "title" }] };
     const withFirst = (part: unknown) => ({ ...OWN, languages: { ru: { ...OWN.languages.ru!, body: [part, { type: "text", field: "text" }] } } });
