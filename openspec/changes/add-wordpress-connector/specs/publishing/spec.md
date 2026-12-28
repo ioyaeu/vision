@@ -67,8 +67,12 @@ Le système SHALL créer les articles en brouillon et MUST NOT les mettre en lig
 - **THEN** un brouillon est créé dans chaque langue prévue, avec le titre, le corps, la date et les rubriques du gabarit
 
 #### Scenario: Article mis à jour à la main sur le site
-- **WHEN** l'état est actualisé et qu'un article envoyé par l'application, modifié sur le site ou à mettre à jour, porte le titre, le jour, le contenu (à la réécriture du site près) et les rubriques qui seraient envoyés, commentaires et rétroliens fermés
-- **THEN** il est enregistré comme envoyé et n'est plus dit modifié ni à mettre à jour, sans aucune écriture sur le site ; un article retouché autrement (texte, rubrique ajoutée ou retirée, commentaires rouverts), ou rattaché sans avoir été envoyé, garde son état, et un envoi continue de demander confirmation
+- **WHEN** l'état est actualisé et qu'un article envoyé par l'application, modifié sur le site ou à mettre à jour, porte le titre, le jour, le contenu (à la réécriture du site près) et toutes les rubriques qui seraient envoyés, commentaires et rétroliens fermés, quelles que soient les rubriques que le site lui a données en plus
+- **THEN** il est enregistré comme envoyé et n'est plus dit modifié ni à mettre à jour, sans aucune écriture sur le site ; un article retouché autrement (texte, rubrique de l'application retirée, commentaires rouverts), ou rattaché sans avoir été envoyé, garde son état, et un envoi continue de demander confirmation
+
+#### Scenario: Classement fait à la main sur le site
+- **WHEN** un article déjà envoyé, rangé sur le site dans d'autres rubriques, est mis à jour
+- **THEN** ses rubriques du site sont gardées et celles de l'application s'y ajoutent ; seul un brouillon créé vide par le module de langues, jamais touché, voit sa rubrique par défaut remplacée
 
 #### Scenario: Ordre qui porte un numéro et un titre
 - **WHEN** un bloc a un numéro et un titre propre, et que le gabarit déclare un intertitre facultatif tiré de ce titre

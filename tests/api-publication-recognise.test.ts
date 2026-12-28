@@ -85,12 +85,31 @@ describe("article conforme constaté à l'actualisation", () => {
     assert.deepEqual([(await refresh(s, documentId)).body.blocks[0].languages.fr.state, (await cell(s, documentId, "fr")).action], ["draft", null]);
   });
 
-  test("rubrique ajoutée ou retirée, commentaires ou rétroliens rouverts sur le site : pas conforme, un envoi les écraserait", async () => {
+  test("rubrique ajoutée sur le site (un classement fait à la main) : conforme, et une mise à jour la garde", async () => {
+    const { s, documentId, post } = await corrected();
+    const { html } = await preview(s, documentId, "fr");
+    const sent = [...post.categories];
+    // Le brouillon français, créé vide par le module de langues avec la rubrique par défaut du site, ne l'a pas gardée.
+    assert.deepEqual(sent.map((id) => s.wp.site("fr").categories.find((category) => category.id === id)!.name), ["Prikazy"]);
+    const [chapter, section] = [s.wp.category("fr", "Chapitre"), s.wp.category("fr", "Section")];
+    s.wp.edit("fr", post.id, { content: html, categories: [chapter, ...sent, section] });
+    const view = (await refresh(s, documentId)).body;
+    assert.deepEqual([view.blocks[0].languages.fr.state, view.blocks[0].languages.fr.action], ["draft", null]);
+    // Nouvelle correction, nouvel envoi, sans confirmation d'écrasement : les rubriques du site restent, celles de l'application aussi.
+    assert.equal((await s.req("PUT", `/documents/${documentId}/blocks/j1-s1/transforms/fr/correction`, { outputs: { text: "Encore corrigé." } })).status, 200);
+    const outcomes = await s.publish(documentId, "j1-s1", { languages: ["fr"], confirm: confirmAll });
+    assert.deepEqual(outcomes.map((outcome: any) => [outcome.language, outcome.result]), [["fr", "updated"]]);
+    const after = s.wp.post("fr", post.id)!;
+    assert.match(after.content, /Encore corrigé/);
+    assert.deepEqual([...after.categories].sort(), [chapter, ...sent, section].sort());
+  });
+
+  test("rubrique de l'application retirée, commentaires ou rétroliens rouverts sur le site : pas conforme, un envoi y changerait quelque chose", async () => {
     const { s, documentId, post } = await corrected();
     const { html } = await preview(s, documentId, "fr");
     const sent = [...post.categories];
     const other = s.wp.category("fr", "Ajoutée sur le site");
-    for (const changes of [{ categories: [...sent, other] }, { categories: [other] }, { categories: sent, comment_status: "open" }, { comment_status: "closed", ping_status: "open" }]) {
+    for (const changes of [{ categories: [other] }, { categories: sent, comment_status: "open" }, { comment_status: "closed", ping_status: "open" }]) {
       s.wp.edit("fr", post.id, { content: html, ...changes });
       const view = (await refresh(s, documentId)).body;
       assert.deepEqual([view.blocks[0].languages.fr.state, view.blocks[0].languages.fr.action], ["modified", "update"], JSON.stringify(changes));
