@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { comparableHtml } from "../src/publishing/service.ts";
-import { confirmAll, start, writes } from "./publication-helpers.ts";
+import { SITES, confirmAll, start, writes } from "./publication-helpers.ts";
 import type { Started } from "./publication-helpers.ts";
 
 const refresh = (s: Started, documentId: number) => s.req("POST", `/documents/${documentId}/publication/refresh`, { destinationId: s.destinationId });
@@ -100,6 +100,25 @@ describe("article conforme constaté à l'actualisation", () => {
     s.wp.edit("fr", post.id, { ping_status: "closed" });
     const view = (await refresh(s, documentId)).body;
     assert.deepEqual([view.blocks[0].languages.fr.state, view.blocks[0].languages.fr.action, writes(s.wp).length], ["draft", null, before]);
+  });
+
+  test("rubrique propre à la destination : elle compte comme celles du gabarit", async () => {
+    const s = await start({ sites: { ...SITES, fr: { ...SITES.fr, categories: [{ name: "Extra" }] } } as never });
+    const extra = s.wp.category("fr", "Extra");
+    const { documentId } = await s.submit([1, 2]);
+    await s.translate(documentId, "j1-s1", ["fr"]);
+    await s.publish(documentId, "j1-s1", { languages: ["ru", "fr"], confirm: confirmAll });
+    assert.equal((await s.req("PUT", `/documents/${documentId}/blocks/j1-s1/transforms/fr/correction`, { outputs: { text: "Texte corrigé." } })).status, 200);
+    const [post] = s.wp.site("fr").posts;
+    assert.ok(post!.categories.includes(extra));
+    const { html } = await preview(s, documentId, "fr");
+    const all = [...post!.categories];
+    // Retirée à la main sur le site : un envoi la remettrait, l'article n'est pas conforme.
+    s.wp.edit("fr", post!.id, { content: html, categories: all.filter((id) => id !== extra) });
+    assert.deepEqual([(await refresh(s, documentId)).body.blocks[0].languages.fr.state, (await cell(s, documentId, "fr")).action], ["modified", "update"]);
+    // Toutes ses rubriques, contenu mis à jour à la main : conforme.
+    s.wp.edit("fr", post!.id, { categories: all });
+    assert.deepEqual([(await refresh(s, documentId)).body.blocks[0].languages.fr.state, (await cell(s, documentId, "fr")).action], ["draft", null]);
   });
 
   test("un article que le site ne laisse pas relire en entier n'interrompt pas l'actualisation : il garde son état", async () => {

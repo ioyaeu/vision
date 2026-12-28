@@ -1210,7 +1210,9 @@ export function createPublishing(deps: PublishingDeps): Publishing {
             if (read && read.post.status === remote.status && read.post.modified === remote.modified) {
               // Rubriques voulues, cherchées sans jamais en créer : une seule recherche par site et par liste.
               const site = destination.sites[record.language];
-              const wanted = site && site.path === record.sitePath ? await (categoriesSeen[`${record.language} ${JSON.stringify(article.categories)}`] ??= resolveCategories(client, site, article.categories, false, signal ?? new AbortController().signal)) : undefined;
+              // Celles du gabarit et celles de la destination, comme un envoi les écrit.
+              const all = site ? [...article.categories, ...(site.categories ?? [])] : [];
+              const wanted = site && site.path === record.sitePath ? await (categoriesSeen[`${record.language} ${JSON.stringify(all)}`] ??= resolveCategories(client, site, all, false, signal ?? new AbortController().signal)) : undefined;
               const again = publications.records(documentId).find((candidate) => candidate.id === record.id);
               if (!again || again.postId !== record.postId || again.remoteModified !== record.remoteModified || again.sentAt !== record.sentAt) continue;
               if (wanted && "ids" in wanted && sameAsSent(read, article, wanted.ids)) {
