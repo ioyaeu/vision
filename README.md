@@ -967,6 +967,11 @@ paragraphe tiré du premier modèle applicable, comme un titre : omise quand rie
 attendue quand elle cite une traduction qui manque. `align` ne vaut que `"right"` et pose la classe
 `has-text-align-right`, écrite par le service ; la ligne est échappée et n'est jamais du Markdown.
 
+Un intertitre peut être **facultatif** (`{ "type": "heading", "templates": ["{title}"], "optional": true }`) :
+il est omis quand aucun modèle ne s'applique, ou quand son texte répète le titre de l'article ou
+l'intertitre juste avant lui. C'est ainsi que le titre propre d'un ordre numéroté ouvre son texte,
+l'article étant intitulé par son numéro, sans se répéter quand ce titre est déjà celui de l'article.
+
 Un titre ou un intertitre est une liste de modèles essayés dans l'ordre : le premier dont tous
 les champs ont une valeur est retenu. Un modèle cite un champ gardé avec le bloc (`{number}`), son
 numéro sans sa marque (`{number|number}` : « № 7а » donne « 7а », suffixe compris ; un champ qui n'a

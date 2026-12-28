@@ -66,6 +66,10 @@ Le système SHALL créer les articles en brouillon et MUST NOT les mettre en lig
 - **WHEN** un bloc est publié vers une destination
 - **THEN** un brouillon est créé dans chaque langue prévue, avec le titre, le corps, la date et les rubriques du gabarit
 
+#### Scenario: Ordre qui porte un numéro et un titre
+- **WHEN** un bloc a un numéro et un titre propre, et que le gabarit déclare un intertitre facultatif tiré de ce titre
+- **THEN** l'article est intitulé par son numéro et son texte s'ouvre sur le titre propre, dans chaque langue ; un bloc sans titre propre, ou dont le titre est déjà celui de l'article, n'a pas cet intertitre
+
 #### Scenario: Date absente ou illisible
 - **WHEN** le champ de date du bloc est vide ou ne se lit pas comme une date
 - **THEN** le bloc n'est pas publié, la raison est donnée, et aucune date n'est inventée

@@ -455,3 +455,78 @@ describe("partie repliée (details)", () => {
     assert.deepEqual(transformReferences(language).sort(), ["fr", "title-fr"]);
   });
 });
+
+describe("intertitre facultatif : le titre propre d'un ordre numéroté ouvre son texte", () => {
+  const OWN: PublishTemplate = {
+    source: "ru", dateField: "date", numberField: "number",
+    languages: {
+      ru: {
+        title: ["Приказ {number}", "{title}"],
+        body: [
+          { type: "heading", templates: ["{title}"], optional: true }, { type: "text", field: "text" },
+          { type: "details", summary: "Старая орфография", body: [
+            { type: "heading", templates: ["Приказъ {number}.", "{title_old}"] }, { type: "heading", templates: ["{title_old}"], optional: true }, { type: "text", field: "text_old" },
+          ] },
+        ],
+        categories: [],
+      },
+      fr: { title: ["Prikaz n° {number|number}", "{transform:fr.title}"], body: [{ type: "heading", templates: ["{transform:fr.title}"], optional: true }, { type: "text", transform: "fr.text" }], categories: [] },
+    },
+  };
+  /** Traduction à sorties nommées : le texte et, s'il y en a un, le titre propre. */
+  const fr = (text: string, title: string): BlockTransform => ({ ...done("fr", text), result: { ...done("fr", text).result!, outputs: { text, title } } });
+  const render = (language: string, source: ArticleSource) => {
+    const result = renderArticle(OWN, RULES, language, source);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    return (result as Extract<typeof result, { ok: true }>).article;
+  };
+  const titled = block({ key: { number: "№ 43", date: "04/10/1928", title: "Игры для <клуба>.", title_old: "Игры для клуба." }, transforms: [fr("Texte.", "Jeux pour le club.")] });
+
+  test("numéro et titre : l'article porte le numéro, son texte s'ouvre sur le titre propre, dans chaque langue et dans la partie repliée", () => {
+    const ru = render("ru", titled);
+    assert.equal(ru.title, "Приказ № 43");
+    assert.ok(ru.html.startsWith("<h2>Игры для &lt;клуба&gt;.</h2>\n<p>Первый абзац.</p>"), ru.html);
+    assert.match(ru.html, /<summary>Старая орфография<\/summary>\n<h2>Приказъ № 43\.<\/h2>\n<h2>Игры для клуба\.<\/h2>\n<p>Первый абзацъ\.<\/p>/);
+    const french = render("fr", titled);
+    assert.equal(french.title, "Prikaz n° 43");
+    assert.ok(french.html.startsWith("<h2>Jeux pour le club.</h2>\n<p>Texte.</p>"), french.html);
+    assert.deepEqual(french.parts.slice(0, 2).map((part) => part.type), ["heading", "text"]);
+  });
+
+  test("numéro sans titre : aucun intertitre, l'article est celui d'avant, même empreinte", () => {
+    const plain = block({ transforms: [fr("Texte.", "")] });
+    const without: PublishTemplate = { ...OWN, languages: { ...OWN.languages, fr: { ...OWN.languages.fr!, body: [{ type: "text", transform: "fr.text" }] } } };
+    const before = renderArticle(without, RULES, "fr", plain);
+    assert.equal(before.ok, true);
+    assert.equal(render("fr", plain).sha256, (before as Extract<typeof before, { ok: true }>).article.sha256);
+    assert.ok(render("ru", block()).html.startsWith("<p>Первый абзац.</p>"));
+  });
+
+  test("titre sans numéro : il est déjà le titre de l'article, il n'est pas répété ; ni deux fois de suite dans la partie repliée", () => {
+    const untitledNumber = block({ key: { number: null, date: "04/10/1928", title: "О лагере", title_old: "О лагерѣ" }, transforms: [fr("Texte.", "Du camp")] });
+    const ru = render("ru", untitledNumber);
+    assert.equal(ru.title, "О лагере");
+    assert.ok(ru.html.startsWith("<p>Первый абзац.</p>"), ru.html);
+    assert.equal(ru.html.split("<h2>О лагерѣ</h2>").length, 2, "une seule fois dans la partie repliée");
+    const french = render("fr", untitledNumber);
+    assert.equal(french.title, "Du camp");
+    assert.ok(french.html.startsWith("<p>Texte.</p>"), french.html);
+  });
+
+  test("traduction du titre en attente : l'article attend, il ne part pas sans son intertitre", () => {
+    const pending = block({ key: { number: "№ 43", date: "04/10/1928", title: "Игры.", title_old: null }, transforms: [{ id: "fr", state: "pending" }] });
+    const result = renderArticle(OWN, RULES, "fr", pending);
+    assert.equal(result.ok, false);
+    assert.ok((result as Extract<typeof result, { ok: false }>).blockers.every((blocker) => blocker.code === "translation_pending"));
+  });
+
+  test("« optional » ne vaut que true, sur un intertitre à modèles", () => {
+    const context = { assembly: RULES, transforms: [{ id: "fr" }, { id: "title-fr", source: "title" }] };
+    const withFirst = (part: unknown) => ({ ...OWN, languages: { ru: { ...OWN.languages.ru!, body: [part, { type: "text", field: "text" }] } } });
+    assert.deepEqual(publishErrors(withFirst({ type: "heading", templates: ["{title}"], optional: true }), context), []);
+    assert.match(publishErrors(withFirst({ type: "heading", templates: ["{title}"], optional: false }), context).join(" "), /body\/0 : .*optional/);
+    assert.match(publishErrors(withFirst({ type: "heading", sameAsTitle: true, optional: true }), context).join(" "), /body\/0 : /);
+    assert.match(publishErrors(withFirst({ type: "heading", templates: ["{inconnu}"], optional: true }), context).join(" "), /body\/0\/templates\/0 : « inconnu »/);
+  });
+});
+

@@ -132,7 +132,10 @@ function partErrors(part: unknown, where: string, rules: AssemblyRules, fields: 
   if (part.type === "heading") {
     if (keys === "sameAsTitle") return part.sameAsTitle === true ? [] : [`${where} : « sameAsTitle » vaut true`];
     if (keys === "templates") return templateErrors(part.templates, `${where}/templates`, fields, transforms);
-    return [`${where} : un intertitre porte « templates » ou « sameAsTitle », l'un ou l'autre`];
+    if (keys === "optional,templates") {
+      return part.optional === true ? templateErrors(part.templates, `${where}/templates`, fields, transforms) : [`${where} : « optional » vaut true ou n'est pas déclaré`];
+    }
+    return [`${where} : un intertitre porte « templates » (et, au besoin, « optional ») ou « sameAsTitle », l'un ou l'autre`];
   }
   if (part.type === "line") {
     if (keys !== "templates" && keys !== "align,templates") return [`${where} : une ligne porte « templates » et, au besoin, « align », rien d'autre`];
@@ -389,7 +392,11 @@ export function renderArticle(template: PublishTemplate, rules: AssemblyRules, l
   const parts: ArticlePart[] = [];
   const html: string[] = [];
   const renderParts = (body: PublishPart[], folded = false): void => {
+    // Texte de l'intertitre qui précède immédiatement : un intertitre facultatif ne le répète pas.
+    let previousHeading: string | null = null;
     for (const part of body) {
+      const lastHeading: string | null = previousHeading;
+      previousHeading = null;
       if (part.type === "separator") {
         parts.push({ type: "separator" });
         html.push("<hr />");
@@ -412,10 +419,14 @@ export function renderArticle(template: PublishTemplate, rules: AssemblyRules, l
         }
       } else if (part.type === "heading") {
         const heading = "sameAsTitle" in part ? title : resolveTemplates(part.templates, source);
+        const optional = "optional" in part && part.optional === true;
         // Intertitre identique au titre : ce qui manque au titre est déjà signalé.
         if (heading === null) {
           // Dans une partie repliée, un intertitre qu'aucun modèle ne peut remplir est omis : le texte suit le résumé.
-          if (!("sameAsTitle" in part) && !folded) blockers.push({ code: "no_heading", detail: language });
+          if (!("sameAsTitle" in part) && !folded && !optional) blockers.push({ code: "no_heading", detail: language });
+        } else if (optional && "text" in heading && (heading.text === lastHeading || (!folded && title !== null && "text" in title && heading.text === title.text))) {
+          // Facultatif : ce que le titre de l'article ou l'intertitre d'avant dit déjà n'est pas répété.
+          previousHeading = lastHeading;
         } else if ("blocker" in heading) {
           if (!("sameAsTitle" in part)) blockers.push(heading.blocker);
         } else if (tooLong(heading)) {
@@ -423,6 +434,7 @@ export function renderArticle(template: PublishTemplate, rules: AssemblyRules, l
         } else {
           parts.push({ type: "heading", text: heading.text });
           html.push(`<h2>${escapeText(heading.text)}</h2>`);
+          previousHeading = heading.text;
         }
       } else {
         const found = partText(part, rules, source);

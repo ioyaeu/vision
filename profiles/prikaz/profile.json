@@ -1,5 +1,5 @@
 {
-  "version": "1.5.2",
+  "version": "1.5.3",
   "settings": {
     "timeoutMs": 900000,
     "textField": "text",
@@ -106,6 +106,13 @@
         ],
         "body": [
           {
+            "type": "heading",
+            "templates": [
+              "{title}"
+            ],
+            "optional": true
+          },
+          {
             "type": "text",
             "field": "text"
           },
@@ -126,6 +133,13 @@
                   "Приказъ {number}.",
                   "{title_old}"
                 ]
+              },
+              {
+                "type": "heading",
+                "templates": [
+                  "{title_old}"
+                ],
+                "optional": true
               },
               {
                 "type": "text",
@@ -155,6 +169,13 @@
         ],
         "body": [
           {
+            "type": "heading",
+            "templates": [
+              "{transform:fr.title}"
+            ],
+            "optional": true
+          },
+          {
             "type": "text",
             "transform": "fr.text"
           },
@@ -179,6 +200,13 @@
           "{transform:en.title}"
         ],
         "body": [
+          {
+            "type": "heading",
+            "templates": [
+              "{transform:en.title}"
+            ],
+            "optional": true
+          },
           {
             "type": "text",
             "transform": "en.text"
