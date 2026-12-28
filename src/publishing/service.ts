@@ -948,7 +948,9 @@ export function createPublishing(deps: PublishingDeps): Publishing {
         publications.saveRecord(provisional);
         if (proven && !source.siteVerified) publications.saveRecord({ ...source, blogId: sourceBlogId, siteVerified: true });
         publications.clearIntent(where.documentId, key, language);
-        const updated = await client.updatePost(site.path, draft.id, fields(categories.ids), seenAs(draft), signal, { replaceCategories: true });
+        // Brouillon que la liaison vient de créer : sa rubrique par défaut est remplacée. Retrouvé par recherche après
+        // un envoi interrompu, quelqu'un a pu le ranger entre-temps : ses rubriques sont gardées.
+        const updated = await client.updatePost(site.path, draft.id, fields(categories.ids), seenAs(draft), signal, { replaceCategories: proven });
         publications.saveRecord({ ...provisional, ...sent(updated), provisional: false });
         return { language, result: "created" };
       }

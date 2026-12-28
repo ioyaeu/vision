@@ -104,6 +104,24 @@ describe("article conforme constaté à l'actualisation", () => {
     assert.deepEqual([...after.categories].sort(), [chapter, ...sent, section].sort());
   });
 
+  test("brouillon de traduction retrouvé après un envoi interrompu, rangé à la main entre-temps : sa rubrique est gardée", async () => {
+    const s = await start();
+    const { documentId } = await s.submit([1, 2]);
+    await s.translate(documentId, "j1-s1", ["fr"]);
+    await s.publish(documentId, "j1-s1", { languages: ["ru"], confirm: confirmAll });
+    // La réponse de la liaison se perd : le brouillon existe sur le site, l'application ne le sait pas.
+    s.wp.loseNext((call) => call.path.endsWith("create-translation"));
+    await s.publish(documentId, "j1-s1", { languages: ["fr"], confirm: confirmAll });
+    const [draft] = s.wp.site("fr").posts;
+    const chapter = s.wp.category("fr", "Chapitre");
+    s.wp.edit("fr", draft!.id, { categories: [chapter] });
+    const outcomes = await s.publish(documentId, "j1-s1", { languages: ["fr"], confirm: confirmAll });
+    assert.deepEqual(outcomes.map((outcome: any) => outcome.result), ["created"]);
+    const names = s.wp.post("fr", draft!.id)!.categories.map((id) => s.wp.site("fr").categories.find((category) => category.id === id)!.name);
+    assert.deepEqual(names, ["Chapitre", "Prikazy"]);
+    assert.equal(s.wp.site("fr").posts.length, 1);
+  });
+
   test("rubrique de l'application retirée, commentaires ou rétroliens rouverts sur le site : pas conforme, un envoi y changerait quelque chose", async () => {
     const { s, documentId, post } = await corrected();
     const { html } = await preview(s, documentId, "fr");
