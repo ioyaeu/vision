@@ -35,7 +35,7 @@ describe("profil prikaz 1.5.0 : titre en orthographe ancienne", () => {
     const profile = prikaz();
     const schema = profile.schema as { items: { properties: Record<string, { type: unknown }>; required: string[] } };
     const names = Object.keys(schema.items.properties);
-    assert.equal(profile.version, "1.5.2");
+    assert.equal(profile.version, "1.5.3");
     assert.equal(names.indexOf("title_old"), names.indexOf("title") + 1);
     assert.deepEqual(schema.items.properties.title_old!.type, ["string", "null"]);
     assert.ok(schema.items.required.includes("title_old"));
@@ -212,8 +212,10 @@ describe("profil prikaz 1.5.0 : un ordre long reste un ordre, sa mise en forme e
     ]);
     assert.equal(blocks[0]!.text, "Вводная часть.\n# Глава первая\nТекст.\n## Раздел\n1. Пункт.\n> **Замечание.** Важно.\n3 мая 1930 г.\nПариж.");
     const { ru } = titles(blocks[0]!, []);
-    assert.match(ru.html, /^<p>Вводная часть\.<\/p>\n<h3>Глава первая<\/h3>\n<p>Текст\.<\/p>\n<h4>Раздел<\/h4>\n<p>1\. Пункт\.<\/p>\n<blockquote><p><strong>Замечание\.<\/strong> Важно\.<\/p><\/blockquote>/);
-    assert.match(ru.html, /<h2>Приказъ № 50\.<\/h2>\n<p>Вводная часть\.<\/p>\n<h3>Глава первая<\/h3>\n<p>Текстъ\.<\/p>\n<h4>Раздѣлъ<\/h4>/);
+    // Le titre propre de l'ordre ouvre son texte : le titre de l'article ne porte que le numéro.
+    assert.equal(ru.title, "Приказ № 50");
+    assert.match(ru.html, /^<h2>О лагере<\/h2>\n<p>Вводная часть\.<\/p>\n<h3>Глава первая<\/h3>\n<p>Текст\.<\/p>\n<h4>Раздел<\/h4>\n<p>1\. Пункт\.<\/p>\n<blockquote><p><strong>Замечание\.<\/strong> Важно\.<\/p><\/blockquote>/);
+    assert.match(ru.html, /<h2>Приказъ № 50\.<\/h2>\n<h2>О лагерѣ<\/h2>\n<p>Вводная часть\.<\/p>\n<h3>Глава первая<\/h3>\n<p>Текстъ\.<\/p>\n<h4>Раздѣлъ<\/h4>/);
   });
 
   test("la signature clôt aussi : gardée avec le bloc, sans entrer dans son titre", () => {
@@ -265,7 +267,7 @@ describe("profil prikaz 1.5.0 : signature", () => {
     const profile = prikaz();
     const schema = profile.schema as { items: { properties: Record<string, { type: unknown }>; required: string[] } };
     const names = Object.keys(schema.items.properties);
-    assert.equal(profile.version, "1.5.2");
+    assert.equal(profile.version, "1.5.3");
     assert.equal(names.indexOf("signature_old"), names.indexOf("signature") + 1);
     assert.deepEqual(schema.items.properties.signature_old!.type, ["string", "null"]);
     assert.ok(schema.items.required.includes("signature_old"));

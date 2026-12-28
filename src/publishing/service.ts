@@ -21,7 +21,7 @@ import { numberOf, orderTitleNumber, parseBlockDate, parseReference, renderArtic
 import { requestedSources } from "../profiles/outputs.ts";
 import type { Article, ArticlePart, RenderBlocker } from "./template.ts";
 import { WordPressError, checkBaseUrl, checkSitePath, createWordPressClient } from "./wordpress.ts";
-import type { RemotePost, WordPressAccess, WordPressClient } from "./wordpress.ts";
+import type { RemoteArticle, RemotePost, WordPressAccess, WordPressClient } from "./wordpress.ts";
 
 /** Erreur à rendre telle quelle au client : son message ne porte jamais de jeton. */
 /** Site proposé par la détection ; `language` nul : la langue reste à choisir. */
@@ -187,6 +187,26 @@ const DISCOVERY_TIMEOUT_MS = 60_000;
 const MIN_TOKEN = 8;
 const MAX_TOKEN = 512;
 const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
+/**
+ * Contenu d'article ramené à une forme comparable : le site réécrit les entités numériques (« &#039; »
+ * devient « &#39; »), les retours à la ligne (« <br /> ») et les fins de ligne ; rien d'autre n'est ignoré.
+ */
+export const comparableHtml = (html: string): string =>
+  html.replace(/\r\n?/g, "\n").replace(/<br[ \t]*\/?>/g, "<br>")
+    // Les zéros de tête sont retirés du nombre déjà trouvé, pas cherchés par l'expression : temps linéaire.
+    .replace(/&#(\d+);/g, (_whole, digits: string) => `&#${digits.replace(/^0+(?=\d)/, "")};`).trim();
+
+/**
+ * L'article du site porte-t-il tout ce qu'un envoi y écrirait ? Même titre, même jour (l'heure suit le
+ * fuseau du site), même contenu à la réécriture du site près, exactement les rubriques voulues,
+ * commentaires et rétroliens fermés. Sinon un envoi changerait quelque chose : il n'est pas conforme.
+ */
+export function sameAsSent(remote: RemoteArticle, article: Article, categories: number[]): boolean {
+  return remote.post.title === article.title && remote.post.date.slice(0, 10) === article.date.slice(0, 10)
+    && comparableHtml(remote.content) === comparableHtml(article.html)
+    && remote.closed && remote.categories.length === categories.length && categories.every((id) => remote.categories.includes(id));
+}
+
 const CONFIRM_KEYS = ["uncertain", "unreviewed", "overwrite", "createCategories", "attach", "online", "createAnyway"] as const;
 const REFRESH_AT_ONCE = 4;
 /**
@@ -478,6 +498,14 @@ export function createPublishing(deps: PublishingDeps): Publishing {
     const since = Date.parse(record.sentDateAt ?? record.sentAt ?? "");
     if (site === expected || (Number.isFinite(since) && site < new Date(since - DAY_MS).toISOString().slice(0, 10))) return undefined;
     return { site, expected, date };
+  }
+
+  /** Article qui serait envoyé aujourd'hui pour un lien : celui de son bloc, s'il existe encore et peut être rendu. */
+  function articleOfRecord(context: Loaded, record: Publication): Article | undefined {
+    const index = context.keys.indexOf(record.blockKey);
+    if (index === -1) return undefined;
+    const rendered = renderArticle(context.template, context.profile.assembly!, record.language, context.view.blocks[index]!);
+    return rendered.ok ? rendered.article : undefined;
   }
 
   /** État d'un bloc dans une langue, pour une destination ; `rendered` : l'article qui serait envoyé, s'il peut l'être. */
@@ -1156,15 +1184,44 @@ export function createPublishing(deps: PublishingDeps): Publishing {
       const client = clientOf(destination);
       // Brouillons provisoires compris : leur statut a pu changer sur le site, et l'écran doit le dire avant l'envoi.
       const pending = context.records.filter((record) => record.destinationId === destination.id);
+      const categoriesSeen: Record<string, ReturnType<typeof resolveCategories>> = {};
       const next = async (): Promise<void> => {
         for (let record = pending.shift(); record; record = pending.shift()) {
           const remote = await client.getPost(record.sitePath, record.postId, signal);
           // Lien oublié, remplacé ou réécrit par un envoi pendant la lecture : ce relevé ne le concerne plus.
           const known = publications.records(documentId).find((candidate) => candidate.id === record.id);
           if (!known || known.postId !== record.postId || known.remoteModified !== record.remoteModified || known.sentAt !== record.sentAt) continue;
-          publications.saveRecord(!remote || remote.status === "trash"
-            ? { ...record, remoteStatus: "missing" }
-            : { ...record, remoteStatus: remote.status, remoteDate: remote.date, seenModified: remote.modified, ...(remote.link !== undefined && { link: remote.link }) });
+          if (!remote || remote.status === "trash") {
+            publications.saveRecord({ ...record, remoteStatus: "missing" });
+            continue;
+          }
+          const seen = { ...record, remoteStatus: remote.status, remoteDate: remote.date, seenModified: remote.modified, ...(remote.link !== undefined && { link: remote.link }) };
+          // Article envoyé par l'application, modifié sur le site depuis ou à mettre à jour : s'il porte déjà ce
+          // qui serait envoyé (mis à jour à la main, ou réenregistré sans changement), il est tenu pour envoyé.
+          const article = record.provisional || record.attached || record.sentSha256 === undefined ? undefined : articleOfRecord(context, record);
+          if (article && (remote.modified !== record.remoteModified || record.sentSha256 !== article.sha256)) {
+            // Un article que le site ne laisse pas relire (réponse trop grosse, illisible) garde son état : le relevé continue.
+            const read = await client.getPostContent(record.sitePath, record.postId, signal).catch((error: unknown) => {
+              if (error instanceof WordPressError && error.code === "invalid_response") return null;
+              throw error;
+            });
+            const still = publications.records(documentId).find((candidate) => candidate.id === record.id);
+            if (!still || still.postId !== record.postId || still.remoteModified !== record.remoteModified || still.sentAt !== record.sentAt) continue;
+            if (read && read.post.status === remote.status && read.post.modified === remote.modified) {
+              // Rubriques voulues, cherchées sans jamais en créer : une seule recherche par site et par liste.
+              const site = destination.sites[record.language];
+              // Celles du gabarit et celles de la destination, comme un envoi les écrit.
+              const all = site ? [...article.categories, ...(site.categories ?? [])] : [];
+              const wanted = site && site.path === record.sitePath ? await (categoriesSeen[`${record.language} ${JSON.stringify(all)}`] ??= resolveCategories(client, site, all, false, signal ?? new AbortController().signal)) : undefined;
+              const again = publications.records(documentId).find((candidate) => candidate.id === record.id);
+              if (!again || again.postId !== record.postId || again.remoteModified !== record.remoteModified || again.sentAt !== record.sentAt) continue;
+              if (wanted && "ids" in wanted && sameAsSent(read, article, wanted.ids)) {
+                publications.saveRecord({ ...seen, remoteModified: remote.modified, sentSha256: article.sha256, sentDate: article.date, sentDateAt: new Date().toISOString() });
+                continue;
+              }
+            }
+          }
+          publications.saveRecord(seen);
         }
       };
       try {

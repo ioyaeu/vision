@@ -102,7 +102,12 @@ export type PublishPart =
   | { type: "text"; field: string }
   | { type: "text"; transform: string }
   | { type: "separator" }
-  | { type: "heading"; templates: string[] }
+  /**
+   * Intertitre tiré du premier modèle applicable. `optional` : omis quand aucun modèle ne s'applique, ou
+   * quand son texte répète le titre de l'article ou l'intertitre qui le précède (le titre propre d'un ordre
+   * numéroté, que le titre de l'article ne porte pas).
+   */
+  | { type: "heading"; templates: string[]; optional?: true }
   | { type: "heading"; sameAsTitle: true }
   /**
    * Ligne seule (une signature) : un paragraphe tiré du premier modèle applicable, comme un titre ; omise

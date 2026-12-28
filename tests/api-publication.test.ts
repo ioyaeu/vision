@@ -482,7 +482,8 @@ describe("publication d'un bloc", () => {
     await s.translate(documentId, "j1-s1", ["fr"]);
     await s.publish(documentId, "j1-s1", { languages: ["ru", "fr"], confirm: confirmAll });
     const before = writes(s.wp).length;
-    s.wp.edit("ru", s.wp.site("ru").posts[0]!.id, { status: "publish" });
+    // Mis en ligne et retouché sur le site (mis en ligne sans retouche, il serait reconnu conforme : voir api-publication-recognise).
+    s.wp.edit("ru", s.wp.site("ru").posts[0]!.id, { status: "publish", content: "<p>Retouché sur le site.</p>" });
     s.wp.site("fr").posts.length = 0;
     const refreshed = await s.req("POST", `/documents/${documentId}/publication/refresh`, { destinationId: s.destinationId });
     assert.equal(refreshed.status, 200, refreshed.text);

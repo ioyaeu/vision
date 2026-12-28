@@ -66,6 +66,14 @@ Le système SHALL créer les articles en brouillon et MUST NOT les mettre en lig
 - **WHEN** un bloc est publié vers une destination
 - **THEN** un brouillon est créé dans chaque langue prévue, avec le titre, le corps, la date et les rubriques du gabarit
 
+#### Scenario: Article mis à jour à la main sur le site
+- **WHEN** l'état est actualisé et qu'un article envoyé par l'application, modifié sur le site ou à mettre à jour, porte le titre, le jour, le contenu (à la réécriture du site près) et les rubriques qui seraient envoyés, commentaires et rétroliens fermés
+- **THEN** il est enregistré comme envoyé et n'est plus dit modifié ni à mettre à jour, sans aucune écriture sur le site ; un article retouché autrement (texte, rubrique ajoutée ou retirée, commentaires rouverts), ou rattaché sans avoir été envoyé, garde son état, et un envoi continue de demander confirmation
+
+#### Scenario: Ordre qui porte un numéro et un titre
+- **WHEN** un bloc a un numéro et un titre propre, et que le gabarit déclare un intertitre facultatif tiré de ce titre
+- **THEN** l'article est intitulé par son numéro et son texte s'ouvre sur le titre propre, dans chaque langue ; un bloc sans titre propre, ou dont le titre est déjà celui de l'article, n'a pas cet intertitre
+
 #### Scenario: Date absente ou illisible
 - **WHEN** le champ de date du bloc est vide ou ne se lit pas comme une date
 - **THEN** le bloc n'est pas publié, la raison est donnée, et aucune date n'est inventée

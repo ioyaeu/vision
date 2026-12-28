@@ -92,6 +92,8 @@ export interface RemotePost {
   /** Adresse de l'article, seulement si elle mène au site de la destination. */
   link?: string;
 }
+/** Un article du site avec ce qu'un envoi y écrirait. `closed` : commentaires et rétroliens fermés, comme l'application les laisse. */
+export interface RemoteArticle { post: RemotePost; content: string; categories: number[]; closed: boolean }
 export interface PostFields { title: string; content: string; date: string; categories: number[] }
 /** Ce que l'appelant a lu de l'article avant de décider de l'écrire : s'il a changé depuis, rien n'est écrit. */
 export interface PostGuard { status: string; modified: string }
@@ -119,6 +121,11 @@ export interface WordPressClient {
   createCategory(sitePath: string, name: string, parentId: number, slug?: string, signal?: AbortSignal): Promise<number>;
   /** null : l'article n'existe pas (ou plus) sur le site. */
   getPost(sitePath: string, id: number, signal?: AbortSignal): Promise<RemotePost | null>;
+  /**
+   * L'article et tout ce qu'un envoi y écrirait, tels que le site les garde, lus ensemble : contenu, rubriques,
+   * commentaires et rétroliens. null : il n'existe pas, ou ce compte ne peut pas les lire.
+   */
+  getPostContent(sitePath: string, id: number, signal?: AbortSignal): Promise<RemoteArticle | null>;
   /** Toujours en brouillon, commentaires et rétroliens fermés. */
   createPost(sitePath: string, fields: PostFields, signal?: AbortSignal): Promise<RemotePost>;
   /**
@@ -403,6 +410,18 @@ export function createWordPressClient(access: WordPressAccess): WordPressClient 
       const value = await call("POST", address(sitePath, "wp/v2/categories"), { name, ...(slug !== undefined && { slug }), ...(parentId > 0 && { parent: parentId }) }, signal);
       if (!isObject(value) || typeof value.id !== "number") throw invalid("rubrique");
       return value.id;
+    },
+
+    async getPostContent(sitePath, id, signal) {
+      try {
+        const read = await call("GET", address(sitePath, `wp/v2/posts/${id}`, { context: "edit", _fields: `${POST_FIELDS},content.raw,categories,comment_status,ping_status` }), undefined, signal);
+        const content = rawContent(read);
+        if (content === null || !isObject(read) || !Array.isArray(read.categories) || read.categories.some((category) => typeof category !== "number")) return null;
+        return { post: toPost(read), content, categories: read.categories as number[], closed: read.comment_status === "closed" && read.ping_status === "closed" };
+      } catch (error) {
+        if (error instanceof WordPressError && error.code === "not_found") return null;
+        throw error;
+      }
     },
 
     async getPost(sitePath, id, signal) {
